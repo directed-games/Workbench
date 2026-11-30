@@ -803,7 +803,7 @@ Step ③ runs on your own computer, and needs things that do not come with the e
 needs** checks each and says what to do about one that is missing:
 
 - **The workflows folder**: a checkout of
-  [comfy-ui-model-workflows](https://github.com/idnn-productions/comfy-ui-model-workflows), set in Settings under
+  [comfy-ui-model-workflows](https://github.com/directed-games/comfy-ui-model-workflows), set in Settings under
   **3D model generation**. It holds the ComfyUI workflow and the Blender script the step runs.
 - **ComfyUI**, running (at `http://127.0.0.1:8188` unless you set another address), with the node types the
   workflow uses and its model files. The workflows repository's setup guide says what to install; a graphics card
