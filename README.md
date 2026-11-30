@@ -1136,4 +1136,4 @@ License Condition v1.0 (see `LICENSE` and `NOTICE`). In plain words:
   comes mainly from the editor.
 - The maps and games you make with it are yours.
 
-Copyright 2026 No FUD Games Inc.
+Copyright 2026 Directed Games
