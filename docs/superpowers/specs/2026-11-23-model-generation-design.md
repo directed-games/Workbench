@@ -102,8 +102,8 @@ Jacek chose 1.
 
 ### D. The workflows repository
 
-- The local repository `comfy-model-workflows` is published as `idnn-productions/comfy-ui-model-workflows`, public,
-  MIT, "Copyright (c) 2026 IDNN Productions" (as `comfy-ui-video-workflows`). It holds only our own code and
+- The local repository `comfy-model-workflows` is published as `directed-games/comfy-ui-model-workflows`, public,
+  MIT, "Copyright (c) 2026 Directed Games" (as `comfy-ui-video-workflows`). It holds only our own code and
   workflows; the README says which model licences apply to what the user downloads (UltraShape's excludes the EU, the
   UK and South Korea).
 - Added there: `LICENSE`; `pipeline.json` at the root, `{ "pipeline": "asset3d", "version": 1, "multiview":

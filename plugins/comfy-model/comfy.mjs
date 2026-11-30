@@ -121,7 +121,7 @@ export function missingModels(graph, info) {
 
 /** What the model step needs, one by one: [{ id, ok, text, help }], ok true, false, or null (could not be checked). */
 export function checksOf({ pipeline, pipelineError, url, info, comfyError, a3d, blender, blenderSetting, ultrashape = true, cleanup = false, remesher = null, remesherSetting = '' }) {
-  const setup = pipeline?.setup || 'https://github.com/idnn-productions/comfy-ui-model-workflows/blob/main/SETUP.md';
+  const setup = pipeline?.setup || 'https://github.com/directed-games/comfy-ui-model-workflows/blob/main/SETUP.md';
   const checks = [];
   checks.push(pipeline ? { id: 'workflows', ok: true, text: `Workflows folder: ${pipeline.dir}`, help: '' }
     : { id: 'workflows', ok: false, text: pipelineError, help: 'Download comfy-ui-model-workflows and set its folder in Settings, under 3D model generation.' });
