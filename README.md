@@ -1,4 +1,4 @@
-# NFGames Map Editor
+# Directed Workbench
 
 A map editor that runs in your browser and edits a game map's plan, seen from above. A plan is one
 JSON file per map (`layout.json`), plus an optional planting plan (`plants.json`). In the editor you
