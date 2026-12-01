@@ -18,7 +18,7 @@ class FileAnswer { constructor(path, type) { this.path = path; this.type = type;
 const FILE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.json': 'application/json', '.txt': 'text/plain; charset=utf-8' };
 const writeJson = (f, v) => { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, `${JSON.stringify(v, null, 2)}\n`); };
 
-export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir, project, jobs, events, providers = new Map(), services = null, port = 0, fetchImpl = fetch, log = () => {} }) {
+export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir, project, jobs, events, providers = new Map(), services = null, agent = null, port = 0, fetchImpl = fetch, log = () => {} }) {
   let plugins = [];
   const live = new Map(), failures = new Map();
   const disabledFile = join(stateDir, 'plugins-disabled.json'), settingsFile = join(stateDir, 'plugin-settings.json');
@@ -49,6 +49,7 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
     const own = (fn) => { rec.disposers.push(fn); return { dispose: fn }; };
     const globs = p.manifest.touches?.files || [], programs = p.manifest.touches?.commands || [];
     const outside = (rel) => new Error(`${p.id}: ${rel} is outside the project`);
+    const inbox = () => { if (p.manifest.touches?.agent !== true) throw new Error(`${p.id} did not declare agent in touches`); if (!agent) throw new Error('the agent\'s inbox is not available'); return agent; };
     /** Throws unless `at`, or the nearest thing above it that exists, really is in the project (links followed). */
     const reallyInside = (at, rel) => {
       const root = realpathSync(project.root);
@@ -100,6 +101,15 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
         file: (rel) => new FileAnswer(inProject(rel), FILE_TYPES[extname(String(rel)).toLowerCase()] || 'application/octet-stream'),
       },
       events: { emit: (name, data) => events.emit(`${p.id}/${name}`, data) },
+      /** The agent's inbox (src/inbox.mjs), for a plugin whose manifest says touches.agent: who is watching, a job sent,
+       *  this plugin's own jobs, one withdrawn before a session took it, one stopped after. */
+      agent: {
+        status: () => inbox().status(),
+        send: (job) => inbox().send({ ...job, by: p.id }),
+        jobs: () => inbox().jobs(p.id),
+        withdraw: (id) => inbox().withdraw(id, p.id),
+        stop: (id, why) => inbox().stop(id, p.id, why),
+      },
       services: {
         provide: (service, action, fn) => {
           const k = `${p.id}/${service}/${action}`;

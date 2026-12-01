@@ -23,6 +23,7 @@ export function activate(api) {
 describe('the plugin manager', () => {
   let top, root, dirs, state, mgr, events;
   const log = [];
+  const asked = [];   // what reached the inbox the manager was given
   before(() => {
     top = mkdtempSync(join(tmpdir(), 'nfgames-mgr-')); root = join(top, 'game'); state = join(top, 'state');
     dirs = { builtinDir: join(top, 'builtin'), userDir: join(top, 'user'), packagesDir: join(top, 'packages') };
@@ -34,11 +35,23 @@ export function activate(api) {
   const f = api.files;
   api.routes.post('/do', ({ body: { op, rel, data } }) => ({ result: op === 'write' ? (f.write(rel, data), true) : op === 'remove' ? (f.remove(rel), true) : op === 'exists' ? f.exists(rel) : op === 'list' ? f.list(rel) : f.read(rel) }));
 }` });
+    // two plugins that ask for the agent: one declares it, one does not
+    const ASKS = `export function activate(api) {
+  api.routes.post('/send', ({ body }) => api.agent.send({ kind: 'build', title: body.title, name: 'crate', workflow: { id: 'code', label: 'Code', instructions: () => 'do it' }, data: {} }));
+  api.routes.get('/who', () => api.agent.status());
+  api.routes.get('/jobs', () => api.agent.jobs());
+  api.routes.post('/withdraw', ({ body }) => api.agent.withdraw(body.id));
+  api.routes.post('/stop', ({ body }) => api.agent.stop(body.id, body.why));
+}`;
+    writePlugin(join(dirs.builtinDir, 'sender'), { id: 'nfgames.sender', server: 'server.mjs', touches: { agent: true }, activation: ['onRoute'] }, { 'server.mjs': ASKS });
+    writePlugin(join(dirs.builtinDir, 'mute'), { id: 'nfgames.mute', server: 'server.mjs', activation: ['onRoute'] }, { 'server.mjs': ASKS });
     writePlugin(join(dirs.builtinDir, 'broken'), { id: 'nfgames.broken', server: 'server.mjs', activation: ['onStartup'] }, { 'server.mjs': 'export function activate() { throw new Error("cannot start"); }' });
     writePlugin(join(dirs.userDir, 'stranger'), { id: 'someone.stranger', server: 'server.mjs', activation: ['onStartup'] }, { 'server.mjs': 'export function activate() { globalThis.__stranger = true; }' });
     writePlugin(join(dirs.builtinDir, 'future'), { id: 'nfgames.future', engines: { nfgames: '^9.0.0' } });
     events = createEvents();
-    mgr = createPluginManager({ ...dirs, stateDir: state, project: { root, options: {} }, jobs: createJobs({ root, actions: {}, ctx: {} }), events, log: (...a) => log.push(a.join(' ')) });
+    mgr = createPluginManager({ ...dirs, stateDir: state, project: { root, options: {} }, jobs: createJobs({ root, actions: {}, ctx: {} }), events, log: (...a) => log.push(a.join(' ')),
+      agent: { status: () => ({ connected: true, agent: 'Claude Code' }), send: (job) => { asked.push(['send', job]); return { id: 'job-1' }; }, jobs: (by) => [{ id: 'job-1', by }],
+        withdraw: (id, by) => { asked.push(['withdraw', id, by]); return {}; }, stop: (id, by, why) => { asked.push(['stop', id, by, why]); return { state: 'failed' }; } } });
   });
   after(async () => { await mgr.close(); events.close(); rmSync(top, { recursive: true, force: true }); });
 
@@ -65,6 +78,20 @@ export function activate(api) {
     assert.equal(readFileSync(join(root, 'models', 'notes.txt'), 'utf8'), 'ok');
     const r = await mgr.route('nfgames.hello', 'GET', 'escape', { url: '/x' }, null, null);
     assert.equal(r.status, 500); assert.match(r.body.error, /did not declare maps\/secret\.json/);
+  });
+  it('agent: only for a plugin that declares it, and the inbox is told which plugin asks', async () => {
+    const ask = (id, method, path, body) => mgr.route(id, method, path, { url: '/x' }, null, async () => body);
+    for (const [method, path] of [['POST', 'send'], ['GET', 'who'], ['GET', 'jobs'], ['POST', 'withdraw'], ['POST', 'stop']]) {
+      const r = await ask('nfgames.mute', method, path, { title: 'x', id: 'job-1', why: 'w' });
+      assert.equal(r.status, 500, path); assert.match(r.body.error, /nfgames\.mute did not declare agent in touches/);
+    }
+    assert.deepEqual(asked, []);
+    assert.deepEqual((await ask('nfgames.sender', 'POST', 'send', { title: 'New model: Crate' })).body, { id: 'job-1' });
+    assert.equal(asked[0][1].by, 'nfgames.sender'); assert.equal(asked[0][1].title, 'New model: Crate');
+    assert.deepEqual((await ask('nfgames.sender', 'GET', 'who')).body, { connected: true, agent: 'Claude Code' });
+    assert.deepEqual((await ask('nfgames.sender', 'GET', 'jobs')).body, [{ id: 'job-1', by: 'nfgames.sender' }]);
+    await ask('nfgames.sender', 'POST', 'withdraw', { id: 'job-1' }); await ask('nfgames.sender', 'POST', 'stop', { id: 'job-1', why: 'given up' });
+    assert.deepEqual(asked.slice(1), [['withdraw', 'job-1', 'nfgames.sender'], ['stop', 'job-1', 'nfgames.sender', 'given up']]);
   });
   const filer = async (op, rel, data) => { const r = await mgr.route('nfgames.filer', 'POST', 'do', { url: '/x' }, null, async () => ({ op, rel, data })); return r.status === 200 ? r.body.result : r.body.error; };
   it('files.remove takes a file or a folder with what is in it, only where touches.files says', async () => {

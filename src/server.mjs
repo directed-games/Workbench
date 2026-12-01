@@ -30,15 +30,7 @@ import { createVault } from './vault.mjs';
 import { createSpend } from './spend.mjs';
 import { createServices } from './services.mjs';
 import { createRequestLoop } from './requests.mjs';
-
-/** The connected agent, from the watcher's heartbeat: fresh (under 60 s) and its process alive. */
-function agentStatus(reviewsDir) {
-  try {
-    const a = JSON.parse(readFileSync(join(reviewsDir, '.agent.json'), 'utf8'));
-    let alive = false; try { process.kill(a.pid, 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; }
-    return Date.now() - a.at < 60000 && alive ? { connected: true, agent: String(a.agent || 'an agent') } : { connected: false };
-  } catch { return { connected: false }; }
-}
+import { agentStatus, sendJob, jobsOf, withdrawJob, stopJob } from './inbox.mjs';
 
 const TYPES = { '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.html': 'text/html; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.wasm': 'application/wasm', '.txt': 'text/plain; charset=utf-8' };
 
@@ -102,7 +94,9 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
   const dirs = { builtinDir: join(EDITOR_ROOT, 'plugins'), userDir: join(stateDir, 'plugins'), packagesDir: join(stateDir, 'packages'), ...pluginDirs };
   const providers = new Map(), vault = createVault({ stateDir, ...(securityBin !== undefined ? { securityBin } : {}) }), spend = createSpend({ stateDir });
   let services;
-  const makePlugins = () => createPluginManager({ ...dirs, stateDir, project, jobs, events, providers, services: () => services, port, fetchImpl, log: (...a) => console.error('plugins:', ...a) });
+  // what a plugin that declares touches.agent may do with the open project's inbox
+  const inbox = { status: () => agentStatus(project.reviewsDir), send: (job) => sendJob(project, job), jobs: (by) => jobsOf(project, by), withdraw: (id, by) => withdrawJob(project, id, by), stop: (id, by, why) => stopJob(project, id, by, why) };
+  const makePlugins = () => createPluginManager({ ...dirs, stateDir, project, jobs, events, providers, services: () => services, agent: inbox, port, fetchImpl, log: (...a) => console.error('plugins:', ...a) });
   let plugins = makePlugins();
   services = createServices({ listPlugins: () => plugins.list(), activate: (id) => plugins.activate(id), providers, vault, spend, events });
   const requestLoop = () => createRequestLoop({ reviewsDir: project.reviewsDir, services, events, interval: requestInterval, agentConnected: () => agentStatus(project.reviewsDir).connected });
