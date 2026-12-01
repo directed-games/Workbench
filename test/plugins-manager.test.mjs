@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { createPluginManager } from '../src/plugins/manager.mjs';
 import { createJobs } from '../src/jobs.mjs';
 import { createEvents } from '../src/events.mjs';
-import { writePlugin } from './helpers.mjs';
+import { writePlugin, repoArchive } from './helpers.mjs';
 
 const SERVER = `
 export function activate(api) {
@@ -24,6 +24,7 @@ describe('the plugin manager', () => {
   let top, root, dirs, state, mgr, events;
   const log = [];
   const asked = [];   // what reached the inbox the manager was given
+  const fetched = [];   // what the manager's fetch was asked for
   before(() => {
     top = mkdtempSync(join(tmpdir(), 'nfgames-mgr-')); root = join(top, 'game'); state = join(top, 'state');
     dirs = { builtinDir: join(top, 'builtin'), userDir: join(top, 'user'), packagesDir: join(top, 'packages') };
@@ -45,11 +46,16 @@ export function activate(api) {
 }`;
     writePlugin(join(dirs.builtinDir, 'sender'), { id: 'nfgames.sender', server: 'server.mjs', touches: { agent: true }, activation: ['onRoute'] }, { 'server.mjs': ASKS });
     writePlugin(join(dirs.builtinDir, 'mute'), { id: 'nfgames.mute', server: 'server.mjs', activation: ['onRoute'] }, { 'server.mjs': ASKS });
+    // two that ask for a download: one declares the network, one does not
+    const GETS = `export function activate(api) { api.routes.post('/get', async ({ body }) => { const r = await api.downloads.github(body.repo, { into: body.into }); return { ...r, same: r.dir === api.downloads.dir(body.into) }; }); }`;
+    writePlugin(join(dirs.builtinDir, 'getter'), { id: 'nfgames.getter', server: 'server.mjs', touches: { network: true }, activation: ['onRoute'] }, { 'server.mjs': GETS });
+    writePlugin(join(dirs.builtinDir, 'offline'), { id: 'nfgames.offline', server: 'server.mjs', activation: ['onRoute'] }, { 'server.mjs': GETS });
     writePlugin(join(dirs.builtinDir, 'broken'), { id: 'nfgames.broken', server: 'server.mjs', activation: ['onStartup'] }, { 'server.mjs': 'export function activate() { throw new Error("cannot start"); }' });
     writePlugin(join(dirs.userDir, 'stranger'), { id: 'someone.stranger', server: 'server.mjs', activation: ['onStartup'] }, { 'server.mjs': 'export function activate() { globalThis.__stranger = true; }' });
     writePlugin(join(dirs.builtinDir, 'future'), { id: 'nfgames.future', engines: { nfgames: '^9.0.0' } });
     events = createEvents();
     mgr = createPluginManager({ ...dirs, stateDir: state, project: { root, options: {} }, jobs: createJobs({ root, actions: {}, ctx: {} }), events, log: (...a) => log.push(a.join(' ')),
+      fetchImpl: async (url) => { fetched.push(String(url)); return new Response(repoArchive({ 'SKILL.md': 'name: thing\n' }, { commit: 'c0ffee' })); },
       agent: { status: () => ({ connected: true, agent: 'Claude Code' }), send: (job) => { asked.push(['send', job]); return { id: 'job-1' }; }, jobs: (by) => [{ id: 'job-1', by }],
         withdraw: (id, by) => { asked.push(['withdraw', id, by]); return {}; }, stop: (id, by, why) => { asked.push(['stop', id, by, why]); return { state: 'failed' }; } } });
   });
@@ -92,6 +98,18 @@ export function activate(api) {
     assert.deepEqual((await ask('nfgames.sender', 'GET', 'jobs')).body, [{ id: 'job-1', by: 'nfgames.sender' }]);
     await ask('nfgames.sender', 'POST', 'withdraw', { id: 'job-1' }); await ask('nfgames.sender', 'POST', 'stop', { id: 'job-1', why: 'given up' });
     assert.deepEqual(asked.slice(1), [['withdraw', 'job-1', 'nfgames.sender'], ['stop', 'job-1', 'nfgames.sender', 'given up']]);
+  });
+  it('downloads: only for a plugin that declares the network, and only into its own storage folder', async () => {
+    const get = (id, body) => mgr.route(id, 'POST', 'get', { url: '/x' }, null, async () => body);
+    const no = await get('nfgames.offline', { repo: 'someone/thing', into: 'thing' });
+    assert.equal(no.status, 500); assert.match(no.body.error, /nfgames\.offline did not declare network in touches/);
+    for (const into of ['../thing', 'a/b', '', '.hidden']) { const r = await get('nfgames.getter', { repo: 'someone/thing', into }); assert.equal(r.status, 400, into); assert.match(r.body.error, /into: a plain folder name/); }
+    assert.deepEqual(fetched, []);
+    const r = await get('nfgames.getter', { repo: 'someone/thing', into: 'thing' });
+    assert.equal(r.status, 200); assert.equal(r.body.commit, 'c0ffee'); assert.equal(r.body.same, true);
+    assert.equal(r.body.dir, join(state, 'storage', 'nfgames.getter', 'thing'));
+    assert.equal(readFileSync(join(r.body.dir, 'SKILL.md'), 'utf8'), 'name: thing\n');
+    assert.deepEqual(fetched, ['https://codeload.github.com/someone/thing/tar.gz/refs/heads/main']);
   });
   const filer = async (op, rel, data) => { const r = await mgr.route('nfgames.filer', 'POST', 'do', { url: '/x' }, null, async () => ({ op, rel, data })); return r.status === 200 ? r.body.result : r.body.error; };
   it('files.remove takes a file or a folder with what is in it, only where touches.files says', async () => {

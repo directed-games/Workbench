@@ -15,7 +15,7 @@ const VIEW_LOADER = /^in_.*_image$/;
  *  cleanup (the script that remeshes into quads) and inspect (the one that measures the finished mesh) are null from a checkout older than them.
  *  Throws an Error whose message is for the user. */
 export function readPipeline(dir) {
-  if (typeof dir !== 'string' || !dir.trim()) throw new Error('Set the workflows folder: your checkout of comfy-ui-model-workflows.');
+  if (typeof dir !== 'string' || !dir.trim()) throw new Error('The workflows folder (comfy-ui-model-workflows) is not here yet.');
   const root = resolve(dir.trim()), file = resolve(root, 'pipeline.json');
   if (!existsSync(root)) throw new Error(`The workflows folder is not there: ${root}`);
   if (!existsSync(file)) throw new Error(`${root} has no pipeline.json: it is not a checkout of comfy-ui-model-workflows (or an old one).`);
@@ -124,7 +124,7 @@ export function checksOf({ pipeline, pipelineError, url, info, comfyError, a3d, 
   const setup = pipeline?.setup || 'https://github.com/directed-games/comfy-ui-model-workflows/blob/main/SETUP.md';
   const checks = [];
   checks.push(pipeline ? { id: 'workflows', ok: true, text: `Workflows folder: ${pipeline.dir}`, help: '' }
-    : { id: 'workflows', ok: false, text: pipelineError, help: 'Download comfy-ui-model-workflows and set its folder in Settings, under 3D model generation.' });
+    : { id: 'workflows', ok: false, text: pipelineError, help: 'Get it downloads comfy-ui-model-workflows from GitHub (under 1 MB) and sets it. Your own checkout can be named in Settings, under 3D model generation.' });
   checks.push(info ? { id: 'comfy', ok: true, text: `ComfyUI answers at ${url}`, help: '' }
     : { id: 'comfy', ok: false, text: comfyError, help: 'Start ComfyUI, or set its address in Settings.' });
   if (!pipeline || !info) {

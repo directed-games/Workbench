@@ -94,6 +94,14 @@ export function activate(api) {
     } finally { rmSync(work, { recursive: true, force: true }); }
   });
 
+  // one click instead of a checkout and a setting: the download takes the old one's place only when it is this pipeline
+  api.services.provide('model', 'install', async (input = {}) => {
+    const got = await api.downloads.github('directed-games/comfy-ui-model-workflows', { into: 'comfy-ui-model-workflows', check: (folder) => { try { readPipeline(folder); } catch (e) { throw new Error(`What was downloaded cannot be used: ${e.message}`); } } });
+    api.settings.set('workflowsDir', got.dir);
+    const { ready, checks, queue, setup } = await look({ ultrashape: input.ultrashape !== false, cleanup: input.cleanup === true });
+    return { ready, checks, queue, setup };
+  });
+
   api.services.provide('model', 'status', async (input = {}) => {
     const { ready, checks, queue, setup } = await look({ ultrashape: input.ultrashape !== false, cleanup: input.cleanup === true });
     return { ready, checks, queue, setup };

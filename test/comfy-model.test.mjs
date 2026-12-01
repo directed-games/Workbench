@@ -9,7 +9,7 @@ import { createHost } from '../src/host.mjs';
 import { programOf } from '../src/plugins/manager.mjs';
 import { readPipeline, findBlender, findAutoRemesher, SOURCE_FACES, missingModels, missingNodes, setInputs, outcomeOf, checksOf, comfy } from '../plugins/comfy-model/comfy.mjs';
 import { newDraft, startRound, settleRound, pickConcept, approveConcept, setViews, pickView, approveViews } from '../plugins/model-maker/draft.mjs';
-import { REPO, sampleCopy, fakeCommand, dataBytes, PNG_1PX } from './helpers.mjs';
+import { REPO, sampleCopy, fakeCommand, dataBytes, PNG_1PX, repoArchive } from './helpers.mjs';
 import { fakeComfy, fakeWorkflow, FAKE_GLB } from './fake-comfy.mjs';
 
 // a stand-in for Blender: copies the model it is given to where it should write, and reports like the finish script
@@ -66,7 +66,7 @@ describe('the model service\'s parts', () => {
   it('the workflows folder is read from its pipeline.json, and says what is wrong with it', () => {
     const p = readPipeline(workflowsDir(top));
     assert.equal(p.version, 1); assert.equal(Object.keys(p.multiview).length, 13); assert.ok(existsSync(p.finish)); assert.equal(p.setup, 'https://example.org/setup');
-    assert.throws(() => readPipeline(''), /Set the workflows folder/); assert.throws(() => readPipeline(undefined), /Set the workflows folder/);
+    assert.throws(() => readPipeline(''), /workflows folder \(comfy-ui-model-workflows\) is not here yet/); assert.throws(() => readPipeline(undefined), /workflows folder \(comfy-ui-model-workflows\) is not here yet/);
     assert.throws(() => readPipeline(join(top, 'nowhere')), /not there/);
     mkdirSync(join(top, 'empty')); assert.throws(() => readPipeline(join(top, 'empty')), /no pipeline\.json/);
     assert.throws(() => readPipeline(workflowsDir(top, 'v2', { version: 2 })), /version 2; this editor knows version 1/);
@@ -145,6 +145,7 @@ describe('the model service\'s parts', () => {
 describe('the model service', () => {
   const port = 23393 + (process.pid % 500), origin = `http://127.0.0.1:${port}`, KEY = 'nfgames.comfy-model/model';
   let top, copy, host, restorePath, fake, flows, bin, remesher;
+  let github = async () => new Response('no', { status: 404 });   // what GitHub answers a download in a test
   const call = (action, input = {}) => fetch(`${origin}/api/services/call`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify({ key: KEY, action, input, confirmed: true }) }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => ({})) }));
   const status = async (input) => { const r = await call('status', input); assert.equal(r.status, 200, JSON.stringify(r.body)); return r.body.result; };
   const settings = (values) => writeFileSync(join(top, 'state', 'plugin-settings.json'), JSON.stringify({ 'nfgames.comfy-model': values }));
@@ -173,7 +174,8 @@ describe('the model service', () => {
     restorePath = fakeCommand(bin, 'blender', BLENDER);
     flows = workflowsDir(top); mkdirSync(join(top, 'state'), { recursive: true });
     remesher = join(top, 'autoremesher-stand-in'); writeFileSync(remesher, '');   // only where it is matters: Blender is what would run it
-    host = await createHost({ root: copy.root, port, pluginDirs: { builtinDir, userDir: join(top, 'user'), packagesDir: join(top, 'packages') }, stateDir: join(top, 'state'), home: top, securityBin: null });
+    host = await createHost({ root: copy.root, port, pluginDirs: { builtinDir, userDir: join(top, 'user'), packagesDir: join(top, 'packages') }, stateDir: join(top, 'state'), home: top, securityBin: null,
+      fetchImpl: (url, init) => (String(url).startsWith('https://codeload.github.com/') ? github(String(url)) : fetch(url, init)) });
     await host.listen();
   });
   beforeEach(async () => { if (fake) await fake.close(); fake = await fakeComfy(); settings({ comfyUrl: fake.url, workflowsDir: flows }); });
@@ -181,7 +183,28 @@ describe('the model service', () => {
 
   it('is listed as a service that needs no key', async () => {
     const s = (await (await fetch(`${origin}/api/services`)).json()).services.find((x) => x.key === KEY);
-    assert.ok(s); assert.equal(s.connected, true); assert.deepEqual(s.actions.map((a) => a.id), ['status', 'generate', 'checkViews']);
+    assert.ok(s); assert.equal(s.connected, true); assert.deepEqual(s.actions.map((a) => a.id), ['status', 'generate', 'checkViews', 'install']);
+  });
+  it('install: the workflows folder is downloaded into the plugin\'s own folder and named as the setting, with one call', async () => {
+    const asked = [], kept = () => JSON.parse(readFileSync(join(top, 'state', 'plugin-settings.json'), 'utf8'))['nfgames.comfy-model'];
+    const files = (dir, under = '') => readdirSync(join(dir, under), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(dir, `${under}${e.name}/`) : [[`${under}${e.name}`, readFileSync(join(dir, under, e.name), 'utf8')]]));
+    settings({ comfyUrl: fake.url, workflowsDir: '' });
+    github = async (url) => { asked.push(url); return new Response(repoArchive(Object.fromEntries(files(flows)), { top: 'comfy-ui-model-workflows-main' })); };
+    const r = await call('install'), at = join(top, 'state', 'storage', 'nfgames.comfy-model', 'comfy-ui-model-workflows');
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(asked, ['https://codeload.github.com/directed-games/comfy-ui-model-workflows/tar.gz/refs/heads/main']);
+    assert.equal(r.body.result.ready, true); assert.equal(check(r.body.result, 'workflows').text, `Workflows folder: ${at}`);
+    assert.deepEqual(kept(), { comfyUrl: fake.url, workflowsDir: at });
+    assert.equal((await status()).ready, true);
+    // a download that fails, or is not the pipeline, is said, and the setting stays as it was
+    settings({ comfyUrl: fake.url, workflowsDir: '' });
+    github = async () => { throw new Error('getaddrinfo ENOTFOUND codeload.github.com'); };
+    let no = await call('install'); assert.notEqual(no.status, 200); assert.match(no.body.error, /could not be downloaded: getaddrinfo ENOTFOUND/);
+    github = async () => new Response(repoArchive({ 'README.md': 'something else' }));
+    no = await call('install'); assert.notEqual(no.status, 200); assert.match(no.body.error, /What was downloaded cannot be used: .*no pipeline\.json/);
+    assert.deepEqual(kept(), { comfyUrl: fake.url, workflowsDir: '' });
+    assert.ok(existsSync(join(at, 'pipeline.json')), 'the folder from before is still there');
+    rmSync(at, { recursive: true });   // the tests after this one look at what a run leaves in the plugin's folder
   });
   it('status: everything there', async () => {
     const s = await status();
@@ -190,7 +213,7 @@ describe('the model service', () => {
   });
   it('status: no workflows folder, or one of another version; the rest is still answered', async () => {
     settings({ comfyUrl: fake.url, workflowsDir: '' });
-    let s = await status(); assert.equal(s.ready, false); assert.match(check(s, 'workflows').text, /Set the workflows folder/);
+    let s = await status(); assert.equal(s.ready, false); assert.match(check(s, 'workflows').text, /workflows folder \(comfy-ui-model-workflows\) is not here yet/);
     assert.equal(check(s, 'comfy').ok, true); assert.equal(check(s, 'nodes').ok, null); assert.equal(check(s, 'blender').ok, true);
     settings({ comfyUrl: fake.url, workflowsDir: workflowsDir(top, 'v2', { version: 2 }) });
     s = await status(); assert.match(check(s, 'workflows').text, /knows version 1/);
@@ -343,7 +366,7 @@ describe('the model service', () => {
   it('generate: not ready says what is missing', async () => {
     ready('late'); settings({ comfyUrl: fake.url, workflowsDir: '' });
     const r = await call('generate', { draft: 'late', length: 1 });
-    assert.notEqual(r.status, 200); assert.match(r.body.error, /Not ready: Set the workflows folder/);
+    assert.notEqual(r.status, 200); assert.match(r.body.error, /Not ready: The workflows folder \(comfy-ui-model-workflows\) is not here yet/);
   });
   describe('check the views against each other', () => {
     let log, runs;

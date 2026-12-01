@@ -86,6 +86,17 @@ export const samplePlants = () => JSON.parse(readFileSync(join(SAMPLE, 'maps', '
 
 /** A copy of the sample project in a temporary folder: { root, done() }. What an editor run on the sample leaves in it
  *  (its Apply action's out/, the review inbox, New model's drafts and images) is not part of the sample and is not copied. */
+/** A repository's branch as GitHub serves it: a .tar.gz of `files` ({ path: text }) under one top folder, the commit in its header. */
+export function repoArchive(files, { top = 'repo-main', commit = '0123abc' } = {}) {
+  const entry = (name, data = '', type = '0') => {
+    const body = Buffer.from(data), head = Buffer.alloc(512);
+    head.write(name, 0, 100, 'utf8'); head.write('0000644\0', 100); head.write(`${body.length.toString(8).padStart(11, '0')}\0`, 124); head.write(type, 156); head.write('ustar\0' + '00', 257);
+    return Buffer.concat([head, body, Buffer.alloc((512 - (body.length % 512)) % 512)]);
+  };
+  const comment = ` comment=${commit}\n`, pax = `${comment.length + 2}${comment}`;
+  return gzipSync(Buffer.concat([entry('pax_global_header', pax, 'g'), ...Object.entries(files).map(([path, text]) => entry(`${top}/${path}`, text)), Buffer.alloc(1024)]));
+}
+
 export function sampleCopy() {
   const root = mkdtempSync(join(tmpdir(), 'nfgames-map-editor-'));
   cpSync(SAMPLE, root, { recursive: true, filter: (src) => !/[\\/](out|\.review|\.nfgames)([\\/]|$)|\.prev\.json$/.test(src.slice(SAMPLE.length)) });

@@ -5,6 +5,7 @@
 //   build    { draft, length, replace = false }  ->  { job }
 //   withdraw { job }                             ->  {}     a job no session has taken is removed
 //   giveUp   { job, why = 'given up' }           ->  {}     a job a session has taken is marked failed: its next report is refused
+//   install  {}                                  ->  { ready, checks }   img2threejs is downloaded from GitHub into the plugin's own folder, and named as the setting
 // The rules that keep an agent's tokens from being spent by accident are here, for every caller: no job without a ready
 // draft with its four sides, none while the draft has one that is not over, none over a model without `replace`, and
 // none while something it needs is missing. A draft's name goes into the instructions as a plain label (needs.mjs, plainName).
@@ -66,6 +67,13 @@ export function activate(api) {
     const { id } = api.agent.send({ kind: 'build', title: `New model: ${name}`, name: slug, workflow: { id: 'code', label: 'Built in code', instructions },
       data: { draft: slug, name, length, replace, views, python: seen.python, skill: seen.skillDir }, files });
     return { job: id };
+  });
+
+  // one click instead of a checkout and a setting: the download takes the old one's place only when it is the skill
+  api.services.provide('model', 'install', async () => {
+    const got = await api.downloads.github('img2threejs/img2threejs', { into: 'img2threejs', check: (folder) => { const skill = readSkill(folder); if (!skill.ok) throw new Error(`What was downloaded is not img2threejs (${skill.why}). Nothing was changed.`); } });
+    api.settings.set('skillDir', got.dir);
+    const { ready, checks } = await look(); return { ready, checks };
   });
 
   api.services.provide('model', 'withdraw', async (input = {}) => api.agent.withdraw(input.job));

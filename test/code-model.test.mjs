@@ -10,7 +10,7 @@ import { join, posix, win32 } from 'node:path';
 import { createHost } from '../src/host.mjs';
 import { findPython, pythonVersion, readSkill, checksOf, modelsElsewhere, plainName } from '../plugins/code-model/needs.mjs';
 import { newDraft, startRound, settleRound, pickConcept, approveConcept, setViews, pickView, approveViews } from '../plugins/model-maker/draft.mjs';
-import { REPO, WINDOWS, sampleCopy, fakeCommand, dataBytes, PNG_1PX } from './helpers.mjs';
+import { REPO, WINDOWS, sampleCopy, fakeCommand, dataBytes, PNG_1PX, repoArchive } from './helpers.mjs';
 
 const SKILL_MD = '---\nname: img2threejs\ndescription: Turn a reference image into a Three.js model.\nlicense: Apache-2.0\nversion: 2.0.1\n---\n\n# img2threejs\n';
 const sha = (b) => createHash('sha256').update(b).digest('hex');
@@ -54,7 +54,7 @@ describe('what building in code needs', () => {
     assert.equal(all.ready, true); assert.deepEqual(all.checks.map((c) => [c.id, c.ok]), [['skill', true], ['python', true], ['agent', true]]);
     assert.deepEqual(all.checks.map((c) => c.text), ['img2threejs 2.0.1: /src/img2threejs', 'Python 3.12: /usr/bin/python3', 'Agent: Claude Code · watching']);
     let c = failed({ skill: { ok: false, version: null, why: 'unset' }, skillDir: '' });
-    assert.equal(c.id, 'skill'); assert.match(c.text, /img2threejs folder is not set/); assert.match(c.help, /github\.com\/img2threejs\/img2threejs.*Settings/);
+    assert.equal(c.id, 'skill'); assert.match(c.text, /img2threejs folder is not set/); assert.match(c.help, /Get it downloads img2threejs from GitHub.*Settings/);
     assert.match(failed({ skill: { ok: false, version: null, why: 'missing' }, skillDir: '/src/empty' }).text, /No img2threejs in \/src\/empty: it has no SKILL\.md/);
     assert.match(failed({ skill: { ok: false, version: null, why: 'another skill (another-skill)' }, skillDir: '/src/other' }).text, /\/src\/other holds another skill \(another-skill\)/);
     assert.match(failed({ skill: { ok: false, version: null, why: 'no forge folder' }, skillDir: '/src/half' }).text, /\/src\/half.*no forge folder/);
@@ -87,6 +87,7 @@ describe('what building in code needs', () => {
 describe('the build service', () => {
   const port = 22893 + (process.pid % 500), origin = `http://127.0.0.1:${port}`, KEY = 'nfgames.code-model/model';
   let top, copy, host, restorePath, skill, python;
+  let github = async () => new Response('no', { status: 404 });   // what GitHub answers a download in a test
   const call = (action, input = {}) => fetch(`${origin}/api/services/call`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify({ key: KEY, action, input, confirmed: true }) }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => ({})) }));
   const ok = async (action, input) => { const r = await call(action, input); assert.equal(r.status, 200, JSON.stringify(r.body)); return r.body.result; };
   const refused = async (action, input) => { const r = await call(action, input); assert.notEqual(r.status, 200, JSON.stringify(r.body)); return r.body.error; };
@@ -116,12 +117,30 @@ describe('the build service', () => {
     python = join(top, 'bin', WINDOWS ? 'python3.exe' : 'python3');
     skill = join(top, 'img2threejs'); mkdirSync(join(skill, 'forge'), { recursive: true }); writeFileSync(join(skill, 'SKILL.md'), SKILL_MD);
     mkdirSync(join(top, 'state'), { recursive: true });
-    host = await createHost({ root: copy.root, port, pluginDirs: { builtinDir, userDir: join(top, 'user'), packagesDir: join(top, 'packages') }, stateDir: join(top, 'state'), home: top, securityBin: null });
+    host = await createHost({ root: copy.root, port, pluginDirs: { builtinDir, userDir: join(top, 'user'), packagesDir: join(top, 'packages') }, stateDir: join(top, 'state'), home: top, securityBin: null,
+      fetchImpl: (url, init) => (String(url).startsWith('https://codeload.github.com/') ? github(String(url)) : fetch(url, init)) });
     await host.listen();
   });
   beforeEach(() => { settings({ skillDir: skill, python }); watching(); });
   after(async () => { restorePath(); await new Promise((d) => { host.server.closeAllConnections(); host.server.close(d); }); copy.done(); rmSync(top, { recursive: true, force: true }); });
 
+  it('install: img2threejs is downloaded into the plugin\'s own folder and named as the setting, with one call', async () => {
+    const asked = [], kept = () => JSON.parse(readFileSync(join(top, 'state', 'plugin-settings.json'), 'utf8'))['nfgames.code-model'];
+    settings({ skillDir: '', python });
+    github = async (url) => { asked.push(url); return new Response(repoArchive({ 'SKILL.md': SKILL_MD, 'forge/run.py': 'print(1)\n' }, { top: 'img2threejs-main', commit: 'c0ffee' })); };
+    const s = await ok('install'), at = join(top, 'state', 'storage', 'nfgames.code-model', 'img2threejs');
+    assert.deepEqual(asked, ['https://codeload.github.com/img2threejs/img2threejs/tar.gz/refs/heads/main']);
+    assert.equal(s.ready, true); assert.equal(s.checks.find((c) => c.id === 'skill').ok, true); assert.ok(s.checks.find((c) => c.id === 'skill').text.includes(at));
+    assert.deepEqual(kept(), { skillDir: at, python }); assert.ok(existsSync(join(at, 'forge', 'run.py')));
+    assert.equal((await ok('status')).checks.find((c) => c.id === 'skill').ok, true);
+    // what GitHub does not give, or gives that is not the skill, is said, and the setting stays as it was
+    settings({ skillDir: '', python });
+    github = async () => new Response('no', { status: 404 });
+    assert.match(await refused('install'), /img2threejs\/img2threejs could not be downloaded \(GitHub answered 404\)/);
+    github = async () => new Response(repoArchive({ 'README.md': 'something else' }));
+    assert.match(await refused('install'), /What was downloaded is not img2threejs/);
+    assert.deepEqual(kept(), { skillDir: '', python });
+  });
   it('status: everything there; then each thing missing in turn', async () => {
     let s = await ok('status');
     assert.equal(s.ready, true, JSON.stringify(s.checks)); assert.deepEqual(s.checks.map((c) => c.text), [`img2threejs 2.0.1: ${skill}`, `Python 3.12: ${python}`, 'Agent: Claude Code · watching']);

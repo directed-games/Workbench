@@ -1,5 +1,6 @@
 // The plugin manager: the open project's plugins, which are trusted and on, and their server parts, loaded on demand
 // (an activation event) and undone completely when unloaded. A plugin that fails is turned off alone; the rest go on.
+import { fetchRepo } from '../download.mjs';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -74,6 +75,7 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
     const defaults = Object.fromEntries(Object.entries(p.manifest.contributes?.settings || {}).map(([k, v]) => [k, v && v.default]));
     const mine = () => readJson(settingsFile, {})[p.id] || {};
     const storage = join(stateDir, 'storage', p.id);
+    const downloadDir = (into) => { if (typeof into !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,60}$/.test(into) || into.includes('..')) throw Object.assign(new Error('into: a plain folder name'), { code: 400 }); return join(storage, into); };
     mkdirSync(storage, { recursive: true });
     return {
       id: p.id, dir: p.dir, version: p.manifest.version,
@@ -143,6 +145,16 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
       server: { port },
       fetch: fetchImpl,
       hooks: { on: (name, fn) => { rec.hooks.set(name, [...(rec.hooks.get(name) || []), fn]); return own(() => rec.hooks.set(name, (rec.hooks.get(name) || []).filter((f) => f !== fn))); } },
+      /** What the editor can get for a plugin whose manifest says touches.network: a repository's branch from GitHub
+       *  (src/download.mjs), into this plugin's storage folder under the plain name `into`, replacing what was there
+       *  unless `check(folder)` throws at what was downloaded. */
+      downloads: {
+        dir: (into) => downloadDir(into),
+        github: (repo, { ref = 'main', into, check = null } = {}) => {
+          if (p.manifest.touches?.network !== true) throw new Error(`${p.id} did not declare network in touches`);
+          return fetchRepo({ repo, ref, dir: downloadDir(into), fetchImpl, check });
+        },
+      },
       settings: {
         get: (k) => (k in mine() ? mine()[k] : defaults[k]),
         set: (k, v) => { const all = readJson(settingsFile, {}); all[p.id] = { ...(all[p.id] || {}), [k]: v }; writeJson(settingsFile, all); },
