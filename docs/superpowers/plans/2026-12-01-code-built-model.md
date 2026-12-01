@@ -103,7 +103,7 @@ scores it. Step ③'s page chooses between the two paths and follows the job thr
   - `buildStatus(project, id, { state, step, question }) -> status` (`working` or `needs-input`; `step` at most 200 characters, kept as `status.step`).
   - `finishBuild(project, id, { glb, sources = [], summary = '', matcher, onProgress }) -> Promise<status>`.
   - `failBuild(project, id, { summary }) -> status` (`failed`; nothing else is touched).
-- `status.json` when done: `{ state: 'done', summary, updatedAt, changedFiles, step: '', build: { model, length, shape: { longest, origin, triangles?, pieces?, floating? }, score: { mean, views: { <view>: <combined> } } | null, scoreError: string | null, warnings: string[] } }`.
+- `status.json` when done: `{ state: 'done', summary, updatedAt, changedFiles, step: '', build: { model, length, shape: { longest, origin, triangles?, pieces?, floating? }, score: { mean: <combined>, means: { silhouette, colour, combined }, views: { <view>: <combined> } } | null, scoreError: string | null, warnings: string[] } }`.
 - CLI: `build.mjs start|status|finish|fail --project <dir> <job id>`, with `--step`, `--state`, `--question`, `--glb`, `--source` (repeatable), `--summary`. Prints the status as JSON; errors as `build: <text>` with exit 1 (2 for bad usage), as `bin/match.mjs` does.
 
 `finishBuild`, in this order (each refusal throws with code 400 and changes nothing):
@@ -121,8 +121,9 @@ scores it. Step ③'s page chooses between the two paths and follows the job thr
   - `checkGlb`: a 1 m box centred on the origin with `length: 1` passes; `length: 1.1` throws `/longest side is 1 m, the job says 1.1 m/`; a box moved 0.1 m along x throws `/origin/`; a file that is not a GLB throws; a GLB with no mesh throws `/no mesh/`; `limits: { size: null, pivot: null }` still refuses the 10% one.
   - `finishBuild saves the model, its references and its source`: `models/<slug>/<slug>.glb`, `<slug>.refs/concept.png`, `<slug>.refs/front.png` and `<slug>.src/spec.json` exist; status is `done` with `build.model` and `build.shape.longest`.
   - `finishBuild with a scorer that throws keeps the model and says why` (a stub `matcher` whose `start` throws `Blender was not found`): `build.score === null`, `build.scoreError` matches `/Blender/`.
-  - `finishBuild with a scorer` (stub returning `{ result: { mean: 0.8, views: { front: { combined: 0.86 } }, shape: { triangles: 12, pieces: 1, floating: 0, longest: 1, origin: [0.5, 0.5, 0.5] } } }`): the status carries `score.mean === 0.8`, `score.views.front === 0.86`, `shape.triangles === 12`.
+  - `finishBuild with a scorer` (stub returning `{ result: { mean: { silhouette: 0.83, colour: 0.75, combined: 0.8 }, views: { front: { combined: 0.86 } }, shape: { triangles: 12, pieces: 1, floating: 0, longest: 1, origin: [0.5, 0.5, 0.5] } } }`): the status carries `score.mean === 0.8`, `score.views.front === 0.86`, `shape.triangles === 12`.
   - `finishBuild refuses`: a view file changed after sending; a model already there without `replace` (and that model's bytes are unchanged afterwards); a `.glb` named as a source; a job that is queued; a job that is already done (**Review Focus 1**: the saved files' mtimes and `status.json` are unchanged).
+  - `with Blender` (skipped when it is not found): a cube and pictures of it, scored by `createMatcher(project)`: a score above 0.9 for each of the four views, `shape.triangles === 12`.
   - `a stopped job`: after `stopJob`, `buildStatus` and `finishBuild` throw `/this job was stopped/`, and nothing under `models/` is written.
   - `a model the scorer turned` (stub result with `orientation: { turn: 90 }`): the status is done and `build.warnings[0]` matches `/not toward \+Z/`.
   - `startBuild takes a job a session already marked working by hand, and refuses a done one`.
