@@ -205,6 +205,35 @@ describe('the model maker', () => {
     assert.deepEqual(again.input.references, [view, `.nfgames/drafts/${slug}/concept.png`]); assert.match(again.input.prompt, /concept the object comes from/);
     await ok('/draft/settle', { slug, step: 'front', round: again.round.id, error: 'stopped' });
   });
+  it('your own images make a draft ready with nothing generated: each is kept as a round of one and picked', async () => {
+    const png = (n) => `data:image/png;base64,${Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(`own ${n}`)]).toString('base64')}`, bytes = (n) => Buffer.from(png(n).split(',')[1], 'base64');
+    const { draft: made } = await ok('/drafts', { name: 'Own crate', description: '' }), slug = made.slug;
+    const imagesBefore = existsSync(join(copy.root, '.nfgames', 'images')) ? readdirSync(join(copy.root, '.nfgames', 'images')).length : 0;
+    let r = await post('/draft/own', { slug, step: 'front', data: png('front') });
+    assert.equal(r.status, 400); assert.match(r.body.error, /approve a concept image before adding views/);
+    for (const [data, why] of [[JPEG_SIG, /a PNG image/], [`data:image/png;base64,${Buffer.from('not a png').toString('base64')}`, /not a PNG image/], ['', /a PNG image/], [png('x').replace('image/png', 'image/svg+xml'), /a PNG image/]]) {
+      r = await post('/draft/own', { slug, step: 'concept', data }); assert.equal(r.status, 400); assert.match(r.body.error, why);
+    }
+    assert.equal((await post('/draft/own', { slug: 'no-such-draft', step: 'concept', data: png('c') })).status, 404);
+    assert.equal((await post('/draft/own', { slug, step: '../concept', data: png('c') })).status, 400);
+    assert.equal(existsSync(join(copy.root, '.nfgames', 'images')) ? readdirSync(join(copy.root, '.nfgames', 'images')).length : 0, imagesBefore);   // a refusal writes nothing
+    let { draft } = await ok('/draft/own', { slug, step: 'concept', data: png('concept') });
+    const own = draft.concept.rounds[0];
+    assert.deepEqual([own.own, own.state, own.images.length, draft.concept.pick], [true, 'done', 1, own.images[0]]);
+    assert.match(own.images[0], /^\.nfgames\/images\/own-crate-concept-\d{17}\/image-1\.png$/);
+    assert.deepEqual(readFileSync(join(copy.root, own.images[0])), bytes('concept'));
+    assert.equal((await fetch(`${origin}${P}/image?path=${encodeURIComponent(own.images[0])}`)).status, 200);                   // the page can show it
+    ({ draft } = await ok('/draft/approve', { slug, step: 'concept' }));
+    assert.deepEqual(readFileSync(inDraft(slug, 'concept.png')), bytes('concept'));
+    for (const v of draft.views.list) ({ draft } = await ok('/draft/own', { slug, step: v, data: png(v) }));
+    assert.deepEqual(Object.keys(draft.views.picks).sort(), ['back', 'front', 'left', 'right']);
+    ({ draft } = await ok('/draft/approve', { slug, step: 'views' }));
+    assert.equal(draft.status, 'ready');
+    for (const v of draft.views.list) assert.deepEqual(readFileSync(inDraft(slug, 'views', `${v}.png`)), bytes(v));
+    ({ draft } = await ok('/draft/own', { slug, step: 'left', data: png('left again') }));                                        // another picture after approval: back to the views, the kept files gone until approved again
+    assert.equal(draft.status, 'views'); assert.ok(!existsSync(inDraft(slug, 'views')));
+    assert.equal(draft.views.rounds.left.length, 2);
+  });
   it('the model is recorded on a ready draft, at its own path only', async () => {
     const slug = (await ok('/drafts', { name: 'Stool', description: 'a stool' })).draft.slug;
     const c = await round(slug, 'concept', { count: 1 });

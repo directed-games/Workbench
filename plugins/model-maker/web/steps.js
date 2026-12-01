@@ -1,9 +1,10 @@
 // The New model screen: ① Concept (describe it, generate candidates, pick one), ② Views (one image per side, made
 // from the approved concept), ③ Model (what the step needs, and the 3D model made from the approved views by the
 // model service: ComfyUI and Blender on this computer).
+// The concept and each view can also be the user's own picture (Use your own image): nothing is generated for it.
 // The server part keeps the draft and its rules; this draws it and runs each generation through the image service.
 import { h, toast, confirmDialog } from '/shell/ui.js';
-import { shrink } from './shrink.js';
+import { shrink, toPng } from './shrink.js';
 import { openLarge } from './large.js';
 import { notesPanel } from './notes.js';
 
@@ -89,6 +90,22 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
       draw();
     } catch (e) { fail('concept', e); }
   }
+  /** The user's own picture as a step's image ('concept' or a view): a round of one, picked. Nothing is generated. */
+  async function useOwn(where, file) {
+    if (!file) return;
+    try {
+      delete notes[where];
+      const data = await toPng(file);
+      if (!draft) return begin({ own: data });
+      await call('/draft/own', { step: where, data });
+    } catch (e) { notes[where] = e.message; }
+    draw();
+  }
+  /** The button for it, with the file input it opens. */
+  const ownButton = (where, disabled) => {
+    const file = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', hidden: true, className: `mm-own own-${where}`, onchange: (e) => useOwn(where, e.target.files[0]) });
+    return [btn('Use your own image', () => file.click(), { disabled, title: 'A picture from your disk as this image: nothing is generated' }), file];
+  };
   const act = (where, fn) => async () => { try { delete notes[where]; await fn(); } catch (e) { notes[where] = e.message; } draw(); };
   async function approveConcept() {
     try { await call('/draft/approve', { step: 'concept' }); }
@@ -186,7 +203,7 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
   function rounds(where, list, picked, onPick, old = []) {
     const out = [], [latest, ...earlier] = [...list].reverse();
     const one = (r, small, pickable = true) => {
-      const what = `${where}, round ${r.id.slice(1)}${pickable ? '' : ' (from an earlier concept)'}`;
+      const what = `${where}, ${r.own ? 'your own image' : `round ${r.id.slice(1)}`}${pickable ? '' : ' (from an earlier concept)'}`;
       const group = r.images.map((i) => ({ path: i, src: src(i), caption: what, pickable, picked: i === picked, step: where, pick: onPick }));
       return [
         r.from ? h('div', { className: 'mm-from' }, h('img', { src: src(r.from), alt: 'the image this round revises', loading: 'lazy' }),
@@ -213,7 +230,7 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
       h('label', { textContent: 'Describe it' }), field.key(field('description', 'textarea', { placeholder: 'a small brass street lantern, worn, with hexagonal glass…' }), 'description'),
       h('label', { textContent: 'Style (kept for this project)' }), field.key(field('style', 'input', { type: 'text', placeholder: 'hand-painted, low poly, soft light' }), 'style'),
       h('label', { textContent: 'References' }), drop,
-      h('div', { className: 'mm-row', style: 'margin-top:12px' }, h('span', { className: 'grow' }), h('span', { className: 'mm-note', textContent: 'How many' }),
+      h('div', { className: 'mm-row', style: 'margin-top:12px' }, ...ownButton('concept', running.has('concept')), h('span', { className: 'grow' }), h('span', { className: 'mm-note', textContent: 'How many' }),
         field.key(h('input', { type: 'number', min: 1, max: 8, value: form.count, oninput: (e) => { form.count = Math.max(1, Math.min(8, Number(e.target.value) || 1)); } }), 'count'),
         btn(running.has('concept') ? 'Generating…' : c.rounds.length ? 'Generate again' : 'Generate', generateConcept, { cls: 'primary', disabled: !connected || running.has('concept') })),
       whyNot(),
@@ -227,7 +244,8 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
     const row = (view) => h('div', { className: 'mm-view' },
       h('div', { className: 'mm-row' }, h('h3', { textContent: view }), h('span', { className: 'grow' }), h('span', { className: 'mm-note', textContent: 'How many' }),
         field.key(h('input', { type: 'number', min: 1, max: 8, value: form.viewCount[view] || 2, oninput: (e) => { form.viewCount[view] = Math.max(1, Math.min(8, Number(e.target.value) || 1)); } }), `count:${view}`),
-        btn(running.has(view) ? 'Generating…' : mine(view).length ? 'Generate again' : 'Generate', () => generate(view, form.prompt[view] ?? prompts[view], form.viewCount[view] || 2), { disabled: !connected || anyRunning })),
+        btn(running.has(view) ? 'Generating…' : mine(view).length ? 'Generate again' : 'Generate', () => generate(view, form.prompt[view] ?? prompts[view], form.viewCount[view] || 2), { disabled: !connected || anyRunning }),
+        ...ownButton(view, anyRunning)),
       field.key(h('textarea', { value: form.prompt[view] ?? prompts[view] ?? '', oninput: (e) => { form.prompt[view] = e.target.value; }, onchange: () => saveFields({ views: { list: v.list, prompts: { [view]: form.prompt[view] } } }).then(draw) }), `prompt:${view}`),
       ...rounds(view, mine(view), v.picks[view], (image) => call('/draft/pick', { step: view, image }), others(view)));
     return [h('div', { className: 'mm-views' },
@@ -327,6 +345,7 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
     } else { try { form.style = (await api.fetch('/drafts')).style || ''; } catch { /* no style kept yet */ } }
     draw();
     if (then && then.refs) { for (const data of then.refs) await call('/draft/ref', { name: 'reference', data }).catch((e) => { notes.concept = e.message; }); draw(); }
+    if (then && then.own) { await call('/draft/own', { step: 'concept', data: then.own }).catch((e) => { notes.concept = e.message; }); draw(); }
     if (then && then.generate) { form.count = then.count || form.count; generate('concept', conceptPrompt(), form.count); }
   })();
   return () => { gone = true; if (closeLarge) closeLarge(); clearInterval(watch); for (const s of subs) s.dispose(); };

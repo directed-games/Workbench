@@ -791,6 +791,14 @@ press a Generate button.
    own **Generate** makes it again. Pick one image per view, then **Approve views**.
 3. **③ Model.** Makes the 3D model from the approved views: see [Generating the model](#generating-the-model).
 
+**Your own pictures.** If you already have drawings, nothing needs to be generated. **Use your own image**, beside
+Generate in step ① and on each view's row in step ②, takes a picture from your disk (PNG, JPEG or WebP) as that
+image. It is kept as a PNG, its see-through background with it, listed as a round of its own and picked at once. Own
+and generated pictures mix, and a draft made only of your own needs no image service. The rules are the same: a view
+needs an approved concept first (use the front, or any picture of the object, when you have no concept), and a
+model needs front, left, back and right. **Check the views against each other** in step ③ is worth pressing for
+pictures that were not drawn as a set.
+
 **Looking closer, and sending an image back.** A click on any image opens it large; ← and → step through its round,
 Esc closes. An image that is nearly right does not need a new prompt: in the large view press **Add notes**, click
 the picture where something should change (up to 12 numbered pins, a note each), add an overall note if you like,

@@ -9,6 +9,7 @@
 //   round: { id, folder, prompt, count, state: 'pending' | 'done' | 'failed', images: [paths], error, at }
 //   a round that revises an image also has `from` (that image), `pins: [{ x, y, note }]` (0 to 1 from the image's top
 //   left), `note` and `marked` (the copy with the pins drawn on it, or null).
+//   a round of the user's own picture has `own: true`, one image, no prompt, and is done from the start (ownRound).
 //   a view's round also has `concept`: the approved concept image it was made from. Rounds made from another
 //   concept stay listed but are not this concept's views: their images cannot be picked.
 export const VIEWS = ['front', 'back', 'left', 'right'];
@@ -103,6 +104,18 @@ export function startRevision(draft, step, { image, pins, note, count = 2, folde
   const round = (step === 'concept' ? started.draft.concept.rounds : started.draft.views.rounds[step]).find((r) => r.id === started.round.id);
   Object.assign(round, { from: image, ...notes, marked });
   return { draft: started.draft, round: structuredClone(round) };
+}
+
+/** The user's own picture as a round of one in a step, picked at once (choosing the file is the choice): { draft, round }.
+ *  `image` is the file it was saved as. A view's is tagged with the approved concept, like any view's round. */
+export function ownRound(draft, step, { folder, image, at }) {
+  const d = copy(draft), rounds = roundsOf(d, step);
+  if (step !== 'concept' && !d.concept.approved) refuse('concept: approve a concept image before adding views');
+  if (typeof image !== 'string' || !image) refuse('image: the picture\'s file');
+  const round = { id: `r${rounds.reduce((n, r) => Math.max(n, Number(r.id.slice(1)) || 0), 0) + 1}`, folder, prompt: '', count: 1, state: 'done', images: [image], error: null, at, own: true, ...(step === 'concept' ? {} : { concept: d.concept.approved }) };
+  rounds.push(round);
+  if (step === 'concept') d.concept.pick = image; else { d.views.picks[step] = image; reopenViews(d); }
+  return { draft: d, round: { ...round } };
 }
 
 /** Ends a round: done with at least one image and no error, else failed (what it saved is kept either way). */

@@ -2,7 +2,7 @@
 // the user's reference images, and what the model step will read: concept.png and views/<view>.png once approved).
 // The rules are in draft.mjs; here they meet the files. The page runs each generation through the image service and
 // tells these routes when a round starts and ends; a round whose tab went away is settled from what is in its folder.
-import { slugOf, newDraft, viewPrompt, folderFor, startRound, settleRound, reconcile, pickConcept, pickView, approveConcept, setViews, approveViews, filesToKeep, startRevision, setModel, modelViews } from './draft.mjs';
+import { slugOf, newDraft, viewPrompt, folderFor, startRound, settleRound, reconcile, pickConcept, pickView, approveConcept, setViews, approveViews, filesToKeep, startRevision, setModel, modelViews, ownRound } from './draft.mjs';
 
 const DRAFTS = '.nfgames/drafts', IMAGES = '.nfgames/images', STYLE = `${DRAFTS}/style.txt`;
 const IMAGE = /\.(png|jpe?g|webp)$/i, MAX_REFS = 8, MAX_IMAGE = 6 * 1024 * 1024;
@@ -101,6 +101,16 @@ export function activate(api) {
     const { draft, round } = startRound(before, body.step, { prompt: body.prompt, count: body.count, folder: folderFor(before, body.step, Date.now()), at: Date.now() });
     const references = body.step === 'concept' ? draft.refs : [`${dirOf(draft.slug)}/concept.png`];
     return { ...save(draft, { files: body.step !== 'concept' }), round, input: { prompt: round.prompt, count: round.count, references, folder: round.folder } };
+  });
+  // the user's own picture as the concept or a view: a round of one image, picked. Nothing is generated, and the image
+  // service is not asked. A PNG only: the draft keeps concept.png and views/<view>.png from it (the page converts).
+  api.routes.post('/draft/own', ({ body = {} }) => {
+    const before = read(known(body.slug)), now = Date.now();
+    if (typeof body.step !== 'string') refuse(400, 'step: concept or a view');
+    const folder = folderFor(before, body.step, now), image = `${IMAGES}/${folder}/image-1.png`;
+    const { draft } = ownRound(before, body.step, { folder, image, at: now });   // a step that is not the draft's is refused before anything is written
+    f.write(image, decodeImage(body.data, ['png'], 'image').bytes);
+    return save(draft, { files: body.step !== 'concept' });
   });
   // a round that revises one image from the user's notes: that image, the copy the page marked, and for a view the concept
   api.routes.post('/draft/revise', ({ body = {} }) => {

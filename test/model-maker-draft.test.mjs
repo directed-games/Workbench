@@ -1,7 +1,7 @@
 // A draft of a new model: its steps (concept, then views, then ready) and the rules between them, without files.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { VIEWS, EXTRA_VIEWS, slugOf, newDraft, viewPrompt, folderFor, startRound, settleRound, reconcile, pickConcept, pickView, approveConcept, setViews, approveViews, filesToKeep, MODEL_SIDES, MODEL_POLES, whereOf, cleanNotes, revisionPrompt, startRevision, modelViews, setModel } from '../plugins/model-maker/draft.mjs';
+import { VIEWS, EXTRA_VIEWS, slugOf, newDraft, viewPrompt, folderFor, startRound, settleRound, reconcile, pickConcept, pickView, approveConcept, setViews, approveViews, filesToKeep, MODEL_SIDES, MODEL_POLES, whereOf, cleanNotes, revisionPrompt, startRevision, modelViews, setModel, ownRound } from '../plugins/model-maker/draft.mjs';
 
 const img = (folder, n = 1) => `.nfgames/images/${folder}/image-${n}.png`;
 /** A draft with a finished concept round ('c1', two images), nothing picked. */
@@ -205,6 +205,45 @@ describe('revisions and the model step', () => {
     assert.deepEqual(modelViews(ready(['front', 'back', 'left', 'right', 'top', 'bottom'])).views, ['front', 'left', 'back', 'right', 'top', 'bottom']);
     assert.deepEqual(modelViews(ready(['front', 'back', 'three-quarter'])).missing, ['left', 'right']);
     assert.deepEqual(modelViews(withViews()), { views: [], missing: [] });   // picked but not approved: nothing to make a model from yet
+  });
+  it('your own image is a round of one in its step, picked at once', () => {
+    const fresh = newDraft({ slug: 'crate', name: 'Crate' });
+    const { draft: d, round } = ownRound(fresh, 'concept', { folder: 'own-c', image: img('own-c'), at: 5 });
+    assert.deepEqual(round, { id: 'r1', folder: 'own-c', prompt: '', count: 1, state: 'done', images: [img('own-c')], error: null, at: 5, own: true });
+    assert.equal(d.concept.pick, img('own-c')); assert.equal(d.concept.approved, null); assert.equal(d.status, 'concept');
+    assert.deepEqual(fresh.concept.rounds, []);                                                   // the draft it was given is left alone
+    assert.equal(ownRound(withConcept(), 'concept', { folder: 'own-c', image: img('own-c'), at: 5 }).round.id, 'r2');   // beside generated rounds, after them
+    assert.throws(() => ownRound(d, 'front', { folder: 'own-f', image: img('own-f'), at: 6 }), /concept: approve a concept image before adding views/);
+    assert.throws(() => ownRound(d, 'underside', { folder: 'x', image: img('x'), at: 6 }), /not a step of this draft/);
+    assert.throws(() => ownRound(d, 'top', { folder: 'x', image: img('x'), at: 6 }), /not a step of this draft/);              // a view the draft does not list
+    for (const image of ['', null, undefined, 7]) assert.throws(() => ownRound(d, 'concept', { folder: 'x', image, at: 6 }), /image: the picture's file/);
+  });
+  it('a draft made only of your own images becomes ready, and its files are those images', () => {
+    let d = approveConcept(ownRound(newDraft({ slug: 'crate', name: 'Crate' }), 'concept', { folder: 'own-c', image: img('own-c'), at: 1 }).draft);
+    assert.equal(d.status, 'views');
+    for (const v of d.views.list) {
+      const r = ownRound(d, v, { folder: `own-${v}`, image: img(`own-${v}`), at: 2 }); d = r.draft;
+      assert.equal(r.round.concept, img('own-c')); assert.equal(r.round.own, true); assert.equal(d.views.picks[v], img(`own-${v}`));
+    }
+    d = approveViews(d);
+    assert.equal(d.status, 'ready');
+    assert.deepEqual(filesToKeep(d), { concept: img('own-c'), views: { front: img('own-front'), back: img('own-back'), left: img('own-left'), right: img('own-right') } });
+    assert.deepEqual(modelViews(d), { views: ['front', 'left', 'back', 'right'], missing: [] });
+  });
+  it('your own image mixes with generated ones, and follows their rules', () => {
+    let d = withViews({ approve: true });
+    d = ownRound(d, 'back', { folder: 'own-back', image: img('own-back'), at: 7 }).draft;
+    assert.equal(d.status, 'views'); assert.equal(d.views.approved, false);                        // a new picture after approval: back to the views step
+    assert.equal(d.views.picks.back, img('own-back')); assert.equal(d.views.picks.front, img('v-front'));
+    assert.equal(pickView(d, 'back', img('v-back')).views.picks.back, img('v-back'));               // the generated one can still be picked instead
+    assert.equal(approveViews(d).status, 'ready');
+    // under another concept, the own picture is that earlier concept's: it cannot be picked
+    let e = settleRound(startRound(d, 'concept', { prompt: 'p', count: 1, folder: 'c2', at: 8 }).draft, 'concept', 'r2', { images: [img('c2')] });
+    e = approveConcept(pickConcept(e, img('c2')), { confirm: true });
+    assert.throws(() => pickView(e, 'back', img('own-back')), /made from the approved concept/);
+    // notes on an own picture make a generated round from it, as from any picture
+    const { round } = startRevision(d, 'back', { image: img('own-back'), pins: [{ x: 0.5, y: 0.5, note: 'the hinge is missing' }], note: '', folder: 'rev', at: 9 });
+    assert.equal(round.from, img('own-back')); assert.equal(round.own, undefined);
   });
   it('setModel records the model on a ready draft only', () => {
     const d = setModel(withViews({ approve: true }), { path: 'models/lantern/lantern.glb', length: 0.6, at: 9 });

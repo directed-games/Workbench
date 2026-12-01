@@ -245,3 +245,25 @@ The page, for **Built in code**:
   - `CLAUDE.md`: a row in the pipeline table (`plugins/code-model/`, `bin/build.mjs`, `src/builds.mjs`, `src/inbox.mjs`) and a rule: "A build job never starts without the user pressing a button."
   - `todo.md`: "Rebuild in code" as the next review workflow; an agent that asks for `build` (or ComfyUI's `generate`) is asked once per session, not per call; an editor preview page, if Task 4 argued for one.
 - [ ] **Step 4: Run** `npm test`. Expected: all pass. **Commit** `Built in code: the Reviews list, the README and the skills say how a build job works`.
+
+### Task 7: Your own image as the concept or a view (done before Task 4: it gives the real build its draft)
+
+**Spec:** `docs/superpowers/specs/2026-12-01-own-images-design.md`
+
+**Files:**
+- Modify: `plugins/model-maker/draft.mjs` (`ownRound`), `plugins/model-maker/server.mjs` (`POST /draft/own`),
+  `plugins/model-maker/web/shrink.js` (`toPng`), `plugins/model-maker/web/steps.js`, `scripts/browser-check.mjs`, `README.md`
+- Test: `test/model-maker-draft.test.mjs`, `test/model-maker-server.test.mjs`, `npm run check:browser`
+
+**Interfaces:**
+- `ownRound(draft, step, { folder, image, at }) -> { draft, round }`: a round `{ id, folder, prompt: '', count: 1, state: 'done', images: [image], error: null, at, own: true }`
+  (a view's also has `concept`), picked in its step. Refuses a view while no concept is approved with
+  `concept: approve a concept image before adding views`, and a step that is not the draft's.
+- `POST /draft/own { slug, step, data }` → what `/draft/pick` answers. `data` is a PNG data URL; the file is `.nfgames/images/<folder>/image-1.png`.
+- `toPng(file) -> Promise<string>`: a PNG data URL of at most 1.8 million characters, alpha kept, sides stepped down through 2048, 1536, 1024, 768 and 512 px.
+
+- [ ] **Step 1: Write the failing tests** (the spec's Tests, draft and route). **Step 2: Run** the two test files: the new tests fail.
+- [ ] **Step 3: Implement** `ownRound` and the route. **Step 4: Run** the two files, then `npm test`: all pass.
+- [ ] **Step 5:** Extend `scripts/browser-check.mjs`: a new draft with no image service, taken to step ③ on own pictures. Implement `toPng` and the buttons. Run `npm run check:browser`: `ok` on every line.
+- [ ] **Step 6:** The README's New model section. **Commit** `New model: your own picture can be the concept or a view, with nothing generated`.
+
