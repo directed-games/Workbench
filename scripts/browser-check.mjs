@@ -415,6 +415,12 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
       const lantern = () => JSON.parse(readFileSync(join(kept, 'draft.json'), 'utf8'));
       await wb.waitForSelector('.mm-needs .mm-need.bad', { timeout: 20000 });
       if ((await wb.locator('.mm-need.bad .mm-get').count()) !== 1) fail('New model: the missing workflows folder has a Get it button');
+      // the clean-up's program too: where AutoRemesher is missing, its line has the same button
+      await wb.locator('.mm [data-key="cleanup"]').check();
+      await wb.waitForSelector('.mm-need:has-text("AutoRemesher")', { timeout: 20000 });
+      if ((await wb.locator('.mm-need.bad:has-text("AutoRemesher")').count()) && !(await wb.locator('.mm-need.bad:has-text("AutoRemesher") .mm-get').count())) fail('New model: a missing AutoRemesher has a Get it button');
+      await wb.locator('.mm [data-key="cleanup"]').uncheck();
+      await wb.waitForFunction(() => !/AutoRemesher/.test(document.querySelector('.mm-needs ul')?.textContent || ''), null, { timeout: 20000 });
       await wb.locator('.mm-maker input[value="code"]').check();
       await wb.waitForFunction(() => /img2threejs/.test(document.querySelector('.mm-needs ul')?.textContent || '') && !document.querySelector('.mm [data-key="faces"]'), null, { timeout: 20000 });
       const codeNeeds = await wb.locator('.mm-needs li.mm-need').count(), sendOff = await wb.locator('.mm-go').isDisabled();

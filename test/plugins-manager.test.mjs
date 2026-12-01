@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { createPluginManager } from '../src/plugins/manager.mjs';
 import { createJobs } from '../src/jobs.mjs';
 import { createEvents } from '../src/events.mjs';
-import { writePlugin, repoArchive } from './helpers.mjs';
+import { writePlugin, repoArchive, zipOf } from './helpers.mjs';
 
 const SERVER = `
 export function activate(api) {
@@ -47,7 +47,8 @@ export function activate(api) {
     writePlugin(join(dirs.builtinDir, 'sender'), { id: 'nfgames.sender', server: 'server.mjs', touches: { agent: true }, activation: ['onRoute'] }, { 'server.mjs': ASKS });
     writePlugin(join(dirs.builtinDir, 'mute'), { id: 'nfgames.mute', server: 'server.mjs', activation: ['onRoute'] }, { 'server.mjs': ASKS });
     // two that ask for a download: one declares the network, one does not
-    const GETS = `export function activate(api) { api.routes.post('/get', async ({ body }) => { const r = await api.downloads.github(body.repo, { into: body.into }); return { ...r, same: r.dir === api.downloads.dir(body.into) }; }); }`;
+    const GETS = `export function activate(api) { api.routes.post('/get', async ({ body }) => { const r = await api.downloads.github(body.repo, { into: body.into }); return { ...r, same: r.dir === api.downloads.dir(body.into) }; });
+  api.routes.post('/release', ({ body }) => api.downloads.release(body.repo, body)); }`;
     writePlugin(join(dirs.builtinDir, 'getter'), { id: 'nfgames.getter', server: 'server.mjs', touches: { network: true }, activation: ['onRoute'] }, { 'server.mjs': GETS });
     writePlugin(join(dirs.builtinDir, 'offline'), { id: 'nfgames.offline', server: 'server.mjs', activation: ['onRoute'] }, { 'server.mjs': GETS });
     writePlugin(join(dirs.builtinDir, 'broken'), { id: 'nfgames.broken', server: 'server.mjs', activation: ['onStartup'] }, { 'server.mjs': 'export function activate() { throw new Error("cannot start"); }' });
@@ -55,7 +56,7 @@ export function activate(api) {
     writePlugin(join(dirs.builtinDir, 'future'), { id: 'nfgames.future', engines: { nfgames: '^9.0.0' } });
     events = createEvents();
     mgr = createPluginManager({ ...dirs, stateDir: state, project: { root, options: {} }, jobs: createJobs({ root, actions: {}, ctx: {} }), events, log: (...a) => log.push(a.join(' ')),
-      fetchImpl: async (url) => { fetched.push(String(url)); return new Response(repoArchive({ 'SKILL.md': 'name: thing\n' }, { commit: 'c0ffee' })); },
+      fetchImpl: async (url) => { fetched.push(String(url)); return new Response(String(url).includes('/releases/download/') ? zipOf({ 'tool.exe': { data: 'MZ', mode: 0o755 } }) : repoArchive({ 'SKILL.md': 'name: thing\n' }, { commit: 'c0ffee' })); },
       agent: { status: () => ({ connected: true, agent: 'Claude Code' }), send: (job) => { asked.push(['send', job]); return { id: 'job-1' }; }, jobs: (by) => [{ id: 'job-1', by }],
         withdraw: (id, by) => { asked.push(['withdraw', id, by]); return {}; }, stop: (id, by, why) => { asked.push(['stop', id, by, why]); return { state: 'failed' }; } } });
   });
@@ -110,6 +111,19 @@ export function activate(api) {
     assert.equal(r.body.dir, join(state, 'storage', 'nfgames.getter', 'thing'));
     assert.equal(readFileSync(join(r.body.dir, 'SKILL.md'), 'utf8'), 'name: thing\n');
     assert.deepEqual(fetched, ['https://codeload.github.com/someone/thing/tar.gz/refs/heads/main']);
+  });
+  it('downloads: a release\'s file too; a Mac disk image only for a plugin that declares hdiutil', async () => {
+    const release = (id, body) => mgr.route(id, 'POST', 'release', { url: '/x' }, null, async () => ({ repo: 'someone/tool', tag: '1.2.0', asset: 'tool-1.2.0.zip', into: 'tool', ...body }));
+    fetched.length = 0;
+    assert.match((await release('nfgames.offline', {})).body.error, /nfgames\.offline did not declare network in touches/);
+    assert.match((await release('nfgames.getter', { asset: 'tool-1.2.0.dmg', unpack: 'dmg' })).body.error, /nfgames\.getter did not declare hdiutil in touches\.commands/);
+    assert.equal((await release('nfgames.getter', { into: '../tool' })).status, 400);
+    assert.deepEqual(fetched, []);
+    const r = await release('nfgames.getter', {});
+    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(readFileSync(join(state, 'storage', 'nfgames.getter', 'tool', 'tool.exe'), 'utf8'), 'MZ');
+    assert.deepEqual(fetched, ['https://github.com/someone/tool/releases/download/1.2.0/tool-1.2.0.zip']);
+    const wrong = await release('nfgames.getter', { sha256: '0'.repeat(64) });
+    assert.notEqual(wrong.status, 200); assert.match(wrong.body.error, /not the file this editor expects/);
   });
   const filer = async (op, rel, data) => { const r = await mgr.route('nfgames.filer', 'POST', 'do', { url: '/x' }, null, async () => ({ op, rel, data })); return r.status === 200 ? r.body.result : r.body.error; };
   it('files.remove takes a file or a folder with what is in it, only where touches.files says', async () => {

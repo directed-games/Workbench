@@ -25,7 +25,7 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
   let needs = null, checking = false, quietly = false, modelRun = { state: 'idle' }, elsewhere = null, viewsCheck = null;   // step 3: what it needs; this tab's run; a run this tab did not start; the views check ({ state, result, error })
   const running = new Set(), notes = {};   // steps generating in this tab; what went wrong, per step
   let closeLarge = null;   // the large view, while one is open
-  let installing = false, installNote = null;   // step 3's Get it: a download under way; what went wrong with the last
+  let installing = null, installNote = null;   // step 3's Get it: what is being downloaded now; what went wrong with the last ({ what, text })
   let reviews = null, built, buildNote = null, buildBusy = false, settling = false;   // the build job: what the inbox says; the last built model's status (undefined: not looked for yet); how the last job ended; a send or a stop under way
   let ownSet = null;   // step 1's own pictures, while its list is open: { items: [{ src, name, role, file | ref }], busy, error }
 
@@ -190,13 +190,13 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
     needs = null; installNote = null; draw();
   }
   /** Get it: the way's service downloads what it lacks and names it in its own setting, then says what it needs now. */
-  async function install() {
+  async function install(what) {
     if (installing) return;
-    installing = true; installNote = null; draw();
+    installing = what; installNote = null; draw();
     const m = maker();
-    try { const got = await api.services.call(svc(), 'install', m === 'code' ? {} : { ultrashape: form.ultrashape, cleanup: form.cleanup }); if (m === maker()) needs = got; }
-    catch (e) { installNote = e.message; }
-    installing = false; if (!gone) draw();
+    try { const got = await api.services.call(svc(), 'install', { what, ultrashape: form.ultrashape, cleanup: form.cleanup }); if (m === maker()) needs = got; }
+    catch (e) { installNote = { what, text: e.message }; }
+    installing = null; if (!gone) draw();
   }
   // ---- step 3, built in code: the job in the agent's inbox
   const jobOf = () => (draft && draft.build && reviews ? reviews.find((r) => r.id === draft.build.job) || null : null);
@@ -429,11 +429,11 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
     // what the editor can fetch itself has Get it; Settings stays for naming your own
     const row = (c) => h('li', { className: `mm-need ${mark[c.ok][0]}` }, h('span', { className: 'mark', textContent: mark[c.ok][1] }), h('div', {}, h('div', { textContent: c.text }),
       c.ok === false ? h('div', { className: 'mm-note' },
-        ['workflows', 'skill'].includes(c.id) ? btn(installing ? 'Getting it…' : 'Get it', install, { cls: 'primary mm-get', disabled: installing, title: 'Downloads it from GitHub into the editor\'s own folder and sets it: one click' }) : null, ' ',
+        c.get ? btn(installing === c.get ? 'Getting it…' : 'Get it', () => install(c.get), { cls: 'primary mm-get', disabled: !!installing, title: 'Downloads it from GitHub into the editor\'s own folder and sets it up: one click' }) : null, ' ',
         c.help ? `${c.help} ` : '',
         ['workflows', 'nodes', 'models'].includes(c.id) && guide ? link('Setup guide', guide) : null, c.id === 'blender' ? link('Get Blender', BLENDER) : null, c.id === 'cleanup' ? link('Get AutoRemesher', AUTOREMESHER) : null, ' ',
         ['workflows', 'comfy', 'blender', 'cleanup', 'skill', 'python'].includes(c.id) ? btn('Open Settings', () => api.commands.execute('core/settings')) : null, c.id === 'service' ? btn('Open Plugins', () => api.commands.execute('core/plugins')) : null,
-        installNote && ['workflows', 'skill'].includes(c.id) ? h('div', { className: 'mm-bad', textContent: installNote }) : null) : null));
+        installNote && installNote.what === c.get ? h('div', { className: 'mm-bad', textContent: installNote.text }) : null) : null));
     const rows = needs.checks.map(row);
     if (needs.checks.every((c) => c.ok === true)) return h('div', { className: 'mm-needs' }, head, h('details', {}, h('summary', { className: 'mm-need ok', textContent: '✓ Everything this step needs is there.' }), h('ul', {}, ...rows)));
     return h('div', { className: 'mm-needs' }, head,

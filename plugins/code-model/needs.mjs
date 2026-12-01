@@ -42,9 +42,8 @@ export function readSkill(dir, { exists = existsSync, read = (f) => readFileSync
 export function checksOf({ skill, skillDir, python, pythonSetting = '', version, agent }) {
   const checks = [], add = (id, ok, text, help = '') => checks.push({ id, ok, text, help });
   if (skill.ok) add('skill', true, `img2threejs${skill.version ? ` ${skill.version}` : ''}: ${skillDir}`);
-  else add('skill', false, skill.why === 'unset' ? 'The img2threejs folder is not set.' : skill.why === 'missing' ? `No img2threejs in ${skillDir}: it has no SKILL.md.`
-    : skill.why === 'no forge folder' ? `${skillDir} is not a whole checkout of img2threejs: it has no forge folder.` : `${skillDir} holds ${skill.why}, not img2threejs.`,
-  `One click: it is downloaded from GitHub (about 5 MB) and set up. Or name your own checkout ${WHERE}.`);
+  else checks.push({ id: 'skill', ok: false, get: 'skill', help: `One click: it is downloaded from GitHub (about 5 MB) and set up. Or name your own checkout ${WHERE}.`, text: skill.why === 'unset' ? 'The img2threejs folder is not set.' : skill.why === 'missing' ? `No img2threejs in ${skillDir}: it has no SKILL.md.`
+    : skill.why === 'no forge folder' ? `${skillDir} is not a whole checkout of img2threejs: it has no forge folder.` : `${skillDir} holds ${skill.why}, not img2threejs.` });
   const need = `${PYTHON[0]}.${PYTHON[1]}`, helpPython = `Install Python ${need} or later, or name the program ${WHERE}.`;
   if (!python) add('python', false, pythonSetting ? `Python is not at ${pythonSetting}.` : 'Python was not found.', helpPython);
   else if (!version) add('python', false, `${python} did not say which version it is.`, helpPython);

@@ -5,7 +5,7 @@ import { chmodSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdte
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gzipSync } from 'node:zlib';
+import { gzipSync, deflateRawSync } from 'node:zlib';
 
 export const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 /** Windows keeps no owner-only file modes and cannot run a `#!` script: tests of those say so with this. */
@@ -95,6 +95,21 @@ export function repoArchive(files, { top = 'repo-main', commit = '0123abc' } = {
   };
   const comment = ` comment=${commit}\n`, pax = `${comment.length + 2}${comment}`;
   return gzipSync(Buffer.concat([entry('pax_global_header', pax, 'g'), ...Object.entries(files).map(([path, text]) => entry(`${top}/${path}`, text)), Buffer.alloc(1024)]));
+}
+
+/** A .zip of `files`: { name: text | { data, deflate, mode } | null (a folder) }, as a release's download is. */
+export function zipOf(files) {
+  const locals = [], central = []; let at = 0;
+  for (const [name, f] of Object.entries(files)) {
+    const o = f === null ? { data: '' } : typeof f === 'string' ? { data: f } : f, raw = Buffer.from(o.data), body = o.deflate ? deflateRawSync(raw) : raw, n = Buffer.from(name);
+    const local = Buffer.alloc(30); local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(o.deflate ? 8 : 0, 8); local.writeUInt32LE(body.length, 18); local.writeUInt32LE(raw.length, 22); local.writeUInt16LE(n.length, 26);
+    const head = Buffer.alloc(46); head.writeUInt32LE(0x02014b50, 0); head.writeUInt16LE(0x031e, 4); head.writeUInt16LE(20, 6); head.writeUInt16LE(o.deflate ? 8 : 0, 10); head.writeUInt32LE(body.length, 20); head.writeUInt32LE(raw.length, 24);
+    head.writeUInt16LE(n.length, 28); head.writeUInt32LE(((o.mode ?? (f === null ? 0o40755 : 0o100644)) << 16) >>> 0, 38); head.writeUInt32LE(at, 42);
+    locals.push(local, n, body); central.push(head, n); at += 30 + n.length + body.length;
+  }
+  const dirBytes = Buffer.concat(central), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(Object.keys(files).length, 8); end.writeUInt16LE(Object.keys(files).length, 10); end.writeUInt32LE(dirBytes.length, 12); end.writeUInt32LE(at, 16);
+  return Buffer.concat([...locals, dirBytes, end]);
 }
 
 export function sampleCopy() {

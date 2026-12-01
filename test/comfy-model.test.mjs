@@ -9,7 +9,8 @@ import { createHost } from '../src/host.mjs';
 import { programOf } from '../src/plugins/manager.mjs';
 import { readPipeline, findBlender, findAutoRemesher, SOURCE_FACES, missingModels, missingNodes, setInputs, outcomeOf, checksOf, comfy } from '../plugins/comfy-model/comfy.mjs';
 import { newDraft, startRound, settleRound, pickConcept, approveConcept, setViews, pickView, approveViews } from '../plugins/model-maker/draft.mjs';
-import { REPO, sampleCopy, fakeCommand, dataBytes, PNG_1PX, repoArchive } from './helpers.mjs';
+import { createHash } from 'node:crypto';
+import { REPO, sampleCopy, fakeCommand, dataBytes, PNG_1PX, repoArchive, zipOf } from './helpers.mjs';
 import { fakeComfy, fakeWorkflow, FAKE_GLB } from './fake-comfy.mjs';
 
 // a stand-in for Blender: copies the model it is given to where it should write, and reports like the finish script
@@ -125,7 +126,7 @@ describe('the model service\'s parts', () => {
     assert.deepEqual(checksOf({ ...base, a3d: null }).checks.map((c) => c.id), ['workflows', 'comfy', 'nodes', 'models', 'blender']);
     const tidy = (more) => checksOf({ ...base, a3d: null, cleanup: true, ...more }).checks.find((c) => c.id === 'cleanup');
     assert.equal(tidy({ remesher: '/r/autoremesher' }).ok, true);
-    assert.equal(tidy({}).ok, false); assert.match(tidy({}).text, /AutoRemesher was not found/); assert.match(tidy({ remesherSetting: '/x/ar' }).text, /is not at \/x\/ar/);
+    assert.equal(tidy({}).ok, false); assert.match(tidy({}).text, /AutoRemesher was not found/); assert.equal(tidy({}).get, 'autoremesher'); assert.match(tidy({}).help, /One click/); assert.match(tidy({ remesherSetting: '/x/ar' }).text, /is not at \/x\/ar/);
     const older = tidy({ remesher: '/r/autoremesher', pipeline: { ...base.pipeline, cleanup: null } }); assert.equal(older.ok, false); assert.match(older.text, /no clean-up script/);
   });
   it('AutoRemesher: the setting, else the PATH; a setting that names nothing is not replaced by a guess', () => {
@@ -175,7 +176,7 @@ describe('the model service', () => {
     flows = workflowsDir(top); mkdirSync(join(top, 'state'), { recursive: true });
     remesher = join(top, 'autoremesher-stand-in'); writeFileSync(remesher, '');   // only where it is matters: Blender is what would run it
     host = await createHost({ root: copy.root, port, pluginDirs: { builtinDir, userDir: join(top, 'user'), packagesDir: join(top, 'packages') }, stateDir: join(top, 'state'), home: top, securityBin: null,
-      fetchImpl: (url, init) => (String(url).startsWith('https://codeload.github.com/') ? github(String(url)) : fetch(url, init)) });
+      fetchImpl: (url, init) => (/^https:\/\/(codeload\.)?github\.com\//.test(String(url)) ? github(String(url)) : fetch(url, init)) });
     await host.listen();
   });
   beforeEach(async () => { if (fake) await fake.close(); fake = await fakeComfy(); settings({ comfyUrl: fake.url, workflowsDir: flows }); });
@@ -205,6 +206,34 @@ describe('the model service', () => {
     assert.deepEqual(kept(), { comfyUrl: fake.url, workflowsDir: '' });
     assert.ok(existsSync(join(at, 'pipeline.json')), 'the folder from before is still there');
     rmSync(at, { recursive: true });   // the tests after this one look at what a run leaves in the plugin's folder
+  });
+  it('install: AutoRemesher is downloaded as the release this editor names, checked, and named as the setting', async () => {
+    const kept = () => JSON.parse(readFileSync(join(top, 'state', 'plugin-settings.json'), 'utf8'))['nfgames.comfy-model'];
+    const asked = [], zip = zipOf({ 'autoremesher.exe': { data: 'the program', mode: 0o755 }, 'lib/q.dll': 'x' }), sha = (b) => createHash('sha256').update(b).digest('hex');
+    // the plugin's list of builds, for this computer: a .zip here whatever it runs on, so that no disk image has to be opened
+    const list = join(top, 'builtin', 'comfy-model', 'autoremesher.json'), real = JSON.parse(readFileSync(list, 'utf8')), me = `${process.platform}-${process.arch}`;
+    assert.deepEqual(Object.keys(real.builds).sort(), ['darwin-arm64', 'linux-x64', 'win32-x64']);
+    for (const b of Object.values(real.builds)) { assert.match(b.sha256, /^[0-9a-f]{64}$/); assert.ok(b.asset.includes(real.tag)); }
+    const write = (builds) => writeFileSync(list, JSON.stringify({ ...real, builds }));
+    write({ [me]: { asset: 'autoremesher-test.zip', unpack: 'zip', sha256: sha(zip), program: 'autoremesher.exe' } });
+    settings({ comfyUrl: fake.url, workflowsDir: flows, autoremesher: '' });
+    let s = await status({ cleanup: true }); assert.equal(check(s, 'cleanup').ok, false); assert.equal(check(s, 'cleanup').get, 'autoremesher');
+    github = async (url) => { asked.push(url); return new Response(zip); };
+    const r = await call('install', { what: 'autoremesher', cleanup: true }), at = join(top, 'state', 'storage', 'nfgames.comfy-model', 'autoremesher', 'autoremesher.exe');
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(asked, [`https://github.com/huxingyi/autoremesher/releases/download/${real.tag}/autoremesher-test.zip`]);
+    assert.equal(check(r.body.result, 'cleanup').text, `AutoRemesher: ${at}`); assert.equal(r.body.result.ready, true);
+    assert.equal(kept().autoremesher, at); assert.equal(readFileSync(at, 'utf8'), 'the program');
+    // another file than the one named, an archive without the program, and a computer there is no build for: said, nothing changed
+    github = async () => new Response(zipOf({ 'autoremesher.exe': 'tampered with' }));
+    let no = await call('install', { what: 'autoremesher', cleanup: true }); assert.notEqual(no.status, 200); assert.match(no.body.error, /not the file this editor expects/);
+    const other = zipOf({ 'readme.txt': 'no program here' });
+    write({ [me]: { asset: 'autoremesher-test.zip', unpack: 'zip', sha256: sha(other), program: 'autoremesher.exe' } }); github = async () => new Response(other);
+    no = await call('install', { what: 'autoremesher', cleanup: true }); assert.notEqual(no.status, 200); assert.match(no.body.error, /has no autoremesher\.exe/);
+    write({});
+    no = await call('install', { what: 'autoremesher', cleanup: true }); assert.notEqual(no.status, 200); assert.match(no.body.error, /no build for this computer/);
+    assert.equal(kept().autoremesher, at); assert.equal(readFileSync(at, 'utf8'), 'the program');
+    writeFileSync(list, JSON.stringify(real)); rmSync(join(top, 'state', 'storage', 'nfgames.comfy-model', 'autoremesher'), { recursive: true });
   });
   it('status: everything there', async () => {
     const s = await status();

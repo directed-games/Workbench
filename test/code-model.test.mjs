@@ -118,7 +118,7 @@ describe('the build service', () => {
     skill = join(top, 'img2threejs'); mkdirSync(join(skill, 'forge'), { recursive: true }); writeFileSync(join(skill, 'SKILL.md'), SKILL_MD);
     mkdirSync(join(top, 'state'), { recursive: true });
     host = await createHost({ root: copy.root, port, pluginDirs: { builtinDir, userDir: join(top, 'user'), packagesDir: join(top, 'packages') }, stateDir: join(top, 'state'), home: top, securityBin: null,
-      fetchImpl: (url, init) => (String(url).startsWith('https://codeload.github.com/') ? github(String(url)) : fetch(url, init)) });
+      fetchImpl: (url, init) => (/^https:\/\/(codeload\.)?github\.com\//.test(String(url)) ? github(String(url)) : fetch(url, init)) });
     await host.listen();
   });
   beforeEach(() => { settings({ skillDir: skill, python }); watching(); });

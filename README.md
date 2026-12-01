@@ -822,7 +822,9 @@ needs** checks each and says what to do about one that is missing:
 - **[Blender](https://www.blender.org/download/)**: found on the PATH, in `Program Files\Blender Foundation` on
   Windows or in `/Applications` on a Mac, or where Settings says.
 - **[AutoRemesher](https://github.com/huxingyi/autoremesher/releases)**, only when **Clean up into quads** is
-  ticked: found on the PATH, or where Settings says.
+  ticked. **Get it** installs release 1.2.0 for your computer (about 20 MB: the app from the disk image on an Apple
+  Silicon Mac, the unpacked .zip on Windows, the AppImage on Linux), and only the exact file the editor names, by its
+  SHA-256 (`plugins/comfy-model/autoremesher.json`). Or it is found on the PATH, or where Settings says.
 
 The model is made from **front, left, back and right**, which must all be approved; **top and bottom** are used too
 when both are there (they give the top and underside their real colours), and three-quarter is never sent. Give the

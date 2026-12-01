@@ -124,7 +124,7 @@ export function checksOf({ pipeline, pipelineError, url, info, comfyError, a3d, 
   const setup = pipeline?.setup || 'https://github.com/directed-games/comfy-ui-model-workflows/blob/main/SETUP.md';
   const checks = [];
   checks.push(pipeline ? { id: 'workflows', ok: true, text: `Workflows folder: ${pipeline.dir}`, help: '' }
-    : { id: 'workflows', ok: false, text: pipelineError, help: 'One click: it is downloaded from GitHub (under 1 MB) and set up. Or name your own checkout in Settings.' });
+    : { id: 'workflows', ok: false, text: pipelineError, get: 'workflows', help: 'One click: it is downloaded from GitHub (under 1 MB) and set up. Or name your own checkout in Settings.' });
   checks.push(info ? { id: 'comfy', ok: true, text: `ComfyUI answers at ${url}`, help: '' }
     : { id: 'comfy', ok: false, text: comfyError, help: 'Start ComfyUI, or set its address in Settings.' });
   if (!pipeline || !info) {
@@ -147,9 +147,9 @@ export function checksOf({ pipeline, pipelineError, url, info, comfyError, a3d, 
   }
   checks.push(blender ? { id: 'blender', ok: true, text: `Blender: ${blender}`, help: '' }
     : { id: 'blender', ok: false, text: blenderSetting ? `Blender is not at ${blenderSetting}` : 'Blender was not found', help: `Install Blender (${BLENDER_DOWNLOAD}), or set where it is in Settings.` });
-  if (cleanup) checks.push(pipeline && !pipeline.cleanup ? { id: 'cleanup', ok: false, text: 'The workflows folder has no clean-up script: it is older than this editor', help: 'Update your checkout of comfy-ui-model-workflows.' }
+  if (cleanup) checks.push(pipeline && !pipeline.cleanup ? { id: 'cleanup', ok: false, text: 'The workflows folder has no clean-up script: it is older than this editor', get: 'workflows', help: 'One click: the newest is downloaded from GitHub. Or update your own checkout.' }
     : remesher ? { id: 'cleanup', ok: true, text: `AutoRemesher: ${remesher}`, help: '' }
-      : { id: 'cleanup', ok: false, text: remesherSetting ? `AutoRemesher is not at ${remesherSetting}` : 'AutoRemesher was not found', help: `The clean-up into quads uses AutoRemesher (${AUTOREMESHER_DOWNLOAD}): download it and set where its program is in Settings, or untick the clean-up.` });
+      : { id: 'cleanup', ok: false, text: remesherSetting ? `AutoRemesher is not at ${remesherSetting}` : 'AutoRemesher was not found', get: 'autoremesher', help: `One click: it is downloaded from its releases on GitHub (about 20 MB) and set up. Or name your own in Settings, or untick the clean-up.` });
   return { checks, setup };
 }
 

@@ -1,6 +1,6 @@
 // The plugin manager: the open project's plugins, which are trusted and on, and their server parts, loaded on demand
 // (an activation event) and undone completely when unloaded. A plugin that fails is turned off alone; the rest go on.
-import { fetchRepo } from '../download.mjs';
+import { fetchRepo, fetchRelease } from '../download.mjs';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -145,14 +145,21 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
       server: { port },
       fetch: fetchImpl,
       hooks: { on: (name, fn) => { rec.hooks.set(name, [...(rec.hooks.get(name) || []), fn]); return own(() => rec.hooks.set(name, (rec.hooks.get(name) || []).filter((f) => f !== fn))); } },
-      /** What the editor can get for a plugin whose manifest says touches.network: a repository's branch from GitHub
-       *  (src/download.mjs), into this plugin's storage folder under the plain name `into`, replacing what was there
-       *  unless `check(folder)` throws at what was downloaded. */
+      /** What the editor can get for a plugin whose manifest says touches.network (src/download.mjs), into this
+       *  plugin's storage folder under the plain name `into`, replacing what was there unless `check(folder)` throws
+       *  at what was downloaded: a repository's branch from GitHub... */
       downloads: {
         dir: (into) => downloadDir(into),
         github: (repo, { ref = 'main', into, check = null } = {}) => {
           if (p.manifest.touches?.network !== true) throw new Error(`${p.id} did not declare network in touches`);
           return fetchRepo({ repo, ref, dir: downloadDir(into), fetchImpl, check });
+        },
+        /** One file of a release (a .zip, a single program, or a Mac disk image, which hdiutil opens: the plugin
+         *  declares that program), checked against `sha256` when given. */
+        release: (repo, { tag, asset, into, unpack = 'zip', sha256 = null, check = null } = {}) => {
+          if (p.manifest.touches?.network !== true) throw new Error(`${p.id} did not declare network in touches`);
+          if (unpack === 'dmg' && !programs.some((name) => String(name).toLowerCase() === 'hdiutil')) throw new Error(`${p.id} did not declare hdiutil in touches.commands`);
+          return fetchRelease({ repo, tag, asset, dir: downloadDir(into), unpack, sha256, fetchImpl, check });
         },
       },
       settings: {
