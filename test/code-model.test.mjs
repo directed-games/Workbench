@@ -54,7 +54,7 @@ describe('what building in code needs', () => {
     assert.equal(all.ready, true); assert.deepEqual(all.checks.map((c) => [c.id, c.ok]), [['skill', true], ['python', true], ['agent', true]]);
     assert.deepEqual(all.checks.map((c) => c.text), ['img2threejs 2.0.1: /src/img2threejs', 'Python 3.12: /usr/bin/python3', 'Agent: Claude Code · watching']);
     let c = failed({ skill: { ok: false, version: null, why: 'unset' }, skillDir: '' });
-    assert.equal(c.id, 'skill'); assert.match(c.text, /img2threejs folder is not set/); assert.match(c.help, /Get it downloads img2threejs from GitHub.*Settings/);
+    assert.equal(c.id, 'skill'); assert.match(c.text, /img2threejs folder is not set/); assert.match(c.help, /One click: it is downloaded from GitHub.*Settings/);
     assert.match(failed({ skill: { ok: false, version: null, why: 'missing' }, skillDir: '/src/empty' }).text, /No img2threejs in \/src\/empty: it has no SKILL\.md/);
     assert.match(failed({ skill: { ok: false, version: null, why: 'another skill (another-skill)' }, skillDir: '/src/other' }).text, /\/src\/other holds another skill \(another-skill\)/);
     assert.match(failed({ skill: { ok: false, version: null, why: 'no forge folder' }, skillDir: '/src/half' }).text, /\/src\/half.*no forge folder/);

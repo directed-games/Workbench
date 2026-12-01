@@ -2,7 +2,7 @@
 // the user's reference images, and what the model step will read: concept.png and views/<view>.png once approved).
 // The rules are in draft.mjs; here they meet the files. The page runs each generation through the image service and
 // tells these routes when a round starts and ends; a round whose tab went away is settled from what is in its folder.
-import { slugOf, newDraft, viewPrompt, folderFor, startRound, settleRound, reconcile, pickConcept, pickView, approveConcept, setViews, approveViews, filesToKeep, startRevision, setModel, modelViews, ownRound } from './draft.mjs';
+import { slugOf, newDraft, viewPrompt, folderFor, startRound, settleRound, reconcile, pickConcept, pickView, approveConcept, setViews, approveViews, filesToKeep, startRevision, setModel, modelViews, ownRound, setMaker, setBuild } from './draft.mjs';
 
 const DRAFTS = '.nfgames/drafts', IMAGES = '.nfgames/images', STYLE = `${DRAFTS}/style.txt`;
 const IMAGE = /\.(png|jpe?g|webp)$/i, MAX_REFS = 8, MAX_IMAGE = 6 * 1024 * 1024;
@@ -133,6 +133,9 @@ export function activate(api) {
     if (typeof body.length !== 'number' || !(body.length > 0) || !Number.isFinite(body.length)) refuse(400, 'length: the longest side in metres');
     return save(setModel(draft, { path: body.path, length: body.length, at: Date.now() }));
   });
+  // how the model step makes the model, and the build job the page sent to the agent's inbox (null once it is over)
+  api.routes.post('/draft/maker', ({ body = {} }) => save(setMaker(read(known(body.slug)), body.maker)));
+  api.routes.post('/draft/build', ({ body = {} }) => save(setBuild(read(known(body.slug)), body.job === null ? null : { job: body.job, length: body.length, at: Date.now() })));
   // ...and ends here: its images are what is in its folder, whatever the page says
   api.routes.post('/draft/settle', ({ body = {} }) => {
     const draft = read(known(body.slug)), rounds = body.step === 'concept' ? draft.concept.rounds : draft.views.rounds[body.step] || [];

@@ -6,6 +6,8 @@
 //     concept: { rounds: [round], pick: image | null, approved: image | null },
 //     views: { list: [view], prompts: { view: text }, rounds: { view: [round] }, picks: { view: image }, approved: boolean } }
 //     model: { path, length, at } }   (once the model step has made one)
+//     maker: 'comfy' | 'code'         (how the model step makes it: ComfyUI on this computer, or the agent in code; none reads as 'comfy')
+//     build: { job, length, at }      (the build job sent to the agent's inbox, while the page still has to settle it)
 //   round: { id, folder, prompt, count, state: 'pending' | 'done' | 'failed', images: [paths], error, at }
 //   a round that revises an image also has `from` (that image), `pins: [{ x, y, note }]` (0 to 1 from the image's top
 //   left), `note` and `marked` (the copy with the pins drawn on it, or null).
@@ -195,6 +197,22 @@ export function modelViews(draft) {
   const got = (v) => draft.views.approved && draft.views.list.includes(v) && !!draft.views.picks[v];
   const poles = MODEL_POLES.every(got) ? MODEL_POLES : [];
   return { views: [...MODEL_SIDES.filter(got), ...poles], missing: draft.views.approved ? MODEL_SIDES.filter((v) => !got(v)) : [] };
+}
+/** How the model step makes the model: 'code' when the draft says so, else 'comfy' (as every draft from before). */
+export const makerOf = (draft) => (draft.maker === 'code' ? 'code' : 'comfy');
+export function setMaker(draft, maker) {
+  if (maker !== 'comfy' && maker !== 'code') refuse('maker: comfy or code');
+  const d = copy(draft); d.maker = maker; return d;
+}
+/** The build job sent to the agent for this draft, or null once it is over (done, failed, withdrawn or given up). */
+export function setBuild(draft, build) {
+  const d = copy(draft);
+  if (build === null) { delete d.build; return d; }
+  if (draft.status !== 'ready') refuse('build: approve the views first');
+  const { job, length, at } = build || {};
+  if (typeof job !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,120}$/.test(job) || job.includes('..')) refuse('job: the id of a job in the inbox');
+  if (typeof length !== 'number' || !Number.isFinite(length) || !(length > 0)) refuse('length: the longest side in metres');
+  d.build = { job, length, at }; return d;
 }
 /** Records the model the model step made. */
 export function setModel(draft, { path, length, at }) {

@@ -869,6 +869,27 @@ running and does nothing else. With no `codex` on the PATH the Generate buttons 
 installer puts its folder on the PATH; start the editor from a terminal opened after installing): an npm `.cmd` shim does
 not count, because the editor starts programs without a shell and Windows cannot run a shim that way.
 
+### Building the model in code
+
+**Built in code, by your agent** needs no graphics card. The approved views go to your agent's inbox as a build job;
+the session that takes it rebuilds the object as Three.js code with
+[img2threejs](https://github.com/img2threejs/img2threejs), exports a GLB and hands it to the editor, which checks its
+size and origin, saves it as `models/<slug>/<slug>.glb` with its references and its source, and scores it with the
+editor's own scorer. The session never scores its own work. What it needs:
+
+- **img2threejs**: **Get it** fetches it (about 5 MB); or name your own checkout in Settings under
+  **3D model built in code (img2threejs)**.
+- **Python 3.10 or later**, found on the PATH (or where Settings says). The session runs img2threejs's scripts with it.
+- **An agent watching the inbox**: in your agent's terminal, say "watch the review inbox". The page notices by itself
+  when one starts.
+
+Give the longest side in metres and **Send to your agent**. It uses your agent's tokens: about 80k to 180k for an
+object, by img2threejs's own estimate. The page then follows the job: **Waiting for your agent** with **Withdraw**
+(nobody has taken it: it is removed); **Working** with the pass it is on and **Give up** (the job is marked failed and
+the session is told to stop when it next reports); a question the session asks; a failure's reason; or the saved
+model with its triangles, pieces and score, and **Open in Models**. A job that ended while the tab was closed is
+settled when the draft is opened. Changing a view while a build is open asks first, and stops that build.
+
 ## Plugins
 
 The editor can be extended with **plugins**: folders with a `plugin.json` and, optionally, a server part and a page

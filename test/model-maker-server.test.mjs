@@ -249,6 +249,21 @@ describe('the model maker', () => {
     const { draft } = await ok('/draft/model', { slug, path, length: 40 });
     assert.equal(draft.model.length, 40); assert.equal(draft.model.path, path); assert.equal(draft.status, 'ready');
   });
+  it('how the model is made, and the job sent to the agent, are kept with the draft', async () => {
+    const slug = (await ok('/drafts', { name: 'Bench', description: 'a bench' })).draft.slug;
+    assert.equal((await ok('/draft/maker', { slug, maker: 'code' })).draft.maker, 'code');
+    assert.equal((await post('/draft/maker', { slug, maker: 'meshy' })).status, 400);
+    assert.equal(JSON.parse(readFileSync(inDraft(slug, 'draft.json'), 'utf8')).maker, 'code');
+    assert.equal((await post('/draft/build', { slug, job: '20261201-2101-bench', length: 2 })).status, 400);   // not ready yet
+    const c = await round(slug, 'concept', { count: 1 });
+    await ok('/draft/pick', { slug, step: 'concept', image: c.draft.concept.rounds[0].images[0] }); await ok('/draft/approve', { slug, step: 'concept' });
+    for (const v of ['front', 'back', 'left', 'right']) { const r = await round(slug, v, { count: 1 }); await ok('/draft/pick', { slug, step: v, image: r.draft.views.rounds[v][0].images[0] }); }
+    await ok('/draft/approve', { slug, step: 'views' });
+    const { draft } = await ok('/draft/build', { slug, job: '20261201-2101-bench', length: 2 });
+    assert.equal(draft.build.job, '20261201-2101-bench'); assert.equal(draft.build.length, 2); assert.ok(draft.build.at > 0); assert.equal(draft.maker, 'code');
+    assert.equal((await post('/draft/build', { slug, job: '../x', length: 2 })).status, 400);
+    assert.equal((await ok('/draft/build', { slug, job: null })).draft.build, undefined);
+  });
   it('the page part is served', async () => {
     const r = await fetch(`${origin}/p/nfgames.model-maker/web/index.js`);
     assert.equal(r.status, 200); assert.match(r.headers.get('content-type'), /javascript/);

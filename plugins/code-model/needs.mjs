@@ -44,7 +44,7 @@ export function checksOf({ skill, skillDir, python, pythonSetting = '', version,
   if (skill.ok) add('skill', true, `img2threejs${skill.version ? ` ${skill.version}` : ''}: ${skillDir}`);
   else add('skill', false, skill.why === 'unset' ? 'The img2threejs folder is not set.' : skill.why === 'missing' ? `No img2threejs in ${skillDir}: it has no SKILL.md.`
     : skill.why === 'no forge folder' ? `${skillDir} is not a whole checkout of img2threejs: it has no forge folder.` : `${skillDir} holds ${skill.why}, not img2threejs.`,
-  `Get it downloads img2threejs from GitHub (about 5 MB) and sets it. Your own checkout can be named ${WHERE}.`);
+  `One click: it is downloaded from GitHub (about 5 MB) and set up. Or name your own checkout ${WHERE}.`);
   const need = `${PYTHON[0]}.${PYTHON[1]}`, helpPython = `Install Python ${need} or later, or name the program ${WHERE}.`;
   if (!python) add('python', false, pythonSetting ? `Python is not at ${pythonSetting}.` : 'Python was not found.', helpPython);
   else if (!version) add('python', false, `${python} did not say which version it is.`, helpPython);

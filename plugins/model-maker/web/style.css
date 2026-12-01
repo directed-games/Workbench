@@ -54,3 +54,6 @@
 .mm label.mm-inline { display: inline; text-transform: none; letter-spacing: 0; font-size: inherit; color: var(--nf-text); margin: 0; }
 .mm-made { display: flex; align-items: center; gap: var(--nf-s3); flex-wrap: wrap; } .mm-made p { margin: 0; flex: 1; } a.mm-btn { text-decoration: none; display: inline-block; }
 .mm-views-check { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--nf-s2); }
+/* step 3: how the model is made, and the build job in the agent's inbox */
+.mm-maker { gap: var(--nf-s4); } .mm-need .mm-btn.mm-get { margin-right: var(--nf-s2); } .mm-need .mm-bad { margin-top: 4px; }
+.mm-cost, .mm-score, .mm-build-note { margin: 0; } .mm-build { margin-top: var(--nf-s2); } .mm-score { font-weight: 600; }

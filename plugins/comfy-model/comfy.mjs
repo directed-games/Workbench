@@ -124,7 +124,7 @@ export function checksOf({ pipeline, pipelineError, url, info, comfyError, a3d, 
   const setup = pipeline?.setup || 'https://github.com/directed-games/comfy-ui-model-workflows/blob/main/SETUP.md';
   const checks = [];
   checks.push(pipeline ? { id: 'workflows', ok: true, text: `Workflows folder: ${pipeline.dir}`, help: '' }
-    : { id: 'workflows', ok: false, text: pipelineError, help: 'Get it downloads comfy-ui-model-workflows from GitHub (under 1 MB) and sets it. Your own checkout can be named in Settings, under 3D model generation.' });
+    : { id: 'workflows', ok: false, text: pipelineError, help: 'One click: it is downloaded from GitHub (under 1 MB) and set up. Or name your own checkout in Settings.' });
   checks.push(info ? { id: 'comfy', ok: true, text: `ComfyUI answers at ${url}`, help: '' }
     : { id: 'comfy', ok: false, text: comfyError, help: 'Start ComfyUI, or set its address in Settings.' });
   if (!pipeline || !info) {

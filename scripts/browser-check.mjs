@@ -410,6 +410,40 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
       await side('#drafts button.model').first().click();
       await wb.waitForSelector('.mm-step.on');
       if (!/Model/.test(await wb.locator('.mm-step.on').textContent())) fail('New model: an approved draft reopens on its Model step');
+      // step 3, the other way to make it: built in code by your agent. What the editor can fetch has a Get it button
+      // (not pressed here: it downloads from GitHub), ComfyUI's controls go, and with no agent watching Send stays off
+      const lantern = () => JSON.parse(readFileSync(join(kept, 'draft.json'), 'utf8'));
+      await wb.waitForSelector('.mm-needs .mm-need.bad', { timeout: 20000 });
+      if ((await wb.locator('.mm-need.bad .mm-get').count()) !== 1) fail('New model: the missing workflows folder has a Get it button');
+      await wb.locator('.mm-maker input[value="code"]').check();
+      await wb.waitForFunction(() => /img2threejs/.test(document.querySelector('.mm-needs ul')?.textContent || '') && !document.querySelector('.mm [data-key="faces"]'), null, { timeout: 20000 });
+      const codeNeeds = await wb.locator('.mm-needs li.mm-need').count(), sendOff = await wb.locator('.mm-go').isDisabled();
+      await wb.locator('.mm [data-key="length"]').fill('0.4');
+      console.log(`new model, built in code: ${codeNeeds} things needed; Send to your agent is ${sendOff && await wb.locator('.mm-go').isDisabled() ? 'off' : 'ON'} with no agent watching; kept as ${lantern().maker}`);
+      if (codeNeeds !== 3 || (await wb.locator('.mm-need.bad .mm-get').count()) !== 1) fail('New model: built in code needs three things, and the missing img2threejs has a Get it button');
+      if (!/Send to your agent/.test(await wb.locator('.mm-go').textContent()) || !(await wb.locator('.mm-go').isDisabled())) fail('New model: Send to your agent is off while something it needs is missing');
+      if (!/80k to 180k tokens/.test(await wb.locator('.mm-cost').textContent())) fail('New model: built in code says what it costs');
+      if (lantern().maker !== 'code') fail('New model: the way the model is made is kept with the draft');
+      // a build job that ended while the tab was closed (written here by hand, as a session and the editor would leave it)
+      // is settled when the draft is opened: the model is recorded, the draft is free, and the editor's score is shown
+      const jobId = '20260101-0000-check-lantern', jobDir = join(root, '.review', jobId), glb = 'models/check-lantern/check-lantern.glb';
+      mkdirSync(jobDir, { recursive: true });
+      writeFileSync(join(jobDir, 'job.json'), JSON.stringify({ id: jobId, createdAt: new Date().toISOString(), kind: 'build', by: 'nfgames.code-model', title: 'New model: Check lantern', note: '', workflow: { id: 'code', label: 'Built in code' }, references: [], pins: [], match: null, build: { draft: 'check-lantern', length: 0.4 } }));
+      writeFileSync(join(jobDir, 'status.json'), JSON.stringify({ state: 'done', summary: 'built', updatedAt: new Date().toISOString(), changedFiles: [glb], step: '',
+        build: { model: glb, length: 0.4, shape: { longest: 0.4, origin: [0.5, 0.5, 0.5], triangles: 4212, pieces: 9 }, score: { mean: 0.81, views: { front: 0.86, back: 0.84 } }, scoreError: null, warnings: ['the model\'s front is not toward +Z (the scorer turned it 90°)'] } }));
+      const recorded = await wb.evaluate(async (job) => (await fetch('/api/p/nfgames.model-maker/draft/build', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ slug: 'check-lantern', job, length: 0.4 }) })).status, jobId);
+      if (recorded !== 200) fail(`New model: a build job is recorded with its draft, the editor answered ${recorded}`);
+      await wb.reload();
+      await wb.locator('#nfnav .view[data-view="viewer"]').click();
+      await wb.waitForFunction(() => document.querySelector('#sideBody .lent')?.shadowRoot?.querySelector('#drafts button.model'), null, { timeout: 15000 });
+      await side('#drafts button.model').first().click();
+      await wb.waitForSelector('.mm-score', { timeout: 20000 });
+      const scoreLine = await wb.locator('.mm-score').textContent(), savedLine = await wb.locator('.mm-made p').first().textContent();
+      console.log(`new model, built in code: "${savedLine}" "${scoreLine}"`);
+      if (scoreLine !== 'Score 0.81 (front 0.86, back 0.84)' || !/4,212 triangles, 9 pieces/.test(savedLine)) fail('New model: a finished build shows its mesh and the editor\'s score');
+      if ((await wb.locator('.mm-made a', { hasText: 'Open in Models' }).count()) !== 1 || !(await wb.locator('.mm-bad', { hasText: 'not toward +Z' }).count())) fail('New model: a finished build opens in Models, and its warnings are shown');
+      if (lantern().build !== undefined || lantern().model?.path !== glb) fail('New model: a finished build is recorded as the draft\'s model, and the draft is free again');
+      rmSync(jobDir, { recursive: true, force: true });
       // a second draft from the user's own pictures alone, taken as a set in step 1: each goes where its file name says,
       // nothing is generated, and with a side missing it stops in Views, where the last one is added on its row
       const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'), named = (name) => ({ name, mimeType: 'image/png', buffer: png });

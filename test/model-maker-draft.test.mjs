@@ -1,7 +1,7 @@
 // A draft of a new model: its steps (concept, then views, then ready) and the rules between them, without files.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { VIEWS, EXTRA_VIEWS, slugOf, newDraft, viewPrompt, folderFor, startRound, settleRound, reconcile, pickConcept, pickView, approveConcept, setViews, approveViews, filesToKeep, MODEL_SIDES, MODEL_POLES, whereOf, cleanNotes, revisionPrompt, startRevision, modelViews, setModel, ownRound } from '../plugins/model-maker/draft.mjs';
+import { VIEWS, EXTRA_VIEWS, slugOf, newDraft, viewPrompt, folderFor, startRound, settleRound, reconcile, pickConcept, pickView, approveConcept, setViews, approveViews, filesToKeep, MODEL_SIDES, MODEL_POLES, whereOf, cleanNotes, revisionPrompt, startRevision, modelViews, setModel, ownRound, setMaker, makerOf, setBuild } from '../plugins/model-maker/draft.mjs';
 
 const img = (folder, n = 1) => `.nfgames/images/${folder}/image-${n}.png`;
 /** A draft with a finished concept round ('c1', two images), nothing picked. */
@@ -249,5 +249,22 @@ describe('revisions and the model step', () => {
     const d = setModel(withViews({ approve: true }), { path: 'models/lantern/lantern.glb', length: 0.6, at: 9 });
     assert.deepEqual(d.model, { path: 'models/lantern/lantern.glb', length: 0.6, at: 9 });
     assert.throws(() => setModel(withViews(), { path: 'x', length: 1, at: 1 }), /approve the views/);
+  });
+  it('setMaker says how the model is made; a draft from before this reads as ComfyUI', () => {
+    const d = withViews({ approve: true });
+    assert.equal(d.maker, undefined); assert.equal(makerOf(d), 'comfy');
+    assert.equal(makerOf(setMaker(d, 'code')), 'code'); assert.equal(makerOf(setMaker(setMaker(d, 'code'), 'comfy')), 'comfy');
+    assert.equal(makerOf(setMaker(withViews(), 'code')), 'code');   // before the views are approved too: it is only a choice
+    assert.equal(makerOf({ ...d, maker: 'something else' }), 'comfy');
+    for (const bad of ['meshy', '', null, undefined, 1]) assert.throws(() => setMaker(d, bad), /maker: comfy or code/);
+    assert.equal(d.maker, undefined);
+  });
+  it('setBuild records the job sent to the agent on a ready draft only, and null clears it', () => {
+    const d = setBuild(withViews({ approve: true }), { job: '20261201-2101-lantern', length: 0.6, at: 9 });
+    assert.deepEqual(d.build, { job: '20261201-2101-lantern', length: 0.6, at: 9 });
+    assert.equal(setBuild(d, null).build, undefined); assert.equal(setBuild(withViews(), null).build, undefined);   // clearing is always allowed
+    assert.throws(() => setBuild(withViews(), { job: 'j', length: 1, at: 1 }), /approve the views/);
+    for (const job of ['', '../x', 'a/b', null, 7]) assert.throws(() => setBuild(withViews({ approve: true }), { job, length: 1, at: 1 }), /job: the id of a job in the inbox/);
+    for (const length of [0, -1, '2', NaN, Infinity]) assert.throws(() => setBuild(withViews({ approve: true }), { job: 'j', length, at: 1 }), /length: the longest side in metres/);
   });
 });
