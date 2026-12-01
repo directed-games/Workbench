@@ -39,7 +39,7 @@ let root, temp = null, server = null, url;
 if (external) { root = resolve(value('--project') || join(REPO, 'examples', 'sample')); url = external; }
 else {
   temp = mkdtempSync(join(tmpdir(), 'nfgames-map-editor-check-'));
-  cpSync(join(REPO, 'examples', 'sample'), temp, { recursive: true, filter: (src) => !/[\\/]out([\\/]|$)|\.prev\.json$/.test(src) });
+  cpSync(join(REPO, 'examples', 'sample'), temp, { recursive: true, filter: (src) => !/[\\/](out|\.review|\.nfgames)([\\/]|$)|\.prev\.json$/.test(src.slice(join(REPO, 'examples', 'sample').length)) });
   root = temp;
   const port = Number(value('--port') || 18890);
   // its own state folder: the check must not read, or depend on, the settings of whoever runs it
@@ -410,6 +410,26 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
       await side('#drafts button.model').first().click();
       await wb.waitForSelector('.mm-step.on');
       if (!/Model/.test(await wb.locator('.mm-step.on').textContent())) fail('New model: an approved draft reopens on its Model step');
+      // a second draft from the user's own pictures alone: each becomes its step's picked image, nothing is generated,
+      // and the draft reaches step 3 with concept.png and its four views kept as PNG files
+      const own = { name: 'drawing.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64') };
+      await wb.locator('#nfnav .view[data-view="viewer"]').click();
+      await wb.waitForFunction(() => { const b = document.querySelector('#sideBody .lent')?.shadowRoot?.querySelector('#newModel'); return b && !b.hidden; }, null, { timeout: 15000 });
+      await side('#newModel').click();
+      await wb.locator('.mm [data-key="name"]').fill('Own crate');
+      if ((await wb.locator('.mm-btn', { hasText: 'Use your own image' }).count()) !== 1) fail('New model: step 1 has one button to use your own image');
+      await wb.locator('.mm .own-concept').setInputFiles(own);
+      await wb.waitForSelector('.mm-grid .mm-pic.on', { timeout: 15000 });
+      await wb.locator('.mm-btn.primary', { hasText: 'Use this one' }).click();
+      await wb.waitForSelector('.mm-view');
+      for (const [i, v] of ['front', 'back', 'left', 'right'].entries()) { await wb.locator(`.mm .own-${v}`).setInputFiles(own); await wb.waitForFunction((n) => document.querySelectorAll('.mm-view .mm-pic.on').length === n, i + 1, { timeout: 15000 }); }
+      await wb.locator('.mm-btn', { hasText: 'Approve views' }).click();
+      await wb.waitForSelector('.mm-needs:visible', { timeout: 20000 });   // this draft's own step 3 (the first draft's tab is still open behind it)
+      const ownKept = join(root, '.nfgames', 'drafts', 'own-crate'), ownDraft = JSON.parse(readFileSync(join(ownKept, 'draft.json'), 'utf8'));
+      const ownRounds = [...ownDraft.concept.rounds, ...Object.values(ownDraft.views.rounds).flat()], isPng = (f) => existsSync(f) && readFileSync(f).subarray(0, 4).toString('latin1') === '\x89PNG';
+      console.log(`new model, own pictures: ${ownDraft.status}; ${ownRounds.length} rounds, ${ownRounds.filter((r) => r.own).length} of them the user's own`);
+      if (ownDraft.status !== 'ready' || ownRounds.length !== 5 || !ownRounds.every((r) => r.own === true && r.images.length === 1)) fail('New model: a draft of your own pictures is ready, with nothing generated');
+      if (!isPng(join(ownKept, 'concept.png')) || !['front', 'back', 'left', 'right'].every((v) => isPng(join(ownKept, 'views', `${v}.png`)))) fail('New model: your own pictures are kept as concept.png and the four views');
     } catch (e) { fail(`New model: ${e.message}`); }
     await wb.close(); restorePath(); rmSync(bin, { recursive: true, force: true });
   }

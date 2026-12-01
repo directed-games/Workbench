@@ -84,10 +84,11 @@ export const SAMPLE = join(REPO, 'examples', 'sample');
 export const samplePlan = () => JSON.parse(readFileSync(join(SAMPLE, 'maps', 'plaza', 'layout.json'), 'utf8'));
 export const samplePlants = () => JSON.parse(readFileSync(join(SAMPLE, 'maps', 'plaza', 'plants.json'), 'utf8'));
 
-/** A copy of the sample project in a temporary folder: { root, done() }. */
+/** A copy of the sample project in a temporary folder: { root, done() }. What an editor run on the sample leaves in it
+ *  (its Apply action's out/, the review inbox, New model's drafts and images) is not part of the sample and is not copied. */
 export function sampleCopy() {
   const root = mkdtempSync(join(tmpdir(), 'nfgames-map-editor-'));
-  cpSync(SAMPLE, root, { recursive: true, filter: (src) => !/[\\/]out([\\/]|$)|\.prev\.json$/.test(src) });
+  cpSync(SAMPLE, root, { recursive: true, filter: (src) => !/[\\/](out|\.review|\.nfgames)([\\/]|$)|\.prev\.json$/.test(src.slice(SAMPLE.length)) });
   return { root, done: () => rmSync(root, { recursive: true, force: true }) };
 }
 
