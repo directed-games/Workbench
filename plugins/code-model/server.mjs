@@ -7,14 +7,14 @@
 //   giveUp   { job, why = 'given up' }           ->  {}     a job a session has taken is marked failed: its next report is refused
 // The rules that keep an agent's tokens from being spent by accident are here, for every caller: no job without a ready
 // draft with its four sides, none while the draft has one that is not over, none over a model without `replace`, and
-// none while something it needs is missing.
+// none while something it needs is missing. A draft's name goes into the instructions as a plain label (needs.mjs, plainName).
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findPython, pythonVersion, readSkill, checksOf, modelsElsewhere } from './needs.mjs';
+import { findPython, pythonVersion, readSkill, checksOf, modelsElsewhere, plainName } from './needs.mjs';
 
-const SIDES = ['front', 'left', 'back', 'right'], OPEN = ['queued', 'working', 'needs-input'];
+const SIDES = ['front', 'left', 'back', 'right'], OTHERS = ['three-quarter', 'top', 'bottom'], OPEN = ['queued', 'working', 'needs-input'];   // the views New model can make
 const TEMPLATE = join(dirname(fileURLToPath(import.meta.url)), 'instructions.md');
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
@@ -47,7 +47,7 @@ export function activate(api) {
     if (typeof length !== 'number' || !Number.isFinite(length) || !(length > 0) || length > 100000) throw new Error('length: the longest side in metres, more than 0');
     const elsewhere = modelsElsewhere(api.project.options?.models);
     if (elsewhere) throw new Error(elsewhere);
-    const sent = draft.views.list.filter((v) => SIDES.includes(v) || f.exists(`${dir}/views/${v}.png`));   // the four sides, and any other view that has its picture
+    const sent = draft.views.list.filter((v) => SIDES.includes(v) || (OTHERS.includes(v) && f.exists(`${dir}/views/${v}.png`)));   // the four sides, and any other view the editor knows that has its picture: a view's name goes into the instructions
     for (const v of ['concept', ...sent]) if (!f.exists(v === 'concept' ? `${dir}/concept.png` : `${dir}/views/${v}.png`)) throw new Error(`draft: its ${v} image is missing: approve the views again`);
     const model = `models/${slug}/${slug}.glb`;
     if (f.exists(model) && !replace) throw new Error(`${model} is already there: say replace to make it again`);
@@ -58,13 +58,13 @@ export function activate(api) {
 
     const files = { 'concept.png': f.read(`${dir}/concept.png`, null) }, views = {};
     for (const v of sent) { files[`views/${v}.png`] = f.read(`${dir}/views/${v}.png`, null); views[v] = sha(files[`views/${v}.png`]); }
-    const template = readFileSync(TEMPLATE, 'utf8'), work = `.nfgames/builds/${slug}`;
+    const template = readFileSync(TEMPLATE, 'utf8'), work = `.nfgames/builds/${slug}`, name = plainName(draft.name, slug);   // the only free text that reaches the session
     const instructions = ({ id, folder, cli }) => {
-      const fill = { name: draft.name, length: String(length), skill: seen.skillDir, python: seen.python, job: id, folder, cli, project: api.project.root, views: sent.filter((v) => v !== 'front').join(', '), work, slug };
+      const fill = { name, length: String(length), skill: seen.skillDir, python: seen.python, job: id, folder, cli, project: api.project.root, views: sent.filter((v) => v !== 'front').join(', '), work, slug };
       return template.replace(/\{\{([a-z]+)\}\}/g, (all, k) => (k in fill ? fill[k] : all));
     };
-    const { id } = api.agent.send({ kind: 'build', title: `New model: ${draft.name}`, name: slug, workflow: { id: 'code', label: 'Built in code', instructions },
-      data: { draft: slug, name: draft.name, length, replace, views, python: seen.python, skill: seen.skillDir }, files });
+    const { id } = api.agent.send({ kind: 'build', title: `New model: ${name}`, name: slug, workflow: { id: 'code', label: 'Built in code', instructions },
+      data: { draft: slug, name, length, replace, views, python: seen.python, skill: seen.skillDir }, files });
     return { job: id };
   });
 

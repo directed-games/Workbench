@@ -55,6 +55,14 @@ export function checksOf({ skill, skillDir, python, pythonSetting = '', version,
   return { ready: checks.every((c) => c.ok === true), checks };
 }
 
+/** A draft's name as a label for a session's instructions. The name is free text kept in the project's folder, and a
+ *  project can come from anywhere, so nothing of it may read as a heading, a step, code or a placeholder: letters, digits,
+ *  spaces and . , ' ( ) & + : - only, on one line, at most 80 characters. A name with none of those is the slug. */
+export function plainName(name, slug) {
+  const plain = typeof name === 'string' ? name.normalize('NFKC').replace(/[^\p{L}\p{N} .,'()&+:-]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 80).trim() : '';
+  return /[\p{L}\p{N}]/u.test(plain) ? plain : slug;
+}
+
 /** Why the model step cannot write this project's models, or null: it writes to models/, so a project that keeps them elsewhere is told. */
 export function modelsElsewhere(kept) {
   if (kept === false) return 'models: this project keeps its models in no folder; the model step writes to models/';
