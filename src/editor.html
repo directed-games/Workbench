@@ -1261,7 +1261,7 @@ async function loadRulePlants() {
 
 async function load() {
   const listed = await fetch('/api/maps').then((r) => r.json()).catch(() => ({ maps: [] }));
-  if (!listed.maps.length) { $('title').textContent = 'No maps yet'; status('This project has no maps yet (a map is <maps>/<name>/layout.json). Its models are in the Model viewer.'); $('palette').replaceChildren(h('p', { class: 'small dim', textContent: 'No map is open.' })); window.__map.ready = true; return; }
+  if (!listed.maps.length) { $('title').textContent = 'No maps yet'; status('This project has no maps yet (a map is <maps>/<name>/layout.json). Its models are under Models.'); $('palette').replaceChildren(h('p', { class: 'small dim', textContent: 'No map is open.' })); window.__map.ready = true; return; }
   const r = await fetch(api('state')), body = await r.json();
   if (!r.ok) { status(body.error || 'could not load the map', 'bad'); return; }
   S = body; UI = body.ui; D = UI.display; plan = body.plan; kindsInfo = body.kinds; savedJson = JSON.stringify(plan);

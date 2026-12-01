@@ -97,7 +97,7 @@ core('core/palette', 'Search commands', () => openPalette(), 'Mod+K');
 core('core/toggle-side', 'Toggle the side panel', () => togglePanel('side'), 'Mod+B');
 core('core/toggle-inspector', 'Toggle the inspector', () => togglePanel('inspector'), 'Mod+I');
 core('core/toggle-bottom', 'Toggle the bottom panel', () => togglePanel('bottom'), 'Mod+J');
-core('core/toggle-grid', 'Toggle the grids (map and model viewer)', () => window.nfGrid.toggle(), 'Mod+G');
+core('core/toggle-grid', 'Toggle the grids (map and models)', () => window.nfGrid.toggle(), 'Mod+G');
 core('core/plugins', 'Plugins: manage', () => documents.open({ title: 'Plugins', editor: 'core/plugins', uri: 'plugins' }));
 core('core/settings', 'Settings', () => documents.open({ title: 'Settings', editor: 'core/settings', uri: 'settings' }));
 core('core/services', 'Services', () => documents.open({ title: 'Services', editor: 'core/services', uri: 'services' }));
@@ -197,7 +197,7 @@ function renderActivity() {
   // the views first (the same as the top bar's): lit while shown; the shown one's button hides or shows the side panel
   const shown = !activeTool && viewOf(documents.active());
   const view = (key, icon, title) => h('button', { className: `act${shown === key ? ' on' : ''}`, textContent: icon, title, onclick: () => (shown === key ? togglePanel('side') : (activeTool = null, togglePanel('side', false), showView(key))) });
-  $('activityTools').replaceChildren(view('map', '🗺', 'Map editor'), view('viewer', '🧊', 'Model viewer'), ...(model.tools.length ? [h('hr', { className: 'act-sep' })] : []), ...model.tools.map(btn));
+  $('activityTools').replaceChildren(view('map', '🗺', 'Map editor'), view('viewer', '🧊', 'Models'), ...(model.tools.length ? [h('hr', { className: 'act-sep' })] : []), ...model.tools.map(btn));
   $('activityCore').replaceChildren(btn({ key: 'core/services', icon: '🔌', title: 'Services' }), btn({ key: 'core/plugins', icon: '🧩', title: 'Plugins' }), btn({ key: 'core/settings', icon: '⚙', title: 'Settings' }));
 }
 async function setTool(key) {
@@ -291,7 +291,7 @@ async function renderHomeScreen(el) {
   const p = (await json('/api/projects').catch(() => ({ current: {} }))).current;
   el.append(h('div', { className: 'home' }, h('h1', { textContent: p.title || p.name || 'Home' }), h('p', { className: 'nf-muted', textContent: p.root || '' }),
     h('p', { textContent: 'Pick a view in the bar above, a tool on the left, or press ⌘K.' }),
-    h('div', { className: 'actions' }, h('button', { className: 'nf-btn', textContent: 'Map editor', onclick: () => showView('map') }), h('button', { className: 'nf-btn', textContent: 'Model viewer', onclick: () => showView('viewer') }))));
+    h('div', { className: 'actions' }, h('button', { className: 'nf-btn', textContent: 'Map editor', onclick: () => showView('map') }), h('button', { className: 'nf-btn', textContent: 'Models', onclick: () => showView('viewer') }))));
 }
 
 let inspectorCleanups = [];

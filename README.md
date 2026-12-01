@@ -77,7 +77,7 @@ If 8793 is already in use (another editor, say), pick another port:
 npm start -- --port 8794
 ```
 
-The model viewer is **Model viewer** in the bar (or **http://127.0.0.1:8793/viewer**). It lists every `.glb` and `.fbx` in the project, wherever it is kept
+The model viewer is **Models** in the bar (or **http://127.0.0.1:8793/viewer**). It lists every `.glb` and `.fbx` in the project, wherever it is kept
 (see [What the viewer lists](#what-the-viewer-lists)). The sample has no models.
 
 Everything the example writes goes into `examples/sample/maps/plaza/` and `examples/sample/out/`.
@@ -141,7 +141,7 @@ With no config file the editor still works:
 
 ## Opening a project
 
-The workbench's bar is the same in every view: the views (**Home**, **Map editor**, **Model viewer**; a dot on
+The workbench's bar is the same in every view: the views (**Home**, **Map editor**, **Models**; a dot on
 Map editor means unsaved changes), then the open project's name, which opens **Open project…**. Every view always
 shows the same project, the one the editor's server has open; `--project`
 sets the first.
@@ -539,7 +539,7 @@ What it does not do (yet):
 
 ![The model viewer: a multi-material animated model with stats, material slots, animation playback and a review pin](docs/viewer.png)
 
-The **model viewer** (**Model viewer** in the bar, or `http://127.0.0.1:<port>/viewer`, which the editor prints on
+The **model viewer** (**Models** in the bar, or `http://127.0.0.1:<port>/viewer`, which the editor prints on
 start; `?model=<path>` opens one model, and says so when the project has no such file) shows a game's
 models (`.glb` and `.fbx`), lets you inspect geometry, materials and animations, and sends what is wrong with them to a
 Claude Code session. Open a model, drop **pins** on the spots that

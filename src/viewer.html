@@ -197,7 +197,7 @@ if (embedded) {
   review.append(...[...right.children].filter((e) => e.id !== 'jobs' && e.id !== 'jobsHead')); reviews.append(byId('jobs'));
   right.append(review, reviews);
 }
-const panel = embedded ? nfLend({ side: { el: document.getElementById('left'), title: 'Model viewer', css: '#left { padding: 10px; }' },
+const panel = embedded ? nfLend({ side: { el: document.getElementById('left'), title: 'Models', css: '#left { padding: 10px; }' },
   inspector: { el: document.getElementById('review'), title: 'Review' }, bottom: { el: document.getElementById('reviews'), title: 'Reviews', key: 'reviews' } }) : null;
 const $ = (id) => document.getElementById(id) || (panel && panel.byId(id));
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); for (const k of kids) e.append(k); return e; };

@@ -26,7 +26,7 @@
   <div class="views" role="group">
     <button class="view" data-view="home" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 7.5 8 2.5l6 5"/><path d="M3.5 6.5V13.5h9V6.5"/><path d="M6.5 13.5V10h3v3.5"/></svg>Home</button>
     <button class="view" data-view="map" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M1.5 4 5.5 2.5 10.5 4 14.5 2.5V12L10.5 13.5 5.5 12 1.5 13.5Z"/><path d="M5.5 2.5V12M10.5 4v9.5"/></svg>Map editor<i class="dot" title="unsaved changes"></i></button>
-    <button class="view" data-view="viewer" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M8 1.5 14 5v6l-6 3.5L2 11V5Z"/><path d="M2 5l6 3.5L14 5M8 8.5v6"/></svg>Model viewer</button>
+    <button class="view" data-view="viewer" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M8 1.5 14 5v6l-6 3.5L2 11V5Z"/><path d="M2 5l6 3.5L14 5M8 8.5v6"/></svg>Models</button>
   </div>
   <button class="proj" id="nfOpen" title="Open another project folder"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#8a93a6" stroke-width="1.5" aria-hidden="true"><path d="M1.5 4.5V12a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H8L6.5 3h-4a1 1 0 0 0-1 1.5Z"/></svg><span id="nfProj"></span><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="#8a93a6" stroke-width="1.5" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5"/></svg></button>
 </nav>
@@ -36,7 +36,7 @@
   <footer><span class="msg dim" id="nfMsg"></span><button id="nfUp">Up</button><button class="primary" id="nfGo">Open this folder</button></footer>
 </dialog>
 <script type="module">
-// The workbench's bar: the views (Home, Map editor, Model viewer), the open project, and "Open project…", a browser of
+// The workbench's bar: the views (Home, Map editor, Models), the open project, and "Open project…", a browser of
 // the folders under your home folder. The workbench switches the views (it hears 'nf:view' and marks the one shown);
 // a page outside the workbench sends a view to the workbench instead. Opening a project switches it for every view.
 const q = (id) => document.getElementById(id);
