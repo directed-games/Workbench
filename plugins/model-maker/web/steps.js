@@ -1,12 +1,15 @@
 // The New model screen: ① Concept (describe it, generate candidates, pick one), ② Views (one image per side, made
 // from the approved concept), ③ Model (what the step needs, and the 3D model made from the approved views by the
 // model service: ComfyUI and Blender on this computer).
-// The concept and each view can also be the user's own picture (Use your own image): nothing is generated for it.
+// The concept and the views can also be the user's own pictures, with nothing generated: a whole set at once in
+// step ① (Use your own images: say what each one shows, and it goes on to the step the set reaches), or one view's
+// in step ② (Use your own image).
 // The server part keeps the draft and its rules; this draws it and runs each generation through the image service.
 import { h, toast, confirmDialog } from '/shell/ui.js';
 import { shrink, toPng } from './shrink.js';
 import { openLarge } from './large.js';
 import { notesPanel } from './notes.js';
+import { ROLES, guessRole, planOwn } from './own-set.js';
 
 const SERVICE = 'nfgames.codex-image/image', MODEL = 'nfgames.comfy-model/model', BLENDER = 'https://www.blender.org/download/', AUTOREMESHER = 'https://github.com/huxingyi/autoremesher/releases', ALL_VIEWS = ['front', 'back', 'left', 'right', 'three-quarter', 'top', 'bottom'];
 const STEPS = [['concept', '① Concept'], ['views', '② Views'], ['model', '③ Model']];
@@ -20,6 +23,7 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
   let needs = null, checking = false, modelRun = { state: 'idle' }, elsewhere = null, viewsCheck = null;   // step 3: what it needs; this tab's run; a run this tab did not start; the views check ({ state, result, error })
   const running = new Set(), notes = {};   // steps generating in this tab; what went wrong, per step
   let closeLarge = null;   // the large view, while one is open
+  let ownSet = null;   // step 1's own pictures, while its list is open: { items: [{ src, name, role, file | ref }], busy, error }
 
   // ---- talking to the server
   const take = (r) => { draft = r.draft; prompts = r.prompts || prompts; made = r.model || made; return r; };
@@ -90,31 +94,74 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
       draw();
     } catch (e) { fail('concept', e); }
   }
-  /** The user's own picture as a step's image ('concept' or a view): a round of one, picked. Nothing is generated. */
+  /** The user's own picture as a view's image: a round of one, picked. Nothing is generated. */
   async function useOwn(where, file) {
     if (!file) return;
-    try {
-      delete notes[where];
-      const data = await toPng(file);
-      if (!draft) return begin({ own: data });
-      await call('/draft/own', { step: where, data });
-    } catch (e) { notes[where] = e.message; }
+    try { delete notes[where]; await call('/draft/own', { step: where, data: await toPng(file) }); } catch (e) { notes[where] = e.message; }
     draw();
+  }
+  // ---- the user's own pictures as a set (step 1)
+  // one file input for the button and the list, kept across redraws: one made anew each time could be gone before the file chooser answers
+  const ownFile = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', multiple: true, hidden: true, className: 'mm-own own-set', onchange: (e) => { const files = [...e.target.files]; e.target.value = ''; addOwn(files); } });
+  /** What using the listed pictures would do (own-set.js), or { error } while the list cannot be used. */
+  const ownPlan = () => { try { return planOwn(ownSet.items.map((i) => i.role), { hasConcept: !!draft && !!draft.concept.approved, list: draft ? draft.views.list : ['front', 'back', 'left', 'right'], picked: draft ? Object.keys(draft.views.picks) : [] }); } catch (e) { return { error: e.message }; } };
+  /** Opens the list, with the draft's references in it: they are often the views themselves. */
+  function openOwn() { ownSet = { items: (draft ? draft.refs : []).map((r) => ({ src: src(r), name: 'reference', role: null, ref: r })), busy: false, error: null }; }
+  function closeOwn() { if (ownSet) for (const i of ownSet.items) if (i.file) URL.revokeObjectURL(i.src); ownSet = null; }
+  /** Pictures from disk join the list, each in the place its name says when that place is free. One picture alone, its name saying nothing, is the concept. */
+  function addOwn(files) {
+    if (!files.length) return;
+    if (!ownSet) openOwn();
+    for (const file of files) { const role = guessRole(file.name); ownSet.items.push({ src: URL.createObjectURL(file), name: file.name, role: role && !ownSet.items.some((i) => i.role === role) ? role : null, file }); }
+    if (ownSet.items.length === 1 && !ownSet.items[0].role) ownSet.items[0].role = 'concept';
+    ownSet.error = null; draw();
+  }
+  /** A listed picture as a PNG: a file from disk, or a reference fetched back from the draft. */
+  const ownPng = async (item) => toPng(item.file || new File([await (await fetch(item.src)).blob()], item.name, { type: /\.png$/i.test(item.ref) ? 'image/png' : /\.webp$/i.test(item.ref) ? 'image/webp' : 'image/jpeg' }));
+  /** Use these: each picture is made a PNG, then sent (a new draft is made first, and its own tab sends them). */
+  async function useOwnSet() {
+    const set = ownSet, plan = set && ownPlan();
+    if (!set || set.busy) return;
+    if (plan.error) { set.error = plan.error; return draw(); }
+    if (!draft && !form.name.trim()) { set.error = 'Give it a name first.'; return draw(); }
+    set.busy = true; set.error = null; draw();
+    try {
+      const made = new Map(), png = async (i) => { if (!made.has(i)) made.set(i, await ownPng(set.items[i])); return made.get(i); };
+      const sent = { concept: plan.concept === null ? null : await png(plan.concept), views: [], list: plan.list };
+      for (const [view, i] of plan.views) sent.views.push([view, await png(i)]);
+      if (!draft) return begin({ ownSet: sent });
+      await sendOwn(sent);
+    } catch (e) { if (step === 'concept') set.error = e.message; else notes.views = e.message; } finally { set.busy = false; if (!gone) draw(); }   // past the concept, the list is no longer on the page
+  }
+  /** The set through the routes one own picture uses: the concept and its approval, the views listed, each view, and
+   *  the views' approval when every listed view has a picture. It ends on the step the set reaches. */
+  async function sendOwn(sent) {
+    if (sent.concept) { await call('/draft/own', { step: 'concept', data: sent.concept }); if (!(await approveConcept())) return; }
+    if (sent.views.length) {
+      if (sent.list.join() !== draft.views.list.join()) await call('/draft/save', { views: { list: sent.list, prompts: {} } });
+      for (const [view, data] of sent.views) await call('/draft/own', { step: view, data });
+      const missing = draft.views.list.filter((x) => !draft.views.picks[x]);
+      if (missing.length) { step = 'views'; notes.views = `Still without a picture: ${missing.join(', ')}. Generate ${missing.length > 1 ? 'them' : 'it'}, or use your own image.`; }
+      else { await call('/draft/approve', { step: 'views' }); viewsCheck = null; delete notes.views; step = 'model'; }
+    }
+    closeOwn();
   }
   /** The button for it, with the file input it opens. */
   const ownButton = (where, disabled) => {
     const file = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', hidden: true, className: `mm-own own-${where}`, onchange: (e) => useOwn(where, e.target.files[0]) });
-    return [btn('Use your own image', () => file.click(), { disabled, title: 'A picture from your disk as this image: nothing is generated' }), file];
+    return [btn('Use your own image', () => file.click(), { disabled, title: 'A picture from your disk as this view: nothing is generated' }), file];
   };
   const act = (where, fn) => async () => { try { delete notes[where]; await fn(); } catch (e) { notes[where] = e.message; } draw(); };
+  /** Approves the picked concept and goes to Views: false when the user would not clear the views made from another. */
   async function approveConcept() {
     try { await call('/draft/approve', { step: 'concept' }); }
     catch (e) {
       if (!/clears the views/.test(e.message)) throw e;   // the server asks first when views were made from another concept
-      if (!(await confirmDialog('Use a different concept?', 'The views were made from the concept you approved before. Using this one clears the views you chose; their images stay under "earlier rounds".', 'Use it and clear the views'))) return;
+      if (!(await confirmDialog('Use a different concept?', 'The views were made from the concept you approved before. Using this one clears the views you chose; their images stay under "earlier rounds".', 'Use it and clear the views'))) return false;
       await call('/draft/approve', { step: 'concept', confirm: true });
     }
     step = 'views';
+    return true;
   }
   // ---- step 3: the model
   /** Asks the model service what it has and what it lacks. It never throws: a service that is off is one more thing missing. */
@@ -225,12 +272,30 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
     const drop = h('div', { className: 'mm-drop', ondragover: (e) => { e.preventDefault(); drop.classList.add('over'); }, ondragleave: () => drop.classList.remove('over'), ondrop: (e) => { e.preventDefault(); drop.classList.remove('over'); addRefs([...e.dataTransfer.files]); } },
       h('div', { className: 'mm-row' }, btn('+ add image', () => file.click(), { disabled: refs.length >= 8 }), h('span', { className: 'mm-note', textContent: refs.length ? `${refs.length} of 8` : 'Optional: drop, paste or pick images to go by (up to 8).' }), file),
       refs.length ? h('div', { className: 'mm-grid small', style: 'margin-top:8px' }, ...refs.map((r) => { const tile = pic(r, { title: 'reference', group: refs.map((x) => ({ path: x, src: src(x), caption: 'reference' })) }); tile.append(h('button', { className: 'x', textContent: '✕', title: 'Remove', onclick: act('concept', () => call('/draft/unref', { ref: r })) })); return tile; })) : null);
+    // your own pictures: with nothing to list yet the button opens the file chooser at once
+    const ownBusy = running.has('concept') || !!(ownSet && ownSet.busy), plan = ownSet && ownPlan();
+    const place = (item) => h('div', { className: 'mm-own-item' }, h('div', { className: `mm-pic${item.role ? ' on' : ''}`, title: item.name }, h('img', { src: item.src, alt: item.role || item.name })),
+      h('select', { disabled: ownBusy, title: 'What this picture shows', onchange: (e) => { const role = e.target.value || null; for (const x of ownSet.items) if (role && x.role === role) x.role = null; item.role = role; ownSet.error = null; draw(); } },
+        h('option', { value: '', textContent: 'not used', selected: !item.role }), ...ROLES.map((r) => h('option', { value: r, textContent: r, selected: item.role === r }))));
+    const stands = plan && !plan.error && plan.concept !== null && ownSet.items[plan.concept].role !== 'concept' ? ` No picture is the concept, so the ${ownSet.items[plan.concept].role} view stands in for it.` : '';
+    const ownList = ownSet ? h('div', { className: 'mm-ownset' },
+      h('div', { className: 'mm-row' }, h('h3', { textContent: 'Your own pictures' }), h('span', { className: 'grow' }), btn('+ add pictures', () => ownFile.click(), { disabled: ownBusy })),
+      h('p', { className: 'mm-note', textContent: 'Say what each one shows. Front, left, back and right make a model; the others are optional. Nothing is generated.' }),
+      ownSet.items.length ? h('div', { className: 'mm-grid small' }, ...ownSet.items.map(place)) : null,
+      ownSet.error ? h('p', { className: 'mm-bad', textContent: ownSet.error }) : null,
+      ownSet.busy ? h('p', { className: 'mm-wait', textContent: 'Taking your pictures…' })
+        : plan.error ? (ownSet.error ? null : h('p', { className: 'mm-note', textContent: ownSet.items.length ? 'Nothing is marked yet.' : 'Add the pictures you have.' }))
+          : h('p', { className: 'mm-note', textContent: (!plan.views.length ? 'This is the concept: the views come next.' : plan.missing.length ? `Still without a picture after this: ${plan.missing.join(', ')}. You make ${plan.missing.length > 1 ? 'them' : 'it'} in Views.` : 'Every view has its picture: this goes straight to the model step.') + stands }),
+      h('div', { className: 'mm-row' }, h('span', { className: 'grow' }), btn('Cancel', () => { closeOwn(); draw(); }, { disabled: ownSet.busy }),
+        btn(plan.error || !plan.views.length || plan.missing.length ? 'Use these → Views' : 'Use these → Model', useOwnSet, { cls: 'primary mm-use-own', disabled: ownBusy || !!plan.error }))) : null;
     return [
       h('label', { textContent: 'Name' }), field.key(field('name', 'input', { type: 'text', placeholder: 'brass lantern' }), 'name'),
       h('label', { textContent: 'Describe it' }), field.key(field('description', 'textarea', { placeholder: 'a small brass street lantern, worn, with hexagonal glass…' }), 'description'),
       h('label', { textContent: 'Style (kept for this project)' }), field.key(field('style', 'input', { type: 'text', placeholder: 'hand-painted, low poly, soft light' }), 'style'),
       h('label', { textContent: 'References' }), drop,
-      h('div', { className: 'mm-row', style: 'margin-top:12px' }, ...ownButton('concept', running.has('concept')), h('span', { className: 'grow' }), h('span', { className: 'mm-note', textContent: 'How many' }),
+      ownList,
+      h('div', { className: 'mm-row', style: 'margin-top:12px' }, btn('Use your own images', () => { const opened = !ownSet; if (opened) openOwn(); if (!ownSet.items.length) ownFile.click(); if (opened) draw(); }, { disabled: ownBusy, title: 'Pictures you already have as the concept and the views: nothing is generated' }), ownFile,
+        h('span', { className: 'grow' }), h('span', { className: 'mm-note', textContent: 'How many' }),
         field.key(h('input', { type: 'number', min: 1, max: 8, value: form.count, oninput: (e) => { form.count = Math.max(1, Math.min(8, Number(e.target.value) || 1)); } }), 'count'),
         btn(running.has('concept') ? 'Generating…' : c.rounds.length ? 'Generate again' : 'Generate', generateConcept, { cls: 'primary', disabled: !connected || running.has('concept') })),
       whyNot(),
@@ -345,8 +410,8 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
     } else { try { form.style = (await api.fetch('/drafts')).style || ''; } catch { /* no style kept yet */ } }
     draw();
     if (then && then.refs) { for (const data of then.refs) await call('/draft/ref', { name: 'reference', data }).catch((e) => { notes.concept = e.message; }); draw(); }
-    if (then && then.own) { await call('/draft/own', { step: 'concept', data: then.own }).catch((e) => { notes.concept = e.message; }); draw(); }
+    if (then && then.ownSet) { await sendOwn(then.ownSet).catch((e) => { notes[step === 'views' ? 'views' : 'concept'] = e.message; }); draw(); }
     if (then && then.generate) { form.count = then.count || form.count; generate('concept', conceptPrompt(), form.count); }
   })();
-  return () => { gone = true; if (closeLarge) closeLarge(); clearInterval(watch); for (const s of subs) s.dispose(); };
+  return () => { gone = true; closeOwn(); if (closeLarge) closeLarge(); clearInterval(watch); for (const s of subs) s.dispose(); };
 }

@@ -25,6 +25,9 @@
 .mm-views { display: grid; grid-template-columns: 220px 1fr; gap: var(--nf-s4); align-items: start; } .mm-view { border-top: 1px solid var(--nf-line); padding: var(--nf-s3) 0; }
 .mm-view h3, .mm h2 { margin: 0; font-size: 14px; } .mm-checks { display: flex; gap: var(--nf-s3); flex-wrap: wrap; } .mm-checks label { display: inline; text-transform: none; letter-spacing: 0; font-size: inherit; color: var(--nf-text); margin: 0; }
 .mm-drop { border: 1px dashed var(--nf-line); border-radius: var(--nf-radius); padding: var(--nf-s2); } .mm-drop.over { border-color: var(--nf-accent); }
+/* your own pictures, each with the place it takes */
+.mm-ownset { border: 1px solid var(--nf-line); border-radius: var(--nf-radius); padding: var(--nf-s3); background: var(--nf-raised); display: flex; flex-direction: column; gap: var(--nf-s2); } .mm-ownset h3 { margin: 0; font-size: 14px; } .mm-ownset p { margin: 0; }
+.mm-own-item { display: flex; flex-direction: column; gap: 4px; min-width: 0; } .mm-own-item select { font: inherit; color: var(--nf-text); background: var(--nf-panel); border: 1px solid var(--nf-line); border-radius: var(--nf-radius); padding: 3px 4px; width: 100%; }
 .mm-from { display: flex; gap: var(--nf-s3); align-items: flex-start; margin-top: var(--nf-s2); } .mm-from img { width: 72px; height: 72px; object-fit: contain; border: 1px solid var(--nf-line); border-radius: var(--nf-radius); background: var(--nf-raised); }
 .mm-from ul { margin: 2px 0 0; padding-left: 18px; } .mm-from p { margin: 0; }
 /* an image, large, over the tab */

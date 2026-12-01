@@ -17,7 +17,7 @@ can send a draft to an agent that needs nothing but pictures.
 
 ## Not in this change
 
-- Taking a model's existing `<name>.refs/` as a new draft. Several pictures dropped at once and sorted into views.
+- Taking a model's existing `<name>.refs/` as a new draft.
 - Cropping, turning or cleaning a picture. Formats other than what a browser can draw (PNG, JPEG, WebP).
 - Any change to step ③, or to what a model needs: front, left, back and right.
 
@@ -51,6 +51,27 @@ can send a draft to an agent that needs nothing but pictures.
   references. A round of your own is captioned "your own image" where a generated one says "round 3".
 - The README's New model section says so in one paragraph.
 
+## Added the same day: a whole set at once
+
+Jacek's first try showed what the single button missed. He added eight pictures of one ship as references, pressed
+**Use your own image**, and expected to land on the model step: "user should upload images > click use own image and
+it takes you to the generation step".
+
+- Step ①'s button is **Use your own images**. It opens a list: the draft's references and the pictures picked from
+  disk, each with the place it takes (not used, concept, or a view). A place is read from a file's name where the
+  name says one and only one (`plugins/model-maker/web/own-set.js`, `guessRole`); giving a place to one picture takes
+  it from another. One picture alone, its name saying nothing, is the concept.
+- **Use these** sends them through the routes one own picture uses, so every rule stays where it was: the concept and
+  its approval (asking first when that clears views made from another concept), the views listed (the draft's own and
+  these), each view, and the views' approval when every listed view has a picture. It ends on step ③, or on step ②
+  with the views still without a picture named. The button says which before it is pressed.
+- With no picture marked as the concept and none approved in the draft, the three-quarter view stands in, else the
+  front, else the first view (`planOwn`). A draft's approved concept is never replaced unasked.
+- A reference is fetched back by the page and made a PNG like a file from disk. There is no new route.
+- Step ②'s button on each view's row stays as it was.
+- Not done: a failure half way leaves what was sent so far (the page shows the step it reached and the error);
+  references keep no file names, so their places are always said by hand.
+
 ## Left to the builder
 
 - The sizes the PNG steps down through. Where the button sits within the row.
@@ -63,3 +84,6 @@ can send a draft to an agent that needs nothing but pictures.
 - The route: the file is written and listed; a JPEG, a PNG label on other bytes, and a picture over the limit are
   refused and nothing is written; after approving, `concept.png` and `views/front.png` hold the pictures' bytes.
 - The browser check: with no image service connected, a draft is taken to step ③ on own pictures alone.
+- The set: `guessRole` on names that say a side, say none, and say two; `planOwn` for a whole set, the stand-in
+  concept, the draft's picks counted or cleared, and its refusals (`test/model-maker-ownset.test.mjs`). The browser
+  check takes one set that lacks a side to step ②, and one with a reference among it straight to step ③.

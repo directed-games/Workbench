@@ -791,13 +791,16 @@ press a Generate button.
    own **Generate** makes it again. Pick one image per view, then **Approve views**.
 3. **③ Model.** Makes the 3D model from the approved views: see [Generating the model](#generating-the-model).
 
-**Your own pictures.** If you already have drawings, nothing needs to be generated. **Use your own image**, beside
-Generate in step ① and on each view's row in step ②, takes a picture from your disk (PNG, JPEG or WebP) as that
-image. It is kept as a PNG, its see-through background with it, listed as a round of its own and picked at once. Own
-and generated pictures mix, and a draft made only of your own needs no image service. The rules are the same: a view
-needs an approved concept first (use the front, or any picture of the object, when you have no concept), and a
-model needs front, left, back and right. **Check the views against each other** in step ③ is worth pressing for
-pictures that were not drawn as a set.
+**Your own pictures.** If you already have drawings, nothing needs to be generated. **Use your own images**, beside
+Generate in step ①, lists the pictures you pick from your disk (PNG, JPEG or WebP) together with the draft's
+references, and you say what each one shows: the concept, or a view. A file whose name says it (`ship_front.png`,
+`rear.jpg`, `top.png`) is placed for you. **Use these** then takes them all at once and goes on to the step they
+reach: straight to step ③ when every listed view has its picture (front, left, back and right make a model), else to
+step ② with the missing views named. With no picture marked as the concept, the three-quarter view stands in for
+it, else the front. On a view's row in step ②, **Use your own image** takes one picture for that view. Each picture
+is kept as a PNG, its see-through background with it, listed as a round of its own and picked at once. Own and
+generated pictures mix, and a draft made only of your own needs no image service. **Check the views against each
+other** in step ③ is worth pressing for pictures that were not drawn as a set.
 
 **Looking closer, and sending an image back.** A click on any image opens it large; ← and → step through its round,
 Esc closes. An image that is nearly right does not need a new prompt: in the large view press **Add notes**, click

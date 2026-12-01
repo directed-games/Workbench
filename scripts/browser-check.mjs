@@ -410,26 +410,54 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
       await side('#drafts button.model').first().click();
       await wb.waitForSelector('.mm-step.on');
       if (!/Model/.test(await wb.locator('.mm-step.on').textContent())) fail('New model: an approved draft reopens on its Model step');
-      // a second draft from the user's own pictures alone: each becomes its step's picked image, nothing is generated,
-      // and the draft reaches step 3 with concept.png and its four views kept as PNG files
-      const own = { name: 'drawing.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64') };
-      await wb.locator('#nfnav .view[data-view="viewer"]').click();
-      await wb.waitForFunction(() => { const b = document.querySelector('#sideBody .lent')?.shadowRoot?.querySelector('#newModel'); return b && !b.hidden; }, null, { timeout: 15000 });
-      await side('#newModel').click();
-      await wb.locator('.mm [data-key="name"]').fill('Own crate');
-      if ((await wb.locator('.mm-btn', { hasText: 'Use your own image' }).count()) !== 1) fail('New model: step 1 has one button to use your own image');
-      await wb.locator('.mm .own-concept').setInputFiles(own);
-      await wb.waitForSelector('.mm-grid .mm-pic.on', { timeout: 15000 });
-      await wb.locator('.mm-btn.primary', { hasText: 'Use this one' }).click();
-      await wb.waitForSelector('.mm-view');
-      for (const [i, v] of ['front', 'back', 'left', 'right'].entries()) { await wb.locator(`.mm .own-${v}`).setInputFiles(own); await wb.waitForFunction((n) => document.querySelectorAll('.mm-view .mm-pic.on').length === n, i + 1, { timeout: 15000 }); }
-      await wb.locator('.mm-btn', { hasText: 'Approve views' }).click();
-      await wb.waitForSelector('.mm-needs:visible', { timeout: 20000 });   // this draft's own step 3 (the first draft's tab is still open behind it)
-      const ownKept = join(root, '.nfgames', 'drafts', 'own-crate'), ownDraft = JSON.parse(readFileSync(join(ownKept, 'draft.json'), 'utf8'));
-      const ownRounds = [...ownDraft.concept.rounds, ...Object.values(ownDraft.views.rounds).flat()], isPng = (f) => existsSync(f) && readFileSync(f).subarray(0, 4).toString('latin1') === '\x89PNG';
-      console.log(`new model, own pictures: ${ownDraft.status}; ${ownRounds.length} rounds, ${ownRounds.filter((r) => r.own).length} of them the user's own`);
-      if (ownDraft.status !== 'ready' || ownRounds.length !== 5 || !ownRounds.every((r) => r.own === true && r.images.length === 1)) fail('New model: a draft of your own pictures is ready, with nothing generated');
-      if (!isPng(join(ownKept, 'concept.png')) || !['front', 'back', 'left', 'right'].every((v) => isPng(join(ownKept, 'views', `${v}.png`)))) fail('New model: your own pictures are kept as concept.png and the four views');
+      // a second draft from the user's own pictures alone, taken as a set in step 1: each goes where its file name says,
+      // nothing is generated, and with a side missing it stops in Views, where the last one is added on its row
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'), named = (name) => ({ name, mimeType: 'image/png', buffer: png });
+      const newDraft = async (name) => {
+        await wb.locator('#nfnav .view[data-view="viewer"]').click();
+        await wb.waitForFunction(() => { const b = document.querySelector('#sideBody .lent')?.shadowRoot?.querySelector('#newModel'); return b && !b.hidden; }, null, { timeout: 15000 });
+        await side('#newModel').click();
+        await wb.locator('.mm:visible [data-key="name"]').fill(name);
+      };
+      const places = () => wb.locator('.mm-ownset:visible select').evaluateAll((all) => all.map((s) => s.value));
+      const onStep = (title) => wb.waitForFunction((t) => [...document.querySelectorAll('.mm-step.on')].some((b) => b.offsetParent && b.textContent.includes(t)), title, { timeout: 20000 });
+      const draftOf = (slug) => { const dir = join(root, '.nfgames', 'drafts', slug), d = JSON.parse(readFileSync(join(dir, 'draft.json'), 'utf8')); return { dir, d, rounds: [...d.concept.rounds, ...Object.values(d.views.rounds).flat()] }; };
+      const isPng = (f) => existsSync(f) && readFileSync(f).subarray(0, 4).toString('latin1') === '\x89PNG';
+      await newDraft('Own crate');
+      if ((await wb.locator('.mm:visible .mm-btn', { hasText: 'Use your own images' }).count()) !== 1) fail('New model: step 1 has one button to use your own images');
+      await wb.locator('.mm:visible .own-set').setInputFiles(['concept.png', 'crate_front.png', 'crate-back.png', 'left.png', 'drawing.png'].map(named));
+      await wb.waitForSelector('.mm-ownset:visible .mm-own-item');
+      if ((await places()).join() !== 'concept,front,back,left,') fail(`New model: your own pictures take the places their names say, they took ${await places()}`);
+      if (!/Views/.test(await wb.locator('.mm-use-own:visible').textContent())) fail('New model: a set without the right view goes on to Views');
+      await wb.locator('.mm-use-own:visible').click();
+      await onStep('Views');
+      await wb.waitForFunction(() => [...document.querySelectorAll('.mm-bad')].some((p) => p.offsetParent && /Still without a picture: right/.test(p.textContent)), null, { timeout: 15000 });
+      await wb.locator('.mm:visible .own-right').setInputFiles(named('drawing.png'));
+      await wb.waitForFunction(() => [...document.querySelectorAll('.mm-view .mm-pic.on')].filter((p) => p.offsetParent).length === 4, null, { timeout: 15000 });
+      await wb.locator('.mm:visible .mm-btn', { hasText: 'Approve views' }).click();
+      await onStep('Model');
+      const crate = draftOf('own-crate');
+      console.log(`new model, own pictures: ${crate.d.status}; ${crate.rounds.length} rounds, ${crate.rounds.filter((r) => r.own).length} of them the user's own`);
+      if (crate.d.status !== 'ready' || crate.rounds.length !== 5 || !crate.rounds.every((r) => r.own === true && r.images.length === 1)) fail('New model: a draft of your own pictures is ready, with nothing generated');
+      if (!isPng(join(crate.dir, 'concept.png')) || !['front', 'back', 'left', 'right'].every((v) => isPng(join(crate.dir, 'views', `${v}.png`)))) fail('New model: your own pictures are kept as concept.png and the four views');
+      // a third: a whole set with no concept among it goes straight to the model step, the three-quarter view standing in
+      // as the concept. One of its pictures was added as a reference first: the list offers it, and the user says what it shows
+      await newDraft('Own set');
+      await wb.locator('.mm:visible .mm-drop input[type=file]').setInputFiles(named('shot-01.png'));
+      await wb.waitForSelector('.mm:visible .mm-drop .mm-pic', { timeout: 15000 });
+      await wb.locator('.mm:visible .mm-btn', { hasText: 'Use your own images' }).click();
+      await wb.waitForSelector('.mm-ownset:visible .mm-own-item');
+      await wb.locator('.mm:visible .own-set').setInputFiles(['front.png', 'back.png', 'left.png', 'right.png', 'top.png'].map(named));
+      await wb.waitForFunction(() => [...document.querySelectorAll('.mm-own-item')].filter((p) => p.offsetParent).length === 6, null, { timeout: 15000 });
+      if ((await places()).join() !== ',front,back,left,right,top') fail(`New model: a reference is listed with no place yet, the set took ${await places()}`);
+      if (!/Model/.test(await wb.locator('.mm-use-own:visible').textContent())) fail('New model: a set with all four sides goes straight to the model step');
+      await wb.locator('.mm-ownset:visible select').nth(0).selectOption('three-quarter');
+      await wb.locator('.mm-use-own:visible').click();
+      await onStep('Model');
+      const set = draftOf('own-set');
+      console.log(`new model, a set of own pictures: ${set.d.status}; views ${set.d.views.list.join(', ')}`);
+      if (set.d.status !== 'ready' || set.d.views.list.join() !== 'front,back,left,right,three-quarter,top' || set.rounds.length !== 7 || !set.rounds.every((r) => r.own === true)) fail('New model: a whole set of your own pictures is ready at once, with its extra views listed');
+      if (!isPng(join(set.dir, 'concept.png')) || !set.d.views.list.every((v) => isPng(join(set.dir, 'views', `${v}.png`)))) fail('New model: a set keeps concept.png and a file for each of its views');
     } catch (e) { fail(`New model: ${e.message}`); }
     await wb.close(); restorePath(); rmSync(bin, { recursive: true, force: true });
   }
