@@ -13,10 +13,11 @@ const PNG = (tag) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0
 const SKILL = () => readFileSync(join(REPO, 'skills', 'forma-build', 'SKILL.md'), 'utf8');
 const FORM = { kind: 'object', length: 0.6, moves: 'the door hinges on its left side\nthe top lifts off', notes: 'keep the glass clear', cycles: 12, checkpoints: true, agent: null };
 
-/** A draft made the way the New model step makes one: a concept, then every view, approved; and its files where the step keeps them. */
-function fakeDraft(root, { concept = true } = {}) {
+/** A draft made the way the New model step makes one: a concept, then every view, approved; and its files where the step keeps them.
+ *  `concept: false` is a draft with no approved concept (own images), with a stale concept.png left in its folder. */
+function fakeDraft(root, { concept = true, name = 'Brass lantern' } = {}) {
   const img = (folder) => `.nfgames/images/${folder}/image-1.png`;
-  let d = newDraft({ slug: 'lantern', name: 'Brass lantern', description: 'a small brass street lantern' });
+  let d = newDraft({ slug: 'lantern', name, description: 'a small brass street lantern' });
   ({ draft: d } = startRound(d, 'concept', { prompt: 'p', count: 1, folder: 'c1', at: 1 }));
   d = approveConcept(pickConcept(settleRound(d, 'concept', d.concept.rounds[0].id, { images: [img('c1')] }), img('c1')));
   for (const v of d.views.list) {
@@ -24,10 +25,11 @@ function fakeDraft(root, { concept = true } = {}) {
     d = pickView(settleRound(d, v, r.id, { images: [img(`v-${v}`)] }), v, img(`v-${v}`));
   }
   d = approveViews(d);
+  if (!concept) d = { ...d, concept: { ...d.concept, approved: null } };
   const dir = join(root, '.nfgames', 'drafts', 'lantern');
   mkdirSync(join(dir, 'views'), { recursive: true });
   writeFileSync(join(dir, 'draft.json'), `${JSON.stringify(d, null, 2)}\n`);
-  if (concept) writeFileSync(join(dir, 'concept.png'), PNG('concept'));
+  writeFileSync(join(dir, 'concept.png'), PNG('concept'));
   for (const v of d.views.list) writeFileSync(join(dir, 'views', `${v}.png`), PNG(v));
   return d;
 }
@@ -72,6 +74,18 @@ describe('a forma build job', () => {
     const script = readFileSync(join(root, 'models', 'lantern', 'lantern.forma'), 'utf8');
     assert.ok(script.trim().split('\n').every((l) => l.startsWith('#')), script);
     assert.match(script, /Brass lantern/); assert.match(script, /0\.6 m/);
+  });
+
+  it('the header takes the name on one line; a build folder already there gets a new id; a missing concept is refused', () => {
+    fakeDraft(root, { name: 'Brass\n  lantern\r\nx = box(9,9,9)' });
+    mkdirSync(join(root, '.nfgames', 'builds', '2026-12-07T102030-lantern'), { recursive: true });   // left from an earlier build
+    const { id } = createBuild(project, { draft: 'lantern', form: FORM, now });
+    assert.equal(id, '2026-12-07T102030-lantern-2');
+    const script = readFileSync(join(root, 'models', 'lantern', 'lantern.forma'), 'utf8');
+    assert.ok(script.trim().split('\n').every((l) => l.startsWith('#')), script); assert.match(script, /# Brass lantern x = box\(9,9,9\):/);
+    rmSync(join(root, '.nfgames', 'drafts', 'lantern', 'concept.png'));
+    assert.throws(() => createBuild(project, { draft: 'lantern', form: FORM, now }), (e) => e.code === 400 && e.message === "The concept is missing from the draft's folder: approve it again.");
+    assert.throws(() => createBuild(project, { draft: 'nothing', form: FORM, now }), (e) => e.code === 400 && e.message === 'No such draft.');
   });
 
   it('a script already in the folder is kept, and a draft with startScript starts from that script', () => {
@@ -160,6 +174,11 @@ describe('a forma build job', () => {
     assert.ok(brief.includes(`"${join(root, 'models', 'lantern', 'lantern.refs', 'left.png')}"`), 'each reference, quoted');
     assert.ok(brief.includes('"C:/e/forma-ref.exe"'));
     assert.match(brief, /top: shows the subject at x 0\.2\.\.0\.3/); assert.match(brief, /12 cycles/); assert.match(brief, /Checkpoints are on/);
+    assert.match(brief, /about 4 for blockout, 2 for parts, 4 for detail, 2 for materials/);
+    assert.match(brief, /After each batch of changes you have checked locally/); assert.match(brief, /What forma-ref measure warns about/);
+    assert.match(brief, /the left and right views set lengths and heights and the front and back views set the cross-section\./);
+    assert.doesNotMatch(brief.slice(0, brief.indexOf(SKILL())), /top view/, 'no top view in this set, so the brief names none');
+    assert.match(brief, /scores and lit renders that judge the model come only from round/);
     assert.match(brief, /concept[^\n]*sets how surfaces meet[^\n]*and the colours/); assert.match(brief, /an object/);
     assert.ok(brief.includes('Never judge the model yourself: every score and render comes from that command. When it says checkpoint or out of cycles, write nothing more and exit.'));
     assert.ok(brief.endsWith(SKILL()), 'the skill comes last, whole');
@@ -180,7 +199,8 @@ describe('a forma build job', () => {
     assert.doesNotMatch(brief, /concept[^\n]*sets how surfaces meet[^\n]*and the colours/);
     assert.match(brief, /Checkpoints are off/);
     assert.match(brief, /not checked/, 'no measure: says the references were not checked');
-    assert.ok(brief.includes(`node "${join(REPO, 'bin', 'forma-cycle.mjs')}" round ${job.id}`), 'the default command runs the editor\'s forma-cycle by its quoted path');
+    assert.ok(brief.includes(`"${process.execPath}" "${join(REPO, 'bin', 'forma-cycle.mjs')}" round ${job.id}`), 'the default command runs this node on the editor\'s forma-cycle, both quoted');
+    assert.ok(!job.references.includes('models/lantern/lantern.refs/concept.png') && !existsSync(join(root, 'models', 'lantern', 'lantern.refs', 'concept.png')), 'a concept that is not approved is not copied');
   });
 
   it('resumeText lists the cycles and the unread pins', () => {

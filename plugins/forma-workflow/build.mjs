@@ -87,14 +87,19 @@ export function createBuild(project, { draft, form, now = new Date(), measure = 
   const f = checkForm(form), root = project.root;
   const slug = typeof draft === 'string' ? draft : draft && draft.slug;
   if (typeof slug !== 'string' || !SLUG.test(slug)) bad('No such draft.');
-  const d = readDraft({ read: (p) => readPlain(join(root, ...p.split('/'))).toString('utf8') }, slug);
+  // the draft's folders are real folders inside the project (no link), or the draft is refused
+  const draftDir = (...more) => { try { return checkedDir(root, [...DRAFTS.split('/'), slug, ...more], false); } catch { return bad("This draft's folder is a link or leads outside the project; refusing to read it."); } };
+  const from = draftDir();
+  if (!from) bad('No such draft.');
+  const d = readDraft({ read: (p) => readPlain(join(root, ...p.split('/'))).toString('utf8') }, slug), keep = filesToKeep(d);
 
-  // what is copied: the approved views (and the concept, when its file is there), read before anything is written
-  const from = join(root, ...DRAFTS.split('/'), slug), files = [];
-  if (isThere(child(from, 'concept.png'))) files.push(['concept.png', readPlain(child(from, 'concept.png'))]);
-  for (const v of Object.keys(filesToKeep(d).views)) {
+  // what is copied: the approved concept (when there is one) and the approved views, read before anything is written
+  const files = [];
+  if (keep.concept) { try { files.push(['concept.png', readPlain(child(from, 'concept.png'))]); } catch { bad("The concept is missing from the draft's folder: approve it again."); } }
+  const viewsDir = Object.keys(keep.views).length ? draftDir('views') : null;
+  for (const v of Object.keys(keep.views)) {
     if (!DRAFT_VIEWS.includes(v)) { log(`forma build: the draft ${slug} names a view "${String(v).slice(0, 60)}" that is not one of ${DRAFT_VIEWS.join(', ')}; skipped`); continue; }
-    let bytes; try { bytes = readPlain(child(join(from, 'views'), `${v}.png`)); } catch { bad(`The ${v} view is missing from the draft's folder: approve the views again.`); }
+    let bytes; try { bytes = readPlain(child(viewsDir, `${v}.png`)); } catch { bad(`The ${v} view is missing from the draft's folder: approve the views again.`); }
     files.push([`${v}.png`, bytes]);
   }
   if (!files.some(([n]) => n !== 'concept.png')) bad('This draft has no approved views to build from: approve the views first.');
@@ -112,7 +117,10 @@ export function createBuild(project, { draft, form, now = new Date(), measure = 
 
   const model = targetFolder(root, slug);
   mkdirSync(project.reviewsDir, { recursive: true });
-  const id = jobId(project.reviewsDir, model.slug, now), dir = join(project.reviewsDir, id), state = buildState(project, id);
+  // a new id: free in the reviews folder (jobId) and in the workbench's own builds folder
+  let id = jobId(project.reviewsDir, model.slug, now);
+  for (let i = 2, base = id; isThere(buildState(project, id).dir) || isThere(join(project.reviewsDir, id)) || isThere(join(project.reviewsDir, `${id}.tmp`)); i++) id = `${base}-${i}`;
+  const dir = join(project.reviewsDir, id), state = buildState(project, id);
 
   // the workbench's own copy, in a folder made fresh for this build (removed again if the build cannot be made)
   checkedDir(root, ['.nfgames', 'builds'], true);
@@ -129,7 +137,7 @@ export function createBuild(project, { draft, form, now = new Date(), measure = 
     writeSafely(join(refs, 'refs.json'), manifest);
     const script = join(mdir, `${model.slug}.forma`);
     if (!isThere(script)) writeSafely(script, start ?? [
-      `# ${d.name}: built in Forma, cycle by cycle (NFGames Workbench, build ${id}).`,
+      `# ${String(d.name).replace(/\s+/g, ' ').trim()}: built in Forma, cycle by cycle (NFGames Workbench, build ${id}).`,
       `# Frame: Z up, metres, front -Y, left +X, standing on z = 0. Longest side ${f.length} m.`,
       '# One part per moving thing, named COMPONENT__MATERIAL. Helpers start with _ and are not exported.', ''].join('\n'));
 
@@ -184,11 +192,17 @@ const linesOf = (t) => String(t ?? '').split(/\r?\n/).map((s) => s.trim()).filte
  * path); `root` is the project; `engines`, when given, names the programs the agent may run.
  */
 export function briefText(job, { cli, root, editorRoot, jobDir, engines = null } = {}) {
-  const cmd = cli || `node ${q(join(editorRoot, 'bin', 'forma-cycle.mjs'))}`, proj = root ? ` --project ${q(root)}` : '';
+  const cmd = cli || `${q(process.execPath)} ${q(join(editorRoot, 'bin', 'forma-cycle.mjs'))}`, proj = root ? ` --project ${q(root)}` : '';
   const abs = (p) => (root ? join(root, ...p.split('/')) : p);
   const f = job.form, m = job.model, name = job.draft?.name || m.slug, refs = job.references || [];
   const concept = refs.some((r) => /\/concept\.png$/.test(r)), mdir = abs(m.dir), measured = job.measure;
   const moves = linesOf(f.moves), notes = String(f.notes ?? '').trim();
+  const has = (v) => refs.some((r) => r.endsWith(`/${v}.png`)), list = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}` : xs[0]);
+  const sides = ['left', 'right'].filter(has), top = ['top', 'bottom'].filter(has), ends = ['front', 'back'].filter(has);
+  const believe = [
+    sides.length && `the ${list(sides)} ${sides.length > 1 ? 'views set' : 'view sets'} lengths and heights`,
+    top.length && `the ${list(top)} ${top.length > 1 ? 'views set' : 'view sets'} widths along the length`,
+    ends.length && `the ${list(ends)} ${ends.length > 1 ? 'views set' : 'view sets'} the cross-section`].filter(Boolean);
   const out = [`You are building a model in Forma from reference images: build ${job.id} of the NFGames Workbench. Your script is ${q(join(mdir, `${m.slug}.forma`))}. Work only in the model's folder ${q(mdir)}${jobDir ? ` and the job folder ${q(jobDir)}` : ''}.`];
 
   out.push(`1. What it is: ${f.kind === 'object' ? 'an' : 'a'} ${f.kind}, "${name}".${job.draft?.description?.trim() ? ` ${job.draft.description.trim()}` : ''}\nIts longest side is ${f.length} m: build it at that true size, in metres.`);
@@ -197,26 +211,37 @@ export function briefText(job, { cli, root, editorRoot, jobDir, engines = null }
   out.push([`4. The references (your copy; the workbench scores against its own, so changing these changes nothing but your own reading):`,
     ...refs.map((r) => `- ${q(abs(r))}`),
     `${q(join(mdir, `${m.slug}.refs`, 'refs.json'))} gives forma-ref the longest side, so every forma-ref command on that folder answers in metres.`,
-    'Which to believe: the side views (left, right) and the top view set the outline: lengths, heights and widths. The front and back views set the cross-section and confirm widths. For where a feature is, believe the view that looks at it face on.',
+    `Which to believe for the outline: ${believe.length ? `${list(believe)}.` : 'no side, top or front view is there, so the outline is a guess.'} For where a feature is, believe the view that looks at it face on.`,
+    ...(has('three-quarter') ? ['The three-quarter view is for looking only: never measure from it, carve with it or take an outline from it.'] : []),
     concept ? 'The concept (concept.png) sets how surfaces meet between the outlines and the colours.'
       : 'There is no concept, so the views set colour, and how surfaces meet between the outlines is not shown: where you have to guess, say so in a comment in the script and in your note.'].join('\n'));
-  out.push(!measured ? '5. Where the references contradict each other: they were not checked. Run forma-ref measure on them before you model.'
-    : measured.error ? `5. Where the references contradict each other: forma-ref measure could not check them (${measured.error}). Run it yourself before you model.`
-      : [`5. Where the references contradict each other (forma-ref measure):${measured.contradictions?.length ? '' : ' nothing.'}`, ...(measured.contradictions || []).map((c) => `- ${c}`),
+  // measure's `contradictions` field holds all of forma-ref's warnings: views that disagree in proportion or outline, look flipped or turned, and places one view shows and another leaves no room for
+  out.push(!measured ? '5. What forma-ref measure warns about the references: they were not checked. Run forma-ref measure on them before you model.'
+    : measured.error ? `5. What forma-ref measure warns about the references: it could not check them (${measured.error}). Run it yourself before you model.`
+      : [`5. What forma-ref measure warns about the references (views that disagree, and places one view shows and another leaves no room for):${measured.contradictions?.length ? '' : ' nothing.'}`, ...(measured.contradictions || []).map((c) => `- ${c}`),
         ...(Object.keys(measured.agreement || {}).length ? [`Opposite views agree (overlap after mirroring, 1 is identical): ${Object.entries(measured.agreement).map(([k, v]) => `${k} ${v}`).join(', ')}.`] : []),
-        'Decide which view is right for each contradiction before you model there, and write the decision as a comment in the script.'].join('\n'));
-  out.push(`6. You have ${job.cycles?.max ?? f.cycles} cycles; a build that fails counts as one. ${job.checkpoints
+        'Decide which view is right for each warning before you model there, and write the decision as a comment in the script.'].join('\n'));
+  const max = job.cycles?.max ?? f.cycles;
+  out.push(`6. You have ${max} cycles; a build that fails counts as one. ${splitOf(max)} ${job.checkpoints
     ? 'Checkpoints are on: the workbench stops you after the first cycle of the stage after blockout, after the first cycle of the stage after detail, and at the end, so the user can look. You are started again with their decision.'
     : 'Checkpoints are off: nobody stops you between stages; go on until the model is done or the cycles run out.'}`);
-  out.push([`7. The commands. After each change to the script, run:`,
+  out.push([`7. The commands. After each batch of changes you have checked locally (forma eval and your probes), run:`,
     `  ${cmd} round ${job.id} --stage <stage> --note "<what you changed and what is still off, with numbers>"${proj}`,
     `<stage> is one of ${STAGES.join(', ')}. It builds the script (strict), scores it against the references, renders it lit, keeps all of it in ${q(join(mdir, `${m.slug}.cycles`))}, and prints the scores, the places that are off, any pins the user added, and NEXT: what to do.`,
     'It can take several minutes. In Claude\'s Bash tool give it a timeout of 600000 ms; in other agents, the longest allowed.',
     `If it exits saying NEXT: still running, run this, and do not start a new round:\n  ${cmd} wait ${job.id}${proj}`,
     `When the model is done:\n  ${cmd} finish ${job.id} --summary "<what was measured and matched, what is still a guess>"${proj}`,
     ...(engines && (engines.forma || engines.formaRef) ? [`The programs you may run: ${[engines.forma && `forma ${q(engines.forma)}`, engines.formaRef && `forma-ref ${q(engines.formaRef)}`, engines.python && `Python ${q(engines.python)}${engines.pythonArgs?.length ? ` ${engines.pythonArgs.join(' ')}` : ''}`].filter(Boolean).join(', ')}.`] : [])].join('\n'));
-  out.push('8. Never judge the model yourself: every score and render comes from that command. When it says checkpoint or out of cycles, write nothing more and exit.');
+  out.push('8. Never judge the model yourself: every score and render comes from that command. When it says checkpoint or out of cycles, write nothing more and exit.\nYour own probes and renders are for measuring and catching errors between rounds; the scores and lit renders that judge the model come only from round.');
   return `${out.join('\n\n')}\n\n${readFileSync(join(editorRoot, 'skills', 'forma-build', 'SKILL.md'), 'utf8')}`;
+}
+
+/** The cycle budget across the stages, about 30/20/35/15 %, in whole cycles adding up to `max`. */
+function splitOf(max) {
+  if (max < STAGES.length) return `With so few, batch more into each round and spend them where the model is furthest off.`;
+  const n = [0.3, 0.2, 0.35, 0.15].map((s) => Math.max(1, Math.round(s * max)));
+  n[2] += max - n.reduce((a, b) => a + b, 0);                         // detail takes the rounding
+  return `Plan them as about ${STAGES.map((st, i) => `${n[i]} for ${st}`).join(', ')}.`;
 }
 
 const fmtMean = (c) => (c.built === false ? `build failed: ${linesOf(c.error)[0] || 'no message'}` : typeof c.mean === 'number' ? `mean ${c.mean.toFixed(3)}` : 'not scored');

@@ -87,13 +87,22 @@ Which view to believe:
 - When two views disagree on a height or width by a few percent and both are consistent in themselves, take a value
   between them, say so in a comment, and do not chase the difference.
 - For colour: the concept; without one, the views.
+- A three-quarter view is for looking only: never measure from it, carve with it or take outlines from it. Its
+  perspective and redrawn proportions put things in the wrong place.
 
 ## Each cycle
 
-1. Change the script: one coherent step of the current stage.
-2. Build it yourself first, to catch errors without spending a cycle (a failed build counts as a cycle):
+A cycle is one batch of changes that you have already checked yourself, not one edit. Cycles are few (15 by
+default), so plan them before the first one: roughly 30 % for blockout, 20 % for parts, 35 % for detail and 15 % for
+materials, out of the number in your brief (your brief gives the split). Between rounds, work locally with probes,
+`forma eval` and `forma render` as many times as you need; run `round` when the batch is done and checked. Probes and
+your own renders are for measuring and catching errors; the scores and the lit renders that judge the model come only
+from `round`.
+
+1. Change the script: a batch of fixes for the current stage (all the stations that are off, say, or three features).
+2. Check it yourself, to catch errors without spending a cycle (a failed build counts as a cycle):
    `forma eval --scene --strict "<slug>.forma"`. It prints every part with its bounding box, and exits 3 when a part
-   fails the strict check. This is for errors and measurements only; the score comes from `round`.
+   fails the strict check. Measure what you changed with probes (below) until it is right.
 3. Run `round` with the stage and a note, as your brief shows. Wait for it.
 4. Read its output: each view's score, the places that are off (view, missing or extra, and the box in metres where
    it is), and any pins the user added (a point in metres, a mesh name, a screenshot: open it).
@@ -137,8 +146,11 @@ section(body__paint, 0.50)                                                   # w
 ```
 
 Heights in a picture are measured from the lowest thing in it (a skid, a foot, a fitting under the belly). If the
-model's lowest point is a different part, shift before comparing. Fix every station more than 0.3 % of the longest
-side out (3 cm on a 10 m subject). Blockout is done when every station is inside that, not when the score is high.
+model's lowest point is a different part, shift before comparing. Where two views disagree, decide the value once
+(see "Which view to believe"), write it down, and measure the stations against that chosen value, not against both.
+Fix every station more than 0.3 % of the longest side out (3 cm on a 10 m subject), but never chase less than about
+2 pixels of the reference picture: 2 divided by that view's `px/unit` in `measure` (0.02 m at 100 px per metre).
+Blockout is done when every station is inside the larger of the two, not when the score is high.
 Put the station table (y or z, reference, model, difference) in a comment in the script, and its worst line in your
 note.
 
@@ -172,6 +184,9 @@ nails, claws, scales or plates, clothing seams, straps and buckles. Then, one fe
    ```
    python -c "from PIL import Image; im = Image.open(r'<slug>.work/grid/left_grid.png'); c = im.crop((410, 220, 520, 300)); c.resize((c.width * 6, c.height * 6), Image.LANCZOS).save(r'<slug>.work/nose_left_6x.png')"
    ```
+   The grid lines are drawn over the feature, so crop the same area from the plain reference picture too and look
+   at both. A grid picture has its own scale: `forma-ref grid` prints `px/unit` for each picture it writes, which is
+   not `measure`'s (the grid picture is enlarged). In a crop enlarged 6 times, a metre is 6 times that many pixels.
 2. Read its position and size in metres from the grid lines and from `forma-ref regions ... --outlines --json`
    (paint, dark and glass areas as polygons, per view).
 3. Model it as geometry, then render the model at the same framing and compare the two side by side:
@@ -182,25 +197,32 @@ nails, claws, scales or plates, clothing seams, straps and buckles. Then, one fe
    Compare the feature's outline, what is inside it (a liner, a fan, a grille, a cross bar), and what it sits in
    (a vertical face, an undercut chin, a recess). A slot where the reference has a hooded scoop passes every score.
 
-Recipes that hold under `--strict` (`_hull` is the fused, unbevelled body; the depths, GW and the colours are
-examples: measure yours):
+Recipes that hold under `--strict`. Keep two bodies made from the same pieces: `_skin`, the pieces each bevelled and
+then fused, is what the player sees; `_hull`, the same pieces fused without bevels, is used only for the offset
+cores and the seam layer (`offset` works on plain faces). Keep the bevel shallower than the seam depth (bevel 0.01
+under a seam layer at 0.012), or the dark layer shows through the bevelled corners. The sizes and colours are
+examples: measure yours.
 
 ```
-_core   = _hull | offset(-0.02)                                    # inner core from the UNbevelled hull
+_skin   = (_a | bevel(all, 0.01)) | add(_b | bevel(all, 0.01))     # the visible body: each piece bevelled, then fused
+_hull   = _a | add(_b)                                             # the same pieces, unbevelled: for cores only
+_core   = _hull | offset(-0.02)
 _groove = box(40, GW, 40) | move(0, -1.30, 0) | cut(_core)         # a panel line at y = -1.30: a thin slab, skin deep
-_patch  = extrude2d(PATCH_PTS, 0.6, 3.0)                           # a prism over an area (regions --outlines)
-_plate  = extrude2d(PLATE_PTS, 0.6, 3.0)
-body__paint  = _hull | cut(_groove) | cut(_patch | cut(_core))
+_patch  = extrude2d(PATCH_PTS, 0.3, 3.0)                           # a prism over an area (regions --outlines)
+_plate  = extrude2d(PLATE_PTS, 0.3, 3.0)
+body__paint  = _skin | cut(_groove) | cut(_patch | cut(_core))
 body__seam   = _hull | offset(-0.012) | cut(_patch | offset(0.002)) | mat("seam", color=(0.38, 0.38, 0.40))  # dark floor of the grooves
-body__stripe = _hull | intersect(_patch) | cut(_core) | mat("stripe", color=(0.70, 0.30, 0.10))             # flush paint
+body__stripe = _skin | intersect(_patch) | cut(_core) | mat("stripe", color=(0.70, 0.30, 0.10))             # flush paint
 body__plate  = _plate | intersect(_hull | offset(0.006)) | cut(_hull | offset(-0.002))                     # raised 6 mm, on any slope
 ```
 
+Keep grooves and plates off the bevelled edges themselves: there `_hull` and `_skin` differ.
+
 - Openings read deep: give each intake, vent and window a dark liner part and the things inside it (lip, ring,
   fan, spinner, nozzle petals as separate parts on the axis; a grille; a cross bar).
-- Edges: bevel each piece before you fuse it (`| bevel(vertical, 0.02)`); a fused hull bevels poorly. `bevel`
-  clamps its width to about 0.35 times the shortest edge of the solid, so first move outline points until no edge is
-  shorter than about three times the bevel.
+- Edges: no visible edge is left sharp. Bevel each piece before you fuse it, as `_skin` above; a fused body bevels
+  poorly. `bevel` clamps its width to about 0.35 times the shortest edge of the solid, so first move outline points
+  until no edge is shorter than about three times the bevel.
 - Rivets and bolts: short cylinders pushed through the skin, standing a few millimetres proud.
 - Two parts cut by the same pockets share the pocket walls and flicker in a GPU viewer: cut the hidden one with the
   pockets grown, `cut(_pockets | offset(0.002))`.
@@ -215,14 +237,17 @@ body__plate  = _plate | intersect(_hull | offset(0.006)) | cut(_hull | offset(-0
   ```
   Write each as a named colour with where it came from. Keep the ratios between colours: a seam layer is a fraction
   of the hull colour (0.64 of it, say), not near black.
-- **Line weight no heavier than the reference.** Measure the reference's panel lines: width in pixels divided by
-  the pixels per metre (`px/unit` in `measure`), and how dark they are against the skin beside them. Match width
-  times darkness, not width alone. Grooves 0.15 % of the longest side wide over a near-black floor were 4 times the
+- **Line weight no heavier than the reference.** Measure the reference's panel lines: their width in metres, and
+  how dark they are against the skin beside them. For the width, count pixels on the plain reference picture and
+  divide by that view's `px/unit` in `measure`; on a grid picture use the `px/unit` that `forma-ref grid` printed for
+  it, times the crop's enlargement. Match width times darkness, not width alone. Grooves 0.15 % of the longest side wide over a near-black floor were 4 times the
   reference's weight; 0.08 % wide over a floor at 0.64 of the hull colour matched.
 - `metallic` and `roughness` per material from what the concept shows; glass with `alpha` or `transmission` and a
   dark tint so the interior shows; lights with `emissive`.
 - Check in the lit renders: colours read as in the concept under even light, nothing is too dark, and no line is
   louder than the reference's.
+- Done when every part has a named material sampled from a reference, every line's weight is measured against the
+  reference's, and the lit renders from every side read like the concept (without one, like the views).
 
 ## Before you finish
 
@@ -246,10 +271,11 @@ A strict failure is rolled back and says which part failed and why (`invariant v
 
 - Several cutters unioned and cut at once can open the hull: cut one at a time.
 - Very thin walls and thin shells fail booleans: keep walls well above the groove and bevel sizes.
-- `offset` refuses a bevelled solid ("a face turns inside out"): take cores and seam layers from the unbevelled
-  hull.
-- Build one side and mirror: bevel or offset on a mirrored side has broken before. `| mirror(x)` or
-  `| scale(-1,1,1)`.
+- `offset` can refuse a bevelled solid ("a face turns inside out"): take cores and seam layers from the unbevelled
+  `_hull`.
+- Build one side, bevel or offset it, then mirror it (`| mirror(x)` keeps both halves, `| scale(-1,1,1)` flips):
+  bevel or offset after mirroring has broken before.
+- `bevel` on edges not joined to another selected edge is an error: use `fillet(edges, r, segs=1)`.
 - Blends (`add(b, fillet=r)`): one joint at a time, and union and blend the large blocks first. A radius that does not
   fit is an error: lower it. "The seam branches": blend the block onto its own clean copy of the body, intersect that
   with a box around the joint, sink it 2 mm into the body, then union.
