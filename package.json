@@ -16,7 +16,7 @@
     "./view3d": "./src/view3d.mjs",
     "./host": "./src/host.mjs"
   },
-  "files": ["bin/", "plugins/", "src/", "schemas/", "skills/", "examples/", "README.md", "LICENSE", "NOTICE"],
+  "files": ["bin/", "plugins/", "src/", "schemas/", "skills/", "examples/", "README.md", "FOR-AGENTS.md", "LICENSE", "NOTICE"],
   "engines": { "node": ">=20" },
   "scripts": {
     "start": "node bin/nfgames-map-editor.mjs --project examples/sample",

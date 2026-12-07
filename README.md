@@ -37,6 +37,7 @@ It runs on your machine only: the server listens on `127.0.0.1` and refuses ever
 - [Model review](#model-review)
 - [Matching a model to its references](#matching-a-model-to-its-references)
 - [New model](#new-model)
+- [Build in Forma](#build-in-forma)
 - [Plugins](#plugins)
 - [Save and backups](#save-and-backups)
 - [The fit check](#the-fit-check)
@@ -791,7 +792,10 @@ press a Generate button.
    tick others (**three-quarter**, **top**, **bottom**) or untick some. Each view has its own prompt, drafted from
    your description and editable. **Generate views** makes those that have no images yet, one after another; a view's
    own **Generate** makes it again. Pick one image per view, then **Approve views**.
-3. **③ Model.** Makes the 3D model from the approved views: see [Generating the model](#generating-the-model).
+3. **③ Model.** Makes the 3D model from the approved views, in one of two ways. **Build in Forma** (the first card) has
+   your agent build it as a Forma script, cycle by cycle, scored and rendered by the workbench: see
+   [Build in Forma](#build-in-forma). **Generate with ComfyUI** (the second card) generates it on the graphics card: see
+   [Generating the model](#generating-the-model).
 
 **Looking closer, and sending an image back.** A click on any image opens it large; ← and → step through its round,
 Esc closes. An image that is nearly right does not need a new prompt: in the large view press **Add notes**, click
@@ -801,8 +805,8 @@ it, and your notes; it is listed as "revised from" the picture, with what you as
 
 ### Generating the model
 
-Step ③ runs on your own computer, and needs things that do not come with the editor. Its box **What this step
-needs** checks each and says what to do about one that is missing:
+Step ③'s second card, **Generate with ComfyUI**, runs on your own computer, and needs things that do not come with the
+editor. Its box **What this step needs** checks each and says what to do about one that is missing:
 
 - **The workflows folder**: a checkout of
   [comfy-ui-model-workflows](https://github.com/idnn-productions/comfy-ui-model-workflows), set in Settings under
@@ -838,7 +842,9 @@ inspection never loses the model: the line says why the mesh was not inspected.
 
 The model is
 saved as `models/<name>/<name>.glb` with its references in `models/<name>/<name>.refs/`, so
-[the model viewer](#the-model-viewer) shows it beside the pictures it was made from.
+[the model viewer](#the-model-viewer) shows it beside the pictures it was made from. When `models/<name>/` holds a Forma
+build already (`<name>.forma`), it is saved beside it as `models/<name>-comfy/<name>-comfy.glb` instead: nothing is
+renamed or replaced.
 
 Nothing is generated behind your back: if ComfyUI is already working on something, or a model of that name is
 already there, the step asks first. The same rules hold for an agent that asks for the `nfgames.comfy-model/model`
@@ -859,6 +865,81 @@ The editor runs one job at a time: while a map's Apply action or another generat
 running and does nothing else. With no `codex` on the PATH the Generate buttons are off and say why. On Windows that means `codex.exe` (the Codex
 installer puts its folder on the PATH; start the editor from a terminal opened after installing): an npm `.cmd` shim does
 not count, because the editor starts programs without a shell and Windows cannot run a shim that way.
+
+## Build in Forma
+
+**Build in Forma**, the first card of New model's step ③, builds the model from the approved views as a
+[Forma](https://github.com/directed-games/forma-directed) script, with your agent. The agent writes the script; the
+workbench builds, scores and renders each version of it, and stops for your look at checkpoints. It runs on this
+computer, with no triangle, texture or size limit. It comes from the built-in **Build in Forma** plugin
+(`nfgames.forma-workflow`).
+
+**What it needs.** Four engines built from source, and Python 3 with numpy and Pillow: `forma-directed` (Forma,
+`forma-ref` and the workflow scripts), `jolteon` (the renderer), `bonedry` (rigging and motion) and `hullyeah` (the mesh
+finisher). They are looked for beside the workbench, in the folder that holds the workbench folder (the *model-workflow
+folder*), or in the folder the setting `workflowDir` names. The card's **What this step needs** checks each and says
+where it looked. A graphics card with Vulkan (Windows, Linux) or Metal (macOS) is optional: renders take 128 samples per
+pixel on it and 384 on the processor, and are much faster on it.
+
+- **Set up with my agent** starts your default agent on [`FOR-AGENTS.md`](FOR-AGENTS.md), in the model-workflow folder:
+  it checks git, Rust and Python (and asks you before installing any of them), clones the four repositories there (a
+  folder that is already there is reused, never deleted), applies the BoneDry patch, builds them, and checks the result
+  with the same checks as **What this step needs** plus the workflow's own examples (7 `PASS`). Its words are in the
+  Agent tab; when it ends, **Check again** reads the result. It is off while the instructions or the agent list are
+  still loading, and when no agent is ready. One setup runs at a time.
+- **Copy setup instructions** copies the same file, to paste to an agent you run in a terminal.
+
+**The form.** What it is (a vehicle, a character, a creature or an object, guessed from the description), the longest
+side in metres, what moves or opens (one line per thing, as "the canopy hinges at the back"), notes for the agent, the
+**cycles** it may take (15 unless you say otherwise, 1 to 60; the setting `cycles`), **Stop at checkpoints** (on unless
+you say otherwise; the setting `checkpoints`), and the agent (each marked when it can write outside the model's folder).
+**Check the references** runs `forma-ref measure` on the approved views, in seconds and without the graphics card: how
+well opposite views agree, and where they contradict each other. It only warns; what it found goes into the agent's
+brief, which decides which view to believe. **Build** starts the agent and opens the build's tab.
+
+**Cycles.** A cycle is one version of the model. The agent asks for one with `bin/forma-cycle.mjs round` (a request in
+its job folder, which the workbench answers), and the workbench builds the script with Forma (`--strict`), scores it
+against the references with `forma-ref`, renders the reference views lit with Jolteon, and keeps all of it in
+`<slug>.cycles/<n>/`: the script, the scores, forma-ref's sheet and the lit renders. The agent never judges its own
+work: a cycle is scored against the workbench's own copy of the references (`.nfgames/builds/<id>/refs/`), which no
+agent is given, and only the workbench writes a cycle's folder. A script that does not build still counts as a cycle.
+The build goes through four stages in order, **blockout**, **parts**, **detail** and **materials**, and the agent paces
+its cycles across them (about 30, 20, 35 and 15 %). A round waits for the job slot while other work runs (up to 30
+minutes), and can take minutes: the agent is told to give its command a 10-minute timeout.
+
+**Checkpoints.** With **Stop at checkpoints** on, the build stops for a look at the first cycle of the stage after
+**blockout**, at the first cycle of the stage after **detail**, and at the end (out of cycles, or when the agent says it
+has finished). The agent exits there, and the Build tab asks:
+
+- **Approve and go on** starts the agent again, with what happened so far and your notes; it goes on to the next stage.
+- **Send back** starts it again on more of the same stage, with your notes.
+- **Add cycles** raises the budget (to 60 at most). At the end, approving finishes the build unless you add cycles,
+  and then the agent carries on where it was.
+
+Switching checkpoints off while the build waits approves it. A run that ends while its build is working (it exited,
+was idle for 20 minutes, or the workbench closed) leaves the build failed, with why. Pins placed in the model viewer on
+a model that is being built go to its build: the agent gets them with its next round.
+
+**The Build tab.** At the top, the state in words, the stage, the cycle of the most it may take, the mean score, the
+checkpoints switch, the most cycles (only raised), **Agent output** and **Stop**. On the left the cycles, newest first
+(the list folds away; ↑ and ↓ step through it). On the right the chosen cycle, one view at a time: the reference beside
+the lit render, each at most its own size (← and → step through the views; **All** shows every view). **Compare at
+full size** opens both at their own size: side by side, **Flip** (Space shows the other) or **Slider**. Under them,
+where forma-ref found the model short of or beyond the reference, and the script's change from the cycle before. While
+the build waits, its question is above the cycles; once you go on to the cycles it folds to one line (▸), and a click
+opens it again.
+
+**The folder rule.** A build goes to `models/<slug>/`: `<slug>.forma` (the script), `<slug>.glb` (the newest cycle that
+built), `<slug>.refs/` (the references, which the agent reads) and `<slug>.cycles/<n>/`. When another method's model is
+already in `models/<slug>/` (a `.glb` and no `<slug>.forma`), the build goes to `models/<slug>-forma/` instead, and when
+a Forma build is there, a ComfyUI model goes to `models/<slug>-comfy/`. Nothing is renamed or replaced. A model folder
+has one open build at a time; a new build of a model keeps the cycle folders of the one before and numbers its own
+after them. **Open a build** (⌘K) lists the builds, newest first; the model viewer shows a banner on a model being built,
+with **Open its build**, and its **Send** goes to the build.
+
+Build in Forma's own record of each build is in `.nfgames/builds/<id>/` (the budget, the checkpoints, the references,
+the cycles and the state), a folder no agent is given; the job folder in the reviews folder is the agent's, and holds
+copies.
 
 ## Plugins
 
@@ -894,6 +975,12 @@ on or off. On Windows and Linux, Ctrl stands for ⌘.
 **Built-in Directed Games plugins.** Two built-in plugins connect the workbench to [directedgames.com](https://directedgames.com):
 - **Directed Games Account** (`nfgames.directed-connect`): adds **Connect Directed** in the status bar (and `⌘K` commands) to link your account via the vault (`DIRECTED_TOKEN`) and provides the `account` service.
 - **Directed Meshes** (`nfgames.directed-meshes`): adds the **🧱 Directed Meshes** tool in the activity bar to browse and search curated community meshes, 1-click import a `.glb` and its `.refs/` into `models/directed/<slug>/`, or share your own local models (with triangle count, bounds and references).
+
+**Other built-in plugins.** **New model** (`nfgames.model-maker`, see [New model](#new-model)), **Image generation**
+(`nfgames.codex-image`), **3D model generation** (`nfgames.comfy-model`, [Generating the model](#generating-the-model))
+and **Build in Forma** (`nfgames.forma-workflow`, [Build in Forma](#build-in-forma)). Build in Forma's settings, under
+**⚙ Settings**: `workflowDir` (the model-workflow folder; empty: the folder that holds the workbench), `python` (empty:
+found on the PATH), `cycles` (15) and `checkpoints` (on).
 
 How to write one, what it gets, and what trust means: [`docs/plugins.md`](docs/plugins.md). A small example:
 [`examples/plugins/hello`](examples/plugins/hello).
@@ -1069,12 +1156,26 @@ The editor reads and writes files on your machine, so it accepts requests only f
   Service keys never reach it. **Only Codex is confined**: its sandbox holds its writes to the model's folder, the job
   folder and the temporary folders. Claude Code, Gemini CLI and any agent you add are marked **can write outside the
   model's folder** (in the Agents screen and in every agent picker), because their command lines have no way to stop
-  it; run them only on projects you trust. A request an agent writes is about the job folder it was written in: a Forma
-  build agent can run and finish only its own build's rounds, whatever build the request names. That binds a confined
-  agent; an unconfined one can write in another job's folder too. The workbench refuses to write through links in a job folder: an agent
+  it; run them only on projects you trust. The workbench refuses to write through links in a job folder: an agent
   that leaves a link there (to `agent.log`, `status.json`, `answer.json` and the like) cannot make the workbench write
-  outside it. Gemini gets its tools from a settings file in the job folder and is not started on a model whose folder
-  carries its own `.gemini/settings.json`, which could start programs.
+  outside it.
+  Gemini gets its tools from a settings file in the job folder, which it reads in place of the machine's own Gemini
+  system settings: so that file is the machine's settings (`C:\ProgramData\gemini-cli\settings.json`,
+  `/Library/Application Support/GeminiCli/settings.json` or `/etc/gemini-cli/settings.json`, or the file
+  `GEMINI_CLI_SYSTEM_SETTINGS_PATH` names when the workbench is started with it) with the workbench's MCP servers added to
+  its own (the workbench's win on a name clash). A machine settings file that cannot be read stops the start, rather
+  than being left out. Gemini is not started on a model whose folder carries its own `.gemini/settings.json` or
+  `.gemini/extensions`, which could start programs; the refusal names which.
+- **Build in Forma.** A launched build may use only the Forma service's `cycle` and `finish` actions without asking
+  (its grants are `nfgames.forma-workflow/forma#cycle` and `#finish`); anything else it asks for asks you first. A
+  request is about the job folder it was written in: the build's agent runs and finishes only its own build's rounds,
+  whatever build the request names. Those checks bind a confined agent only (Codex): an unconfined one can write in
+  another job's folder, or anywhere, as the agent pickers warn. **Set up with my agent** is a page route
+  (`POST /api/p/nfgames.forma-workflow/setup`, with the Origin and JSON checks), not a service action, so no agent can
+  call it or start another agent; the setup agent is granted no service. The workbench, not the agent, builds, scores
+  and renders each cycle: from a snapshot of the script, in a private folder, against its own copy of the references
+  (`.nfgames/builds/<id>/`, which no agent is given), and it writes the cycle's folder only after checking that no part
+  of the path is a link. The budget, the checkpoints and the state are read from that copy, never from the job folder.
 - **Plugins.** A plugin is trusted code: the user is asked once, and again when it changes (a folder plugin's files, a
   package's pinned bytes), shown what it declares it touches. Built-in plugins are trusted; every other plugin waits until
   approved (the Plugins screen, or `nfgames plugin trust <id>`). Installed packages are cached by their source and checked

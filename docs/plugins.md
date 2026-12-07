@@ -151,6 +151,17 @@ export function activate(api) {
 
 Everything registered is undone when the plugin is turned off or reloaded.
 
+**Pages in frames.** A page the workbench shows in a frame (the map editor, the model viewer, a page a plugin serves)
+has no `api`; it reaches the workbench through `window.top.nfWorkbench` (the same origin), and should check that it is
+there (`window.top.nfWorkbench?.run`), since the page may also be opened alone:
+
+| `window.top.nfWorkbench.` | What it is |
+|---|---|
+| `setProblems(source, list, goTo)` | the page's entries in the Problems panel: `[{ kind, text, error? }]`; `goTo(index)` shows one; an empty list clears |
+| `openView(view, query)` | shows a core view (`'map'`, `'viewer'`), with a query (`{ model }`) |
+| `run(id, …args)` | runs a workbench command, any plugin's as `<plugin>/<command>` (`'nfgames.forma-workflow/open-build', { id }`) |
+| `on(name, fn)` | since 1.2.2: hears a workbench event (`'plugins/changed'`, `'<plugin>/<name>'`…), as `api.events.on` does; returns `{ dispose }` |
+
 **The UI kit.** Use the shared parts so every tool looks and behaves alike: `import { h, toast, dialog, confirmDialog }
 from '/shell/ui.js'`, and the elements `<nf-button variant="primary|danger|ghost">`, `<nf-field label>`,
 `<nf-number label value step min max>`, `<nf-select label>` (`options = [{ value, label }]`), `<nf-tag tone>`,
