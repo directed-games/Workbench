@@ -200,6 +200,8 @@ describe('a forma build job', () => {
     assert.match(brief, /Checkpoints are off/);
     assert.match(brief, /not checked/, 'no measure: says the references were not checked');
     assert.ok(brief.includes(`"${process.execPath}" "${join(REPO, 'bin', 'forma-cycle.mjs')}" round ${job.id}`), 'the default command runs this node on the editor\'s forma-cycle, both quoted');
+    assert.ok(brief.includes('(PowerShell: put & in front of a command that starts with a quoted path.)'), 'how to run a quoted path in PowerShell');
+    assert.match(brief, /NEXT: wait a few minutes, then run round again/); assert.match(brief, /NEXT: stop: /);
     assert.ok(!job.references.includes('models/lantern/lantern.refs/concept.png') && !existsSync(join(root, 'models', 'lantern', 'lantern.refs', 'concept.png')), 'a concept that is not approved is not copied');
   });
 

@@ -4,7 +4,7 @@
 // findEngines in a model-workflow folder made here; jolteon, bonedry and hullyeah are only files there (nothing runs them).
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createHost } from '../src/host.mjs';
@@ -135,7 +135,8 @@ describe('Build in Forma', () => {
 
   before(async () => {
     top = realpathSync(mkdtempSync(join(tmpdir(), 'nfgames-forma-srv-'))); copy = sampleCopy(); root = copy.root;
-    for (const k of ['FAKE_LOG', 'FORMA_CYCLE_POLL_MS']) env[k] = process.env[k];
+    for (const k of ['FAKE_LOG', 'FORMA_CYCLE_POLL_MS', 'FORMA_PROGRESS_MS']) env[k] = process.env[k];
+    process.env.FORMA_PROGRESS_MS = '100';   // a running round rewrites its waiting answer this often
     process.env.FAKE_LOG = join(top, 'calls.log'); process.env.FORMA_CYCLE_POLL_MS = '50';
     // the model-workflow folder findEngines reads: forma and forma-ref are stand-ins, the rest only need to be there
     const wf = join(top, 'workflow'), release = join(wf, 'forma-directed', 'target', 'release');
@@ -264,7 +265,7 @@ describe('Build in Forma', () => {
     assert.equal(b.status.stage, 'parts'); assert.equal(b.status.cycles.length, 2);
     assert.match(said(), /NEXT: checkpoint, write nothing more and exit/);
     const waiting = await call('cycle', { job: id, stage: 'parts', note: 'x' });
-    assert.equal(waiting.status, 409); assert.equal(waiting.body.error, 'the build is waiting for the user');
+    assert.equal(waiting.status, 409); assert.equal(waiting.body.error, 'The build is waiting for the user.');
     writeFileSync(join(jobDir, 'pins.json'), JSON.stringify([{ n: 1, note: 'the hinge is on the wrong side', point: [0.1, 0, 0.3], mesh: 'door__brass', screenshot: 'pin-1.png' }]));
 
     const ap = await post('/build/approve', { id, notes: 'raise the roof a little' });
@@ -394,7 +395,7 @@ describe('Build in Forma', () => {
     const ownB = join(root, '.nfgames', 'builds', b.id), was = ['cycles.json', 'state.json'].map((f) => readFileSync(join(ownB, f), 'utf8'));
     for (const [action, input] of [['cycle', { job: b.id, stage: 'blockout' }], ['finish', { job: b.id, summary: 'it is done' }]]) {
       const answer = await request(a.id, action, input);
-      assert.equal(answer.ok, false, action); assert.equal(answer.error, `this round is for build ${a.id}, not ${b.id}`, action);
+      assert.equal(answer.ok, false, action); assert.equal(answer.error, `This round is for build ${a.id}, not ${b.id}.`, action);
     }
     assert.deepEqual(['cycles.json', 'state.json'].map((f) => readFileSync(join(ownB, f), 'utf8')), was, 'build B is as it was');
     const mine = await request(a.id, 'cycle', { stage: 'blockout', note: 'its own' });   // no job named: its own build
@@ -420,7 +421,14 @@ describe('Build in Forma', () => {
     const jobDir = join(reviews, id), pidFile = join(top, 'slow.pid');
     await until(() => existsSync(pidFile), 'the round to be building');
     const second = await call('cycle', { job: id, stage: 'blockout' });
-    assert.equal(second.status, 409); assert.equal(second.body.error, 'a round is already running for this build');
+    assert.equal(second.status, 409); assert.equal(second.body.error, 'A round is already running for this build.');
+    // the running round keeps rewriting its waiting answer (its words, again), so the agent's wait counts from the newest
+    const mine = () => readdirSync(join(jobDir, 'requests')).filter((f) => /^cycle-.*\.answer\.json$/.test(f)).map((f) => join(jobDir, 'requests', f))[0];
+    const said = await until(() => { const f = mine(); try { const a = JSON.parse(readFileSync(f, 'utf8')); return /^Cycle 1: building, scoring and rendering lit/.test(a.waiting) ? { f, t: statSync(f).mtimeMs } : null; } catch { return null; } }, 'the round to say it is building');
+    await until(() => statSync(said.f).mtimeMs > said.t, 'the waiting answer to be written again', 5000);
+    // a round asked for through a request meanwhile is answered as one to try again later
+    const busyAnswer = await request(id, 'cycle', { stage: 'blockout' });
+    assert.deepEqual(busyAnswer, { ok: false, error: 'A round is already running for this build.', retry: true });
     const st = await post('/build/stop', { id });
     assert.equal(st.status, 200, JSON.stringify(st.body));
     const b = await until(async () => { const x = await build(id); return x.running ? null : x; }, 'the agent to stop');
@@ -430,9 +438,9 @@ describe('Build in Forma', () => {
     assert.ok(!existsSync(join(root, 'models', 'lantern', 'lantern.cycles')), 'nothing was recorded');
     // the agent's request was answered as stopped
     const req = join(jobDir, 'requests');
-    await until(() => existsSync(req) && readdirSync(req).some((f) => f.endsWith('.answer.json') && JSON.parse(readFileSync(join(req, f), 'utf8')).error === 'stopped by the user'), 'the stopped answer');
+    await until(() => existsSync(req) && readdirSync(req).some((f) => f.endsWith('.answer.json') && JSON.parse(readFileSync(join(req, f), 'utf8')).error === 'Stopped by the user.'), 'the stopped answer');
     const ended = await call('cycle', { job: id, stage: 'blockout' });
-    assert.equal(ended.status, 409); assert.equal(ended.body.error, 'the build has ended');
+    assert.equal(ended.status, 409); assert.equal(ended.body.error, 'The build has ended.');
     const again = await post('/build/stop', { id });
     assert.equal(again.status, 409); assert.equal(again.body.error, 'The build has ended.');
   });

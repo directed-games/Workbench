@@ -24,6 +24,8 @@ import { briefText, buildState, checkForm, createBuild, measure, resumeText, tar
 
 const SERVICE = 'nfgames.forma-workflow/forma', GRANTS = [`${SERVICE}#cycle`, `${SERVICE}#finish`], SLUG = /^[a-z0-9][a-z0-9-]{0,45}$/;
 const BUSY_MS = 3000, BUSY_MAX_MS = 30 * 60 * 1000, TOUCH_MS = 60000, NOTES = 20000, MAX_PINS_BYTES = 4 * 1024 * 1024;
+// how often a running round rewrites its { waiting } answer: the agent's 45 minutes count from the newest (FORMA_PROGRESS_MS is for the tests)
+const PROGRESS_MS = () => Number(process.env.FORMA_PROGRESS_MS) || 30000;
 const QUESTION = {
   checkpoint: (stage) => `Checkpoint after ${stage}: approve to go on, or send back with notes.`,
   out: 'Out of cycles: approve to finish, or add cycles.',
@@ -31,6 +33,8 @@ const QUESTION = {
 };
 const CHANGING = 'The build is changing: try again in a moment.', ENDED = 'The build has ended.', ENDED_PINS = 'The build has ended: pins go to a review instead.';
 const fail = (code, text) => { throw Object.assign(new Error(text), { code }); };
+/** A refusal the agent should meet by waiting and asking again (the workbench busy, the engines not ready, a round running). */
+const later = (text) => { throw Object.assign(new Error(text), { code: 409, retry: true }); };
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const json = (v) => `${JSON.stringify(v, null, 2)}\n`;
 const q = (p) => `"${p}"`;
@@ -75,9 +79,9 @@ export function activate(api) {
   function buildFor(input, ctx = {}) {
     if (ctx.by !== 'agent') return open(input.job);
     const dir = typeof ctx.jobDir === 'string' ? ctx.jobDir : '';
-    if (!dir || !sameDir(dirname(dir), reviewsDir)) fail(403, 'this request was not written in a build\'s job folder');
+    if (!dir || !sameDir(dirname(dir), reviewsDir)) fail(403, 'This request was not written in a build\'s job folder.');
     const own = basename(dir);
-    if (input.job !== undefined && input.job !== own) fail(403, `this round is for build ${own}, not ${input.job}`);
+    if (input.job !== undefined && input.job !== own) fail(403, `This round is for build ${own}, not ${input.job}.`);
     return open(own);
   }
   const buildIds = () => { try { return readdirSync(join(root, '.nfgames', 'builds')).sort().reverse(); } catch { return []; } };
@@ -145,19 +149,19 @@ export function activate(api) {
     mcpServers: mcpServers(eng), grants: GRANTS, brief, label: `Build: ${nameOf(b)}` });
 
   /** The steps as the one job, once the job slot is free: busy is retried every 3 s for up to 30 minutes, the run touched each time. */
-  async function whenFree(label, steps, b, signal) {
+  async function whenFree(label, steps, b, signal, say = () => {}) {
     for (const end = Date.now() + BUSY_MAX_MS; ;) {
       if (signal.aborted) throw new Error(String(signal.reason));
       try { return api.jobs.run(label, steps); } catch (e) { if (e.code !== 409) throw e; }
-      if (Date.now() >= end) fail(409, 'Other work kept the workbench busy for 30 minutes, so this round did not run: run it again.');
-      touch(b); await pause(BUSY_MS, signal);
+      if (Date.now() >= end) later('Other work kept the workbench busy for 30 minutes, so this round did not run: run it again.');
+      say(`${label}: waiting for other work in the workbench to end.`); touch(b); await pause(BUSY_MS, signal);
     }
   }
   /** Refuses a round or a finish unless the build is working with nothing running. */
   function mustWork(b) {
-    if (inFlight.has(b.id)) fail(409, 'a round is already running for this build');
-    if (b.state.state === 'needs-input') fail(409, 'the build is waiting for the user');
-    if (b.state.state !== 'working') fail(409, 'the build has ended');
+    if (inFlight.has(b.id)) later('A round is already running for this build.');
+    if (b.state.state === 'needs-input') fail(409, 'The build is waiting for the user.');
+    if (b.state.state !== 'working') fail(409, 'The build has ended.');
   }
 
   /** cycle { job, stage, note } -> { record, decision, pins, left }: the next cycle, numbered and decided by the workbench's own record. */
@@ -167,16 +171,21 @@ export function activate(api) {
     mustWork(b);
     const ac = new AbortController(); inFlight.set(b.id, ac); api.events.emit('changed', { id: b.id });   // the page says a cycle is running
     const ticker = setInterval(() => touch(b), TOUCH_MS); ticker.unref?.();
+    // the agent's request hears how it is getting on, again and again (the same words), so its wait does not run out
+    const n = b.cycles.length + 1; let saying = `Cycle ${n}: getting ready.`;
+    const say = (t) => { saying = t; ctx?.progress?.(t); }, talker = setInterval(() => ctx?.progress?.(saying), PROGRESS_MS()); talker.unref?.();
     try {
-      touch(b);
+      touch(b); say(saying);
       const eng = await engines(), gone = eng.missing.filter((m) => ['forma', 'formaRef', 'jolteon', 'python', 'scripts'].includes(m.id));
-      if (gone.length) fail(409, `The engines are not ready, so the round did not run: ${gone.map((m) => m.text).join('; ')}.`);
+      if (gone.length) later(`The engines are not ready, so the round did not run: ${gone.map((m) => m.text).join('; ')}.`);
       // n counts this build's cycles; its folder comes after those an earlier build of the same model left
-      const n = b.cycles.length + 1, folder = (Number.isInteger(b.job.cycles.offset) ? b.job.cycles.offset : 0) + n; let record = null;
+      const folder = (Number.isInteger(b.job.cycles.offset) ? b.job.cycles.offset : 0) + n; let record = null;
       const steps = cycleSteps({ engines: eng, root, model: b.job.model, n, folder, stage, note, signal: ac.signal, refsDir: b.refsDir, store: join(b.dir, 'cycles', String(n)) }, (r) => { record = r; });
-      const run = await whenFree(`Build ${nameOf(b)}: cycle ${n}`, steps, b, ac.signal), job = await run.done;
+      const run = await whenFree(`Build ${nameOf(b)}: cycle ${n}`, steps, b, ac.signal, say);
+      say(`Cycle ${n}: building, scoring and rendering lit (the renders take minutes on the CPU).`);
+      const job = await run.done;
       if (ac.signal.aborted) throw new Error(String(ac.signal.reason));
-      if (!record) throw new Error(`cycle ${n} could not run: ${job.log.trim().split('\n').slice(-3).join(' ')}`);
+      if (!record) throw new Error(`Cycle ${n} could not run: ${job.log.trim().split('\n').slice(-3).join(' ')}`);
       // settings may have changed while it ran; the cycle is kept whatever the state is now
       const now = open(b.id), cycles = [...now.cycles, record], max = now.job.cycles.max;
       const decision = decide({ cycles, max, checkpoints: now.job.checkpoints === true });
@@ -186,7 +195,7 @@ export function activate(api) {
       save(now, next, cycles);
       const pins = unreadPins(now); markPinsRead(now, pins);
       return { record, decision, pins: shown(now, pins), left: Math.max(0, max - cycles.length) };
-    } finally { clearInterval(ticker); if (inFlight.get(b.id) === ac) inFlight.delete(b.id); }
+    } finally { clearInterval(ticker); clearInterval(talker); if (inFlight.get(b.id) === ac) inFlight.delete(b.id); }
   }
 
   /** finish { job, summary }: with checkpoints on, the last checkpoint (the user looks); off, the build is done. */
@@ -364,7 +373,7 @@ export function activate(api) {
   // POST /build/stop { id }: the round in flight is stopped, the agent with it, and the build fails
   routes.post('/build/stop', ({ body = {} }) => changing(body.id, (b) => {
     if (!isOpen(b)) fail(409, ENDED);
-    inFlight.get(b.id)?.abort('stopped by the user');
+    inFlight.get(b.id)?.abort('Stopped by the user.');
     const r = runOf(b); if (r) api.agents.stop(r.runId);
     save(b, { stage: b.state.stage, state: 'failed', summary: 'Stopped by you.' });
     return { ok: true, id: b.id, state: 'failed' };
@@ -419,7 +428,7 @@ export function activate(api) {
     if (!sameDir(dirname(jobDir), reviewsDir)) return;
     let b; try { b = open(basename(jobDir)); } catch { return; }
     if (b.state.state !== 'working') return;
-    inFlight.get(b.id)?.abort('the agent stopped');
+    inFlight.get(b.id)?.abort('The agent stopped.');
     save(b, { stage: b.state.stage, state: 'failed', summary: stoppedSummary(end) });
   });
   // a build still working with no live agent in its job folder lost it while this plugin was not running (a restart, a crash):
@@ -429,5 +438,5 @@ export function activate(api) {
     catch { /* not a build */ }
   }
   // turned off, or the workbench closing: every round in flight stops
-  api.onDispose(() => { for (const ac of inFlight.values()) ac.abort('the workbench closed'); });
+  api.onDispose(() => { for (const ac of inFlight.values()) ac.abort('The workbench closed.'); });
 }

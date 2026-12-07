@@ -52,8 +52,9 @@ Forma basics you will use (`forma spec` prints the language; `forma spec --topic
   that folder (`kept in "…"`): use the path it gives, never one made from the cycle's number, because a model built
   before numbers its folders after the earlier build's. Put your own working files
   (probe scripts, crops, grids) in `<slug>.work/`, and never a `.glb` there.
-- **The job folder**: the workbench's. Read `job.json` there if you need the form again. Never write `status.json`,
-  `job.json` or anything under `requests/`: the workbench writes them.
+- **The job folder**: the workbench's. Read `job.json` there if you need the form again. Never write `status.json` or
+  `job.json` (the workbench writes them) or anything under `requests/` yourself: `round`, `wait` and `finish` write the
+  requests there and read the workbench's answers.
 - **Nowhere else.** Do not read or write outside these two folders, except to run the programs your brief names.
 - **The references are the workbench's ground truth, not yours to change.** Editing or replacing a picture changes
   nothing that is scored; it only misleads you.
@@ -65,7 +66,7 @@ Forma basics you will use (`forma spec` prints the language; `forma spec --topic
 `<refs>` is your `<slug>.refs` folder; its `refs.json` sets the longest side, so every number below is in metres.
 
 ```
-forma-ref measure "<refs>"                                     # size, how far each view is off, contradictions
+forma-ref measure "<refs>"                                     # size, how far each view is off, warnings
 forma-ref outline "<refs>" --view left --json                  # each silhouette as a polygon in model coordinates
 forma-ref grid "<refs>" --out "<slug>.work/grid" --step 0.1    # each picture ruled in metres; step about 1/50 of the longest side
 forma-ref regions "<refs>" --outlines --json                   # paint, dark and glass areas as polygons
@@ -74,9 +75,9 @@ forma-ref hull "<refs>" --out "<slug>.work/hull.forma"         # the outlines ex
 
 Read `measure` in this order: `size` (does it match the brief's longest side and the subject's proportions?);
 `stretch w,h` per view (over about 3 % the picture is the wrong shape, not only the wrong size); `pair ... overlap`
-(opposite views should mirror each other: near 1.0 mirrored); `WARN` lines (a place one view shows and another
-leaves no room for). For each contradiction decide which view is right before you model there, and write the
-decision as a comment.
+(opposite views should mirror each other: near 1.0 mirrored); `WARN` lines (views that disagree, look flipped or
+turned, or a place one view shows and another leaves no room for). For each warning decide which view is right before
+you model there, and write the decision as a comment.
 
 Which view to believe:
 
@@ -112,7 +113,9 @@ from `round`.
    `compare/sheet.png` (red: the reference has material the model lacks; blue: the model has material the reference
    lacks) and the lit renders `lit/<view>.png` (front, back, left, right, top, bottom, framed as the references are,
    and hero) beside the references. Look at them, close up, every cycle.
-6. Do what the last line says. `NEXT: continue`: next step. `NEXT: checkpoint` or `NEXT: out of cycles`: write nothing
+6. Do what the last line says. `NEXT: continue`: next step. `NEXT: wait a few minutes, then run round again`: the
+   workbench was busy or not ready; wait, then run the same round. `NEXT: stop`: something went wrong that waiting
+   will not mend; say what in your last message and exit. `NEXT: checkpoint` or `NEXT: out of cycles`: write nothing
    more and exit; the user decides, and you are started again with their decision and the history.
 
 ## The stages, in order: blockout, parts, detail, materials

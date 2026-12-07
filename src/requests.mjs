@@ -55,14 +55,19 @@ export function createRequestLoop({ reviewsDir, services, events, agentConnected
   }
   // A launch grants a whole service ("<plugin>/<service>") or one action of it ("<plugin>/<service>#<action>").
   const granted = (jobDir, req) => { const g = grantsFor(jobDir); return g.has(req.service) || g.has(`${req.service}#${req.action}`); };
+  // A provider may say how it is getting on (progress: the { waiting } answer, rewritten; the agent's CLI counts its time limit
+  // from the newest), until its answer is written. An error marked retry (busy, not ready) is answered { ok: false, error, retry: true }.
   async function run(file, req, confirmed) {
     const jobDir = dirname(dirname(file));                               // the job folder the request was written in: the provider is told
+    let answered = false;
+    const progress = (text) => { if (!answered) { try { write(file, { waiting: String(text) }); } catch { /* the next one may land */ } } };
     try {
       if (!allowed.has(req.service) && !granted(jobDir, req)) return ask(file, req, `Your agent wants to use ${req.service} (${req.action}). Allow it for this session?`, 'allow');
-      const r = await services.call(req.service, req.action, req.input || {}, { confirmed, by: 'agent', jobDir });
+      const r = await services.call(req.service, req.action, req.input || {}, { confirmed, by: 'agent', jobDir, progress });
+      answered = true;
       if (r.needsConfirm) return ask(file, req, r.reason, 'spend');
       write(file, { ok: true, result: r.result });
-    } catch (e) { write(file, { ok: false, error: e.message }); }
+    } catch (e) { answered = true; write(file, { ok: false, error: e.message, ...(e.retry === true ? { retry: true } : {}) }); }
   }
   function scan() {
     if (!existsSync(reviewsDir) || !agentConnected()) return;

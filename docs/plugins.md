@@ -203,6 +203,9 @@ export function activate(api) {
     // secret('HF_TOKEN') reads this service's own key from the vault; nothing else can be read
     // by: 'you' (the page or the Services screen), 'agent' (a request file) or the calling plugin's id; jobDir (since 1.2.1):
     // for an agent, the job folder its request was written in, else null. A service that acts on a job should act on that one.
+    // progress(text) (since 1.2.3): for an agent, rewrites its request's { waiting: text } answer; one that runs for minutes
+    // should call it at least every minute, as the agent's wait counts from the newest. An error with retry: true (busy,
+    // not ready yet) is answered { ok: false, error, retry: true }, so the agent waits and asks again instead of stopping.
     return { images: ['…'], cost: 0.04 };   // `cost` (dollars), when known, is what the spend guard records
   });
 }

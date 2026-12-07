@@ -227,9 +227,11 @@ export function briefText(job, { cli, root, editorRoot, jobDir, engines = null }
     : 'Checkpoints are off: nobody stops you between stages; go on until the model is done or the cycles run out.'}`);
   out.push([`7. The commands. After each batch of changes you have checked locally (forma eval and your probes), run:`,
     `  ${cmd} round ${job.id} --stage <stage> --note "<what you changed and what is still off, with numbers>"${proj}`,
-    `<stage> is one of ${STAGES.join(', ')}. It builds the script (strict), scores it against the references, renders it lit, keeps all of it in ${q(join(mdir, `${m.slug}.cycles`))}, and prints the scores, the places that are off, any pins the user added, and NEXT: what to do.`,
+    '(PowerShell: put & in front of a command that starts with a quoted path.)',
+    `<stage> is one of ${STAGES.join(', ')}. It builds the script (strict), scores it against the references, renders it lit, keeps all of it in a folder under ${q(join(mdir, `${m.slug}.cycles`))} that it names (kept in "…"), and prints the scores, the places that are off, any pins the user added, and NEXT: what to do.`,
     'It can take several minutes. In Claude\'s Bash tool give it a timeout of 600000 ms; in other agents, the longest allowed.',
     `If it exits saying NEXT: still running, run this, and do not start a new round:\n  ${cmd} wait ${job.id}${proj}`,
+    'NEXT: wait a few minutes, then run round again: the workbench was busy or not ready; wait, then run the same round. NEXT: stop: something went wrong that waiting will not mend; say what in your last message, and exit.',
     `When the model is done:\n  ${cmd} finish ${job.id} --summary "<what was measured and matched, what is still a guess>"${proj}`,
     ...(engines && (engines.forma || engines.formaRef) ? [`The programs you may run: ${[engines.forma && `forma ${q(engines.forma)}`, engines.formaRef && `forma-ref ${q(engines.formaRef)}`, engines.python && `Python ${q(engines.python)}${engines.pythonArgs?.length ? ` ${engines.pythonArgs.join(' ')}` : ''}`].filter(Boolean).join(', ')}.`] : [])].join('\n'));
   out.push('8. Never judge the model yourself: every score and render comes from that command. When it says checkpoint or out of cycles, write nothing more and exit.\nYour own probes and renders are for measuring and catching errors between rounds; the scores and lit renders that judge the model come only from round.');

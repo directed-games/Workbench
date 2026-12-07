@@ -99,6 +99,31 @@ test('an error answer is printed and exits 0; a refusal of the request exits 2',
   } finally { stop(); t.done(); }
 });
 
+test('an error answer says stop and write nothing; a busy one says wait and run round again', async () => {
+  const t = setup(), status = readFileSync(join(t.reviews, JOB, 'status.json'), 'utf8');
+  const stop = t.answerer((r, n) => (n === 1 ? { ok: false, error: 'The build program crashed.' } : { ok: false, error: 'Other work kept the workbench busy for 30 minutes, so this round did not run: run it again.', retry: true }));
+  try {
+    const a = await run(['round', JOB, '--stage', 'parts'], t.project);
+    assert.equal(a.code, 0); assert.match(a.out, /ERROR: The build program crashed\./); assert.equal(a.last, 'NEXT: stop: say what went wrong in your last message, and exit');
+    assert.doesNotMatch(a.out, /status\.json/); assert.equal(readFileSync(join(t.reviews, JOB, 'status.json'), 'utf8'), status);
+    const b = await run(['round', JOB, '--stage', 'parts'], t.project);
+    assert.equal(b.code, 0); assert.match(b.out, /busy for 30 minutes/); assert.equal(b.last, 'NEXT: wait a few minutes, then run round again');
+  } finally { stop(); t.done(); }
+});
+
+test('a waiting answer the workbench keeps rewriting holds the 45 minutes off: they count from its newest writing', async () => {
+  const t = setup();
+  const stop = t.answerer((r, n, f) => {
+    const to = join(t.req, f.replace(/\.json$/, '.answer.json')), started = Date.now(), says = JSON.stringify({ waiting: 'Cycle 3: building, scoring and rendering.' });
+    writeFileSync(to, says);
+    const iv = setInterval(() => { if (Date.now() - started > 1200) { clearInterval(iv); writeFileSync(to, JSON.stringify(okAnswer())); } else writeFileSync(to, says); }, 100);
+  });
+  try {
+    const r = await run(['round', JOB, '--stage', 'parts'], t.project, { FORMA_CYCLE_TOTAL_MS: '500' });
+    assert.equal(r.code, 0, r.out + r.err); assert.equal(r.last, 'NEXT: continue'); assert.equal(r.out.split('Cycle 3: building').length, 2, 'the same text is printed once');
+  } finally { stop(); t.done(); }
+});
+
 test('a waiting answer prints its text once, then the final answer arrives', async () => {
   const t = setup();
   const stop = t.answerer((r, n, f) => {
@@ -119,14 +144,16 @@ test('still running: exit 4 after --max-wait, wait keeps waiting on the same req
   try {
     const first = await run(['round', JOB, '--stage', 'parts', '--max-wait', '0.01'], t.project);
     assert.equal(first.code, 4, first.out + first.err);
-    assert.equal(first.last, `NEXT: still running, run "node \"${CLI}\" wait ${JOB}" to keep waiting`);
+    // the command to run again is whole: this node, this CLI, and the project it was given
+    const again = `"${process.execPath}" "${CLI}" wait ${JOB} --project "${t.project}"`;
+    assert.equal(first.last, `NEXT: still running; to keep waiting, run: ${again}`);
     const second = await run(['round', JOB, '--stage', 'parts'], t.project);
     assert.equal(second.code, 2);
-    assert.match(second.out + second.err, new RegExp(`A round is still running: run "node "[^\\n]*" wait ${JOB}"\\.`));
+    assert.ok((second.out + second.err).includes(`A round is still running. To keep waiting, run: ${again}`), second.out + second.err); assert.equal(second.last, `NEXT: still running; to keep waiting, run: ${again}`);
     const files = readdirSync(t.req).filter((f) => !f.includes('.answer.') && f.endsWith('.json'));
     assert.equal(files.length, 1, 'no second request was written');
-    const again = await run(['wait', JOB, '--max-wait', '0.01'], t.project);
-    assert.equal(again.code, 4);
+    const more = await run(['wait', JOB, '--max-wait', '0.01'], t.project);
+    assert.equal(more.code, 4);
     const lastRun = run(['wait', JOB], t.project); setTimeout(() => { release = true; }, 500);   // released once wait is waiting
     const last = await lastRun;
     assert.equal(last.code, 0, last.out + last.err); assert.equal(last.last, 'NEXT: continue');
