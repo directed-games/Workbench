@@ -548,6 +548,17 @@ describe('Build in Forma', () => {
     assert.equal((await post('/build/stop', { id })).status, 200);
   });
 
+  it('another project is not opened while a build\'s agent runs; a build waiting for the user does not hold it', async () => {
+    const other = join(top, 'other-project'); mkdirSync(other, { recursive: true }); writeFileSync(join(other, 'map-editor.config.mjs'), 'export default {};\n');   // not trusted yet: asked, not opened
+    const { id } = await start(FORM, [[{ hold: true }]]);
+    await until(async () => (await build(id)).running, 'the agent to run');
+    await assert.rejects(host.server.switchProject(other), (e) => e.code === 409 && e.message === 'A build is running in this project: wait for its checkpoint or stop it first.');
+    assert.equal((await post('/build/stop', { id })).status, 200); await stopped(id);
+    const w = await start(FORM, [[{ round: 'blockout' }, { round: 'parts' }]]);
+    const waiting = await settled(w.id); assert.equal(waiting.status.state, 'needs-input');
+    assert.deepEqual(await host.server.switchProject(other), { needsTrust: true, config: join(other, 'map-editor.config.mjs') });
+  });
+
   it('setup is a page route: the default agent gets FOR-AGENTS.md in the model-workflow folder, one run at a time', async () => {
     // the instructions are read from FORMA_SETUP_FILE when it is set (the tests' own file), never the workbench's own FOR-AGENTS.md
     const was = process.env.FORMA_SETUP_FILE, file = join(top, 'FOR-AGENTS.md'), words = '# Setting up the engines (the test\'s own instructions)\n';

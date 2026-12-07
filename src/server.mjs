@@ -153,6 +153,8 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
     const running = jobs.current();
     if (running && running.state === 'running') throw Object.assign(new Error(`wait for ${running.kind} to finish`), { code: 409 });
     if (matcher.busy()) throw Object.assign(new Error('wait for reference match to finish'), { code: 409 });
+    // a plugin's agent at work (a build) would lose its plugin, its routes and its request loop: refused. One waiting for the user has no live run.
+    if (plugins.liveRuns().length) throw Object.assign(new Error('A build is running in this project: wait for its checkpoint or stop it first.'), { code: 409 });
     const t = configTrust(stateDir, dir);
     if (t === 'ask' && !trust) return { needsTrust: true, config: join(dir, CONFIG_NAME) };
     switching = true;
