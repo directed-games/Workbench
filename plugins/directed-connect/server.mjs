@@ -102,7 +102,7 @@ export function activate(api) {
     pruneStates();
     const state = String(body.state || '');
     if (!state || !pendingStates.has(state)) {
-      refuse(400, 'Connection state expired or invalid. Start again from NFGames Map Editor.');
+      refuse(400, 'Connection state expired or invalid. Start again from the Workbench.');
     }
     pendingStates.delete(state);
     const creds = parseToken({ site: body.site, login: body.login, key: body.key });

@@ -3,7 +3,7 @@
 export function activate(api) {
   const open = (title, uri) => api.documents.open({ title, editor: 'frame', uri });
   api.commands.register('open-map', () => open('Map editor', '/map'));
-  api.commands.register('open-viewer', () => open('Model viewer', '/viewer'));
+  api.commands.register('open-viewer', () => open('Models', '/viewer'));
   api.editors.register('frame', (el, doc) => {
     el.classList.add('frame');
     const f = document.createElement('iframe'); f.src = doc.uri; f.title = doc.title; el.append(f);

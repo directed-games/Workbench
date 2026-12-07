@@ -2,7 +2,7 @@
 // the user's reference images, and what the model step will read: concept.png and views/<view>.png once approved).
 // The rules are in draft.mjs; here they meet the files. The page runs each generation through the image service and
 // tells these routes when a round starts and ends; a round whose tab went away is settled from what is in its folder.
-import { slugOf, newDraft, viewPrompt, folderFor, startRound, settleRound, reconcile, pickConcept, pickView, approveConcept, setViews, approveViews, filesToKeep, startRevision, setModel, modelViews } from './draft.mjs';
+import { slugOf, newDraft, viewPrompt, folderFor, startRound, settleRound, reconcile, pickConcept, pickView, approveConcept, setViews, approveViews, filesToKeep, startRevision, setModel, modelViews, ownRound, setMaker, setBuild } from './draft.mjs';
 
 export const DRAFTS = '.nfgames/drafts';
 const IMAGES = '.nfgames/images', STYLE = `${DRAFTS}/style.txt`;
@@ -106,6 +106,16 @@ export function activate(api) {
     const references = body.step === 'concept' ? draft.refs : [`${dirOf(draft.slug)}/concept.png`];
     return { ...save(draft, { files: body.step !== 'concept' }), round, input: { prompt: round.prompt, count: round.count, references, folder: round.folder } };
   });
+  // the user's own picture as the concept or a view: a round of one image, picked. Nothing is generated, and the image
+  // service is not asked. A PNG only: the draft keeps concept.png and views/<view>.png from it (the page converts).
+  api.routes.post('/draft/own', ({ body = {} }) => {
+    const before = read(known(body.slug)), now = Date.now();
+    if (typeof body.step !== 'string') refuse(400, 'step: concept or a view');
+    const folder = folderFor(before, body.step, now), image = `${IMAGES}/${folder}/image-1.png`;
+    const { draft } = ownRound(before, body.step, { folder, image, at: now });   // a step that is not the draft's is refused before anything is written
+    f.write(image, decodeImage(body.data, ['png'], 'image').bytes);
+    return save(draft, { files: body.step !== 'concept' });
+  });
   // a round that revises one image from the user's notes: that image, the copy the page marked, and for a view the concept
   api.routes.post('/draft/revise', ({ body = {} }) => {
     const before = read(known(body.slug)), now = Date.now(), folder = folderFor(before, body.step, now);
@@ -127,6 +137,9 @@ export function activate(api) {
     if (typeof body.length !== 'number' || !(body.length > 0) || !Number.isFinite(body.length)) refuse(400, 'length: the longest side in metres');
     return save(setModel(draft, { path: body.path, length: body.length, at: Date.now() }));
   });
+  // how the model step makes the model, and the build job the page sent to the agent's inbox (null once it is over)
+  api.routes.post('/draft/maker', ({ body = {} }) => save(setMaker(read(known(body.slug)), body.maker)));
+  api.routes.post('/draft/build', ({ body = {} }) => save(setBuild(read(known(body.slug)), body.job === null ? null : { job: body.job, length: body.length, at: Date.now() })));
   // ...and ends here: its images are what is in its folder, whatever the page says
   api.routes.post('/draft/settle', ({ body = {} }) => {
     const draft = read(known(body.slug)), rounds = body.step === 'concept' ? draft.concept.rounds : draft.views.rounds[body.step] || [];

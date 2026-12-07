@@ -1,5 +1,6 @@
 // The plugin manager: the open project's plugins, which are trusted and on, and their server parts, loaded on demand
 // (an activation event) and undone completely when unloaded. A plugin that fails is turned off alone; the rest go on.
+import { fetchRepo, fetchRelease } from '../download.mjs';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -20,7 +21,7 @@ const FILE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/
 export const MAX_ROUTE_BODY = 64 * 1024 * 1024;
 const writeJson = (f, v) => { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, `${JSON.stringify(v, null, 2)}\n`); };
 
-export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir, project, jobs, events, providers = new Map(), agents = null, services = null, port = 0, fetchImpl = fetch, log = () => {} }) {
+export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir, project, jobs, events, providers = new Map(), agents = null, services = null, agent = null, port = 0, fetchImpl = fetch, log = () => {} }) {
   let plugins = [];
   const live = new Map(), failures = new Map();
   const disabledFile = join(stateDir, 'plugins-disabled.json'), settingsFile = join(stateDir, 'plugin-settings.json');
@@ -51,6 +52,7 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
     const own = (fn) => { rec.disposers.push(fn); return { dispose: fn }; };
     const globs = p.manifest.touches?.files || [], programs = p.manifest.touches?.commands || [];
     const outside = (rel) => new Error(`${p.id}: ${rel} is outside the project`);
+    const inbox = () => { if (p.manifest.touches?.agent !== true) throw new Error(`${p.id} did not declare agent in touches`); if (!agent) throw new Error('the agent\'s inbox is not available'); return agent; };
     /** Throws unless `at`, or the nearest thing above it that exists, really is in the project (links followed). */
     const reallyInside = (at, rel) => {
       const root = realpathSync(project.root);
@@ -75,6 +77,7 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
     const defaults = Object.fromEntries(Object.entries(p.manifest.contributes?.settings || {}).map(([k, v]) => [k, v && v.default]));
     const mine = () => readJson(settingsFile, {})[p.id] || {};
     const storage = join(stateDir, 'storage', p.id);
+    const downloadDir = (into) => { if (typeof into !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,60}$/.test(into) || into.includes('..')) throw Object.assign(new Error('into: a plain folder name'), { code: 400 }); return join(storage, into); };
     mkdirSync(storage, { recursive: true });
     return {
       id: p.id, dir: p.dir, version: p.manifest.version,
@@ -107,6 +110,15 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
         file: (rel) => new FileAnswer(inProject(rel), FILE_TYPES[extname(String(rel)).toLowerCase()] || 'application/octet-stream'),
       },
       events: { emit: (name, data) => events.emit(`${p.id}/${name}`, data) },
+      /** The agent's inbox (src/inbox.mjs), for a plugin whose manifest says touches.agent: who is watching, a job sent,
+       *  this plugin's own jobs, one withdrawn before a session took it, one stopped after. */
+      agent: {
+        status: () => inbox().status(),
+        send: (job) => inbox().send({ ...job, by: p.id }),
+        jobs: () => inbox().jobs(p.id),
+        withdraw: (id) => inbox().withdraw(id, p.id),
+        stop: (id, why) => inbox().stop(id, p.id, why),
+      },
       services: {
         provide: (service, action, fn) => {
           const k = `${p.id}/${service}/${action}`;
@@ -159,6 +171,23 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
       server: { port },
       fetch: fetchImpl,
       hooks: { on: (name, fn) => { rec.hooks.set(name, [...(rec.hooks.get(name) || []), fn]); return own(() => rec.hooks.set(name, (rec.hooks.get(name) || []).filter((f) => f !== fn))); } },
+      /** What the editor can get for a plugin whose manifest says touches.network (src/download.mjs), into this
+       *  plugin's storage folder under the plain name `into`, replacing what was there unless `check(folder)` throws
+       *  at what was downloaded: a repository's branch from GitHub... */
+      downloads: {
+        dir: (into) => downloadDir(into),
+        github: (repo, { ref = 'main', into, check = null } = {}) => {
+          if (p.manifest.touches?.network !== true) throw new Error(`${p.id} did not declare network in touches`);
+          return fetchRepo({ repo, ref, dir: downloadDir(into), fetchImpl, check });
+        },
+        /** One file of a release (a .zip, a single program, or a Mac disk image, which hdiutil opens: the plugin
+         *  declares that program), checked against `sha256` when given. */
+        release: (repo, { tag, asset, into, unpack = 'zip', sha256 = null, check = null } = {}) => {
+          if (p.manifest.touches?.network !== true) throw new Error(`${p.id} did not declare network in touches`);
+          if (unpack === 'dmg' && !programs.some((name) => String(name).toLowerCase() === 'hdiutil')) throw new Error(`${p.id} did not declare hdiutil in touches.commands`);
+          return fetchRelease({ repo, tag, asset, dir: downloadDir(into), unpack, sha256, fetchImpl, check });
+        },
+      },
       settings: {
         get: (k) => (k in mine() ? mine()[k] : defaults[k]),
         set: (k, v) => { const all = readJson(settingsFile, {}); all[p.id] = { ...(all[p.id] || {}), [k]: v }; writeJson(settingsFile, all); },

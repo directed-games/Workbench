@@ -9,7 +9,8 @@ import { createHost } from '../src/host.mjs';
 import { programOf } from '../src/plugins/manager.mjs';
 import { readPipeline, findBlender, findAutoRemesher, SOURCE_FACES, missingModels, missingNodes, setInputs, outcomeOf, checksOf, comfy } from '../plugins/comfy-model/comfy.mjs';
 import { newDraft, startRound, settleRound, pickConcept, approveConcept, setViews, pickView, approveViews } from '../plugins/model-maker/draft.mjs';
-import { REPO, sampleCopy, fakeCommand, dataBytes, PNG_1PX } from './helpers.mjs';
+import { createHash } from 'node:crypto';
+import { REPO, sampleCopy, fakeCommand, dataBytes, PNG_1PX, repoArchive, zipOf } from './helpers.mjs';
 import { fakeComfy, fakeWorkflow, FAKE_GLB } from './fake-comfy.mjs';
 
 // a stand-in for Blender: copies the model it is given to where it should write, and reports like the finish script
@@ -66,7 +67,7 @@ describe('the model service\'s parts', () => {
   it('the workflows folder is read from its pipeline.json, and says what is wrong with it', () => {
     const p = readPipeline(workflowsDir(top));
     assert.equal(p.version, 1); assert.equal(Object.keys(p.multiview).length, 13); assert.ok(existsSync(p.finish)); assert.equal(p.setup, 'https://example.org/setup');
-    assert.throws(() => readPipeline(''), /Set the workflows folder/); assert.throws(() => readPipeline(undefined), /Set the workflows folder/);
+    assert.throws(() => readPipeline(''), /workflows folder \(comfy-ui-model-workflows\) is not here yet/); assert.throws(() => readPipeline(undefined), /workflows folder \(comfy-ui-model-workflows\) is not here yet/);
     assert.throws(() => readPipeline(join(top, 'nowhere')), /not there/);
     mkdirSync(join(top, 'empty')); assert.throws(() => readPipeline(join(top, 'empty')), /no pipeline\.json/);
     assert.throws(() => readPipeline(workflowsDir(top, 'v2', { version: 2 })), /version 2; this editor knows version 1/);
@@ -125,7 +126,7 @@ describe('the model service\'s parts', () => {
     assert.deepEqual(checksOf({ ...base, a3d: null }).checks.map((c) => c.id), ['workflows', 'comfy', 'nodes', 'models', 'blender']);
     const tidy = (more) => checksOf({ ...base, a3d: null, cleanup: true, ...more }).checks.find((c) => c.id === 'cleanup');
     assert.equal(tidy({ remesher: '/r/autoremesher' }).ok, true);
-    assert.equal(tidy({}).ok, false); assert.match(tidy({}).text, /AutoRemesher was not found/); assert.match(tidy({ remesherSetting: '/x/ar' }).text, /is not at \/x\/ar/);
+    assert.equal(tidy({}).ok, false); assert.match(tidy({}).text, /AutoRemesher was not found/); assert.equal(tidy({}).get, 'autoremesher'); assert.match(tidy({}).help, /One click/); assert.match(tidy({ remesherSetting: '/x/ar' }).text, /is not at \/x\/ar/);
     const older = tidy({ remesher: '/r/autoremesher', pipeline: { ...base.pipeline, cleanup: null } }); assert.equal(older.ok, false); assert.match(older.text, /no clean-up script/);
   });
   it('AutoRemesher: the setting, else the PATH; a setting that names nothing is not replaced by a guess', () => {
@@ -145,6 +146,7 @@ describe('the model service\'s parts', () => {
 describe('the model service', () => {
   const port = 23393 + (process.pid % 500), origin = `http://127.0.0.1:${port}`, KEY = 'nfgames.comfy-model/model';
   let top, copy, host, restorePath, fake, flows, bin, remesher;
+  let github = async () => new Response('no', { status: 404 });   // what GitHub answers a download in a test
   const call = (action, input = {}) => fetch(`${origin}/api/services/call`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify({ key: KEY, action, input, confirmed: true }) }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => ({})) }));
   const status = async (input) => { const r = await call('status', input); assert.equal(r.status, 200, JSON.stringify(r.body)); return r.body.result; };
   const settings = (values) => writeFileSync(join(top, 'state', 'plugin-settings.json'), JSON.stringify({ 'nfgames.comfy-model': values }));
@@ -173,7 +175,8 @@ describe('the model service', () => {
     restorePath = fakeCommand(bin, 'blender', BLENDER);
     flows = workflowsDir(top); mkdirSync(join(top, 'state'), { recursive: true });
     remesher = join(top, 'autoremesher-stand-in'); writeFileSync(remesher, '');   // only where it is matters: Blender is what would run it
-    host = await createHost({ root: copy.root, port, pluginDirs: { builtinDir, userDir: join(top, 'user'), packagesDir: join(top, 'packages') }, stateDir: join(top, 'state'), home: top, securityBin: null });
+    host = await createHost({ root: copy.root, port, pluginDirs: { builtinDir, userDir: join(top, 'user'), packagesDir: join(top, 'packages') }, stateDir: join(top, 'state'), home: top, securityBin: null,
+      fetchImpl: (url, init) => (/^https:\/\/(codeload\.)?github\.com\//.test(String(url)) ? github(String(url)) : fetch(url, init)) });
     await host.listen();
   });
   beforeEach(async () => { if (fake) await fake.close(); fake = await fakeComfy(); settings({ comfyUrl: fake.url, workflowsDir: flows }); });
@@ -181,7 +184,56 @@ describe('the model service', () => {
 
   it('is listed as a service that needs no key', async () => {
     const s = (await (await fetch(`${origin}/api/services`)).json()).services.find((x) => x.key === KEY);
-    assert.ok(s); assert.equal(s.connected, true); assert.deepEqual(s.actions.map((a) => a.id), ['status', 'generate', 'checkViews']);
+    assert.ok(s); assert.equal(s.connected, true); assert.deepEqual(s.actions.map((a) => a.id), ['status', 'generate', 'checkViews', 'install']);
+  });
+  it('install: the workflows folder is downloaded into the plugin\'s own folder and named as the setting, with one call', async () => {
+    const asked = [], kept = () => JSON.parse(readFileSync(join(top, 'state', 'plugin-settings.json'), 'utf8'))['nfgames.comfy-model'];
+    const files = (dir, under = '') => readdirSync(join(dir, under), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(dir, `${under}${e.name}/`) : [[`${under}${e.name}`, readFileSync(join(dir, under, e.name), 'utf8')]]));
+    settings({ comfyUrl: fake.url, workflowsDir: '' });
+    github = async (url) => { asked.push(url); return new Response(repoArchive(Object.fromEntries(files(flows)), { top: 'comfy-ui-model-workflows-main' })); };
+    const r = await call('install'), at = join(top, 'state', 'storage', 'nfgames.comfy-model', 'comfy-ui-model-workflows');
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(asked, ['https://codeload.github.com/directed-games/comfy-ui-model-workflows/tar.gz/refs/heads/main']);
+    assert.equal(r.body.result.ready, true); assert.equal(check(r.body.result, 'workflows').text, `Workflows folder: ${at}`);
+    assert.deepEqual(kept(), { comfyUrl: fake.url, workflowsDir: at });
+    assert.equal((await status()).ready, true);
+    // a download that fails, or is not the pipeline, is said, and the setting stays as it was
+    settings({ comfyUrl: fake.url, workflowsDir: '' });
+    github = async () => { throw new Error('getaddrinfo ENOTFOUND codeload.github.com'); };
+    let no = await call('install'); assert.notEqual(no.status, 200); assert.match(no.body.error, /could not be downloaded: getaddrinfo ENOTFOUND/);
+    github = async () => new Response(repoArchive({ 'README.md': 'something else' }));
+    no = await call('install'); assert.notEqual(no.status, 200); assert.match(no.body.error, /What was downloaded cannot be used: .*no pipeline\.json/);
+    assert.deepEqual(kept(), { comfyUrl: fake.url, workflowsDir: '' });
+    assert.ok(existsSync(join(at, 'pipeline.json')), 'the folder from before is still there');
+    rmSync(at, { recursive: true });   // the tests after this one look at what a run leaves in the plugin's folder
+  });
+  it('install: AutoRemesher is downloaded as the release this editor names, checked, and named as the setting', async () => {
+    const kept = () => JSON.parse(readFileSync(join(top, 'state', 'plugin-settings.json'), 'utf8'))['nfgames.comfy-model'];
+    const asked = [], zip = zipOf({ 'autoremesher.exe': { data: 'the program', mode: 0o755 }, 'lib/q.dll': 'x' }), sha = (b) => createHash('sha256').update(b).digest('hex');
+    // the plugin's list of builds, for this computer: a .zip here whatever it runs on, so that no disk image has to be opened
+    const list = join(top, 'builtin', 'comfy-model', 'autoremesher.json'), real = JSON.parse(readFileSync(list, 'utf8')), me = `${process.platform}-${process.arch}`;
+    assert.deepEqual(Object.keys(real.builds).sort(), ['darwin-arm64', 'linux-x64', 'win32-x64']);
+    for (const b of Object.values(real.builds)) { assert.match(b.sha256, /^[0-9a-f]{64}$/); assert.ok(b.asset.includes(real.tag)); }
+    const write = (builds) => writeFileSync(list, JSON.stringify({ ...real, builds }));
+    write({ [me]: { asset: 'autoremesher-test.zip', unpack: 'zip', sha256: sha(zip), program: 'autoremesher.exe' } });
+    settings({ comfyUrl: fake.url, workflowsDir: flows, autoremesher: '' });
+    let s = await status({ cleanup: true }); assert.equal(check(s, 'cleanup').ok, false); assert.equal(check(s, 'cleanup').get, 'autoremesher');
+    github = async (url) => { asked.push(url); return new Response(zip); };
+    const r = await call('install', { what: 'autoremesher', cleanup: true }), at = join(top, 'state', 'storage', 'nfgames.comfy-model', 'autoremesher', 'autoremesher.exe');
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(asked, [`https://github.com/huxingyi/autoremesher/releases/download/${real.tag}/autoremesher-test.zip`]);
+    assert.equal(check(r.body.result, 'cleanup').text, `AutoRemesher: ${at}`); assert.equal(r.body.result.ready, true);
+    assert.equal(kept().autoremesher, at); assert.equal(readFileSync(at, 'utf8'), 'the program');
+    // another file than the one named, an archive without the program, and a computer there is no build for: said, nothing changed
+    github = async () => new Response(zipOf({ 'autoremesher.exe': 'tampered with' }));
+    let no = await call('install', { what: 'autoremesher', cleanup: true }); assert.notEqual(no.status, 200); assert.match(no.body.error, /not the file this editor expects/);
+    const other = zipOf({ 'readme.txt': 'no program here' });
+    write({ [me]: { asset: 'autoremesher-test.zip', unpack: 'zip', sha256: sha(other), program: 'autoremesher.exe' } }); github = async () => new Response(other);
+    no = await call('install', { what: 'autoremesher', cleanup: true }); assert.notEqual(no.status, 200); assert.match(no.body.error, /has no autoremesher\.exe/);
+    write({});
+    no = await call('install', { what: 'autoremesher', cleanup: true }); assert.notEqual(no.status, 200); assert.match(no.body.error, /no build for this computer/);
+    assert.equal(kept().autoremesher, at); assert.equal(readFileSync(at, 'utf8'), 'the program');
+    writeFileSync(list, JSON.stringify(real)); rmSync(join(top, 'state', 'storage', 'nfgames.comfy-model', 'autoremesher'), { recursive: true });
   });
   it('status: everything there', async () => {
     const s = await status();
@@ -190,7 +242,7 @@ describe('the model service', () => {
   });
   it('status: no workflows folder, or one of another version; the rest is still answered', async () => {
     settings({ comfyUrl: fake.url, workflowsDir: '' });
-    let s = await status(); assert.equal(s.ready, false); assert.match(check(s, 'workflows').text, /Set the workflows folder/);
+    let s = await status(); assert.equal(s.ready, false); assert.match(check(s, 'workflows').text, /workflows folder \(comfy-ui-model-workflows\) is not here yet/);
     assert.equal(check(s, 'comfy').ok, true); assert.equal(check(s, 'nodes').ok, null); assert.equal(check(s, 'blender').ok, true);
     settings({ comfyUrl: fake.url, workflowsDir: workflowsDir(top, 'v2', { version: 2 }) });
     s = await status(); assert.match(check(s, 'workflows').text, /knows version 1/);
@@ -361,7 +413,7 @@ describe('the model service', () => {
   it('generate: not ready says what is missing', async () => {
     ready('late'); settings({ comfyUrl: fake.url, workflowsDir: '' });
     const r = await call('generate', { draft: 'late', length: 1 });
-    assert.notEqual(r.status, 200); assert.match(r.body.error, /Not ready: Set the workflows folder/);
+    assert.notEqual(r.status, 200); assert.match(r.body.error, /Not ready: The workflows folder \(comfy-ui-model-workflows\) is not here yet/);
   });
   describe('check the views against each other', () => {
     let log, runs;

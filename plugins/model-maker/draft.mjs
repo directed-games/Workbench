@@ -6,9 +6,12 @@
 //     concept: { rounds: [round], pick: image | null, approved: image | null },
 //     views: { list: [view], prompts: { view: text }, rounds: { view: [round] }, picks: { view: image }, approved: boolean } }
 //     model: { path, length, at } }   (once the model step has made one)
+//     maker: 'comfy' | 'code'         (how the model step makes it: ComfyUI on this computer, or the agent in code; none reads as 'comfy')
+//     build: { job, length, at }      (the build job sent to the agent's inbox, while the page still has to settle it)
 //   round: { id, folder, prompt, count, state: 'pending' | 'done' | 'failed', images: [paths], error, at }
 //   a round that revises an image also has `from` (that image), `pins: [{ x, y, note }]` (0 to 1 from the image's top
 //   left), `note` and `marked` (the copy with the pins drawn on it, or null).
+//   a round of the user's own picture has `own: true`, one image, no prompt, and is done from the start (ownRound).
 //   a view's round also has `concept`: the approved concept image it was made from. Rounds made from another
 //   concept stay listed but are not this concept's views: their images cannot be picked.
 export const VIEWS = ['front', 'back', 'left', 'right'];
@@ -105,6 +108,18 @@ export function startRevision(draft, step, { image, pins, note, count = 2, folde
   return { draft: started.draft, round: structuredClone(round) };
 }
 
+/** The user's own picture as a round of one in a step, picked at once (choosing the file is the choice): { draft, round }.
+ *  `image` is the file it was saved as. A view's is tagged with the approved concept, like any view's round. */
+export function ownRound(draft, step, { folder, image, at }) {
+  const d = copy(draft), rounds = roundsOf(d, step);
+  if (step !== 'concept' && !d.concept.approved) refuse('concept: approve a concept image before adding views');
+  if (typeof image !== 'string' || !image) refuse('image: the picture\'s file');
+  const round = { id: `r${rounds.reduce((n, r) => Math.max(n, Number(r.id.slice(1)) || 0), 0) + 1}`, folder, prompt: '', count: 1, state: 'done', images: [image], error: null, at, own: true, ...(step === 'concept' ? {} : { concept: d.concept.approved }) };
+  rounds.push(round);
+  if (step === 'concept') d.concept.pick = image; else { d.views.picks[step] = image; reopenViews(d); }
+  return { draft: d, round: { ...round } };
+}
+
 /** Ends a round: done with at least one image and no error, else failed (what it saved is kept either way). */
 export function settleRound(draft, step, id, { images = [], error = null } = {}) {
   const d = copy(draft), round = roundsOf(d, step).find((r) => r.id === id);
@@ -182,6 +197,22 @@ export function modelViews(draft) {
   const got = (v) => draft.views.approved && draft.views.list.includes(v) && !!draft.views.picks[v];
   const poles = MODEL_POLES.every(got) ? MODEL_POLES : [];
   return { views: [...MODEL_SIDES.filter(got), ...poles], missing: draft.views.approved ? MODEL_SIDES.filter((v) => !got(v)) : [] };
+}
+/** How the model step makes the model: 'code' when the draft says so, else 'comfy' (as every draft from before). */
+export const makerOf = (draft) => (draft.maker === 'code' ? 'code' : 'comfy');
+export function setMaker(draft, maker) {
+  if (maker !== 'comfy' && maker !== 'code') refuse('maker: comfy or code');
+  const d = copy(draft); d.maker = maker; return d;
+}
+/** The build job sent to the agent for this draft, or null once it is over (done, failed, withdrawn or given up). */
+export function setBuild(draft, build) {
+  const d = copy(draft);
+  if (build === null) { delete d.build; return d; }
+  if (draft.status !== 'ready') refuse('build: approve the views first');
+  const { job, length, at } = build || {};
+  if (typeof job !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,120}$/.test(job) || job.includes('..')) refuse('job: the id of a job in the inbox');
+  if (typeof length !== 'number' || !Number.isFinite(length) || !(length > 0)) refuse('length: the longest side in metres');
+  d.build = { job, length, at }; return d;
 }
 /** Records the model the model step made. */
 export function setModel(draft, { path, length, at }) {

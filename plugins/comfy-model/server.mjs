@@ -18,11 +18,14 @@
 // ComfyUI work without `wait`, and no model is replaced without `replace`.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 // resolves only for the built-in copy of the plugin, shipped beside src/
 import { SCORER, REFS_LIMITS, refsVerdict } from '../../src/match.mjs';
 import { modelViews } from '../model-maker/draft.mjs';
-import { readPipeline, findBlender, findAutoRemesher, comfy, checksOf, setInputs, outcomeOf, SOURCE_FACES } from './comfy.mjs';
+import { readPipeline, findBlender, findAutoRemesher, comfy, checksOf, setInputs, outcomeOf, SOURCE_FACES, AUTOREMESHER_DOWNLOAD } from './comfy.mjs';
+
+const REMESHER = join(dirname(fileURLToPath(import.meta.url)), 'autoremesher.json');   // the release of AutoRemesher Get it installs: one file per kind of computer, and what each must be
 
 const POLL = 3000, LIMIT = 30 * 60 * 1000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -93,6 +96,24 @@ export function activate(api) {
       if (result.ok === true) { const scorer = scorerHash(); if (scorer) writeFileSync(keptFile(slug), JSON.stringify({ hashes, scorer, result })); }
       return { ...verdict(result), seconds: result.ok === true && Number.isFinite(result.seconds) ? result.seconds : 0 };
     } finally { rmSync(work, { recursive: true, force: true }); }
+  });
+
+  // one click instead of a download and a setting. `what`: 'workflows' (the folder, from its repository) or
+  // 'autoremesher' (the program, from its release for this computer: only the file autoremesher.json names, by its
+  // SHA-256). A download takes the old one's place only when it is what was wanted.
+  api.services.provide('model', 'install', async (input = {}) => {
+    if (input.what === 'autoremesher') {
+      const list = JSON.parse(readFileSync(REMESHER, 'utf8')), build = list.builds[`${process.platform}-${process.arch}`];
+      if (!build) throw new Error(`AutoRemesher ${list.tag} has no build for this computer (${process.platform}, ${process.arch}). Its releases: ${AUTOREMESHER_DOWNLOAD}`);
+      const got = await api.downloads.release(list.repo, { tag: list.tag, asset: build.asset, unpack: build.unpack, sha256: build.sha256, into: 'autoremesher',
+        check: (folder) => { if (!existsSync(join(folder, ...build.program.split('/')))) throw new Error(`What was downloaded has no ${build.program}. Nothing was changed.`); } });
+      api.settings.set('autoremesher', join(got.dir, ...build.program.split('/')));
+    } else {
+      const got = await api.downloads.github('directed-games/comfy-ui-model-workflows', { into: 'comfy-ui-model-workflows', check: (folder) => { try { readPipeline(folder); } catch (e) { throw new Error(`What was downloaded cannot be used: ${e.message}`); } } });
+      api.settings.set('workflowsDir', got.dir);
+    }
+    const { ready, checks, queue, setup } = await look({ ultrashape: input.ultrashape !== false, cleanup: input.cleanup === true });
+    return { ready, checks, queue, setup };
   });
 
   api.services.provide('model', 'status', async (input = {}) => {

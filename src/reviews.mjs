@@ -174,7 +174,7 @@ export function createReview(project, job, { now = new Date(), matcher = null, a
 const readJsonOr = (file, fallback) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return fallback; } };
 
 /** The finished job folders (no .tmp ones), newest first. */
-const jobDirs = (reviewsDir) => (existsSync(reviewsDir)
+export const jobDirs = (reviewsDir) => (existsSync(reviewsDir)
   ? readdirSync(reviewsDir, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.endsWith('.tmp') && !e.name.startsWith('.') && existsSync(join(reviewsDir, e.name, 'job.json'))).map((e) => e.name).sort().reverse()
   : []);
 
@@ -200,8 +200,11 @@ export function listReviews(project, { limit = 50, staleRun = () => null } = {})
       round: num(r.round), mean: r.mean, means: r.means && typeof r.means === 'object' ? r.means : null, scores: r.scores && typeof r.scores === 'object' ? r.scores : {},
       changed: Array.isArray(r.changed) ? r.changed.filter((f) => typeof f === 'string').slice(0, 20) : [], note: typeof r.note === 'string' ? r.note : '', flagged: Array.isArray(r.flagged) ? r.flagged : [],
       unchanged: r.unchanged === true, seconds: num(r.seconds), cost: num(r.cost), drift: Array.isArray(r.drift) ? r.drift.filter((t) => typeof t === 'string').slice(0, 10) : [] })) : [];
+    // a job a plugin sent (inbox.mjs) has a kind and a title, and no model; its session says which step it is on
     return {
-      id, createdAt: job.createdAt, model: asset ? asset.path : job.model && job.model.path, note: job.note, workflow: job.workflow && job.workflow.label, pins: (job.pins || []).length,
+      id, createdAt: job.createdAt, kind: typeof job.kind === 'string' ? job.kind : 'review', title: typeof job.title === 'string' ? job.title : '',
+      model: (asset ? asset.path : job.model && job.model.path) || null, note: job.note, workflow: job.workflow && job.workflow.label, pins: (job.pins || []).length,
+      step: str('step'), build: status && status.build && typeof status.build === 'object' ? status.build : null,
       agent: typeof job.agent === 'string' ? job.agent : null, state, summary: str('summary'), question: str('question'), updatedAt: str('updatedAt') || null,
       match: loop, rounds, stopReason: STOP_REASONS.includes(str('stopReason')) ? str('stopReason') : '', stopDetail: str('stopDetail'),
       changedFiles: status && Array.isArray(status.changedFiles) ? status.changedFiles.filter((f) => typeof f === 'string') : [], modelChanged,

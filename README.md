@@ -1,4 +1,4 @@
-# NFGames Map Editor
+# Directed Workbench
 
 A map editor that runs in your browser and edits a game map's plan, seen from above. A plan is one
 JSON file per map (`layout.json`), plus an optional planting plan (`plants.json`). In the editor you
@@ -78,7 +78,7 @@ If 8793 is already in use (another editor, say), pick another port:
 npm start -- --port 8794
 ```
 
-The model viewer is **Model viewer** in the bar (or **http://127.0.0.1:8793/viewer**). It lists every `.glb` and `.fbx` in the project, wherever it is kept
+The model viewer is **Models** in the bar (or **http://127.0.0.1:8793/viewer**). It lists every `.glb` and `.fbx` in the project, wherever it is kept
 (see [What the viewer lists](#what-the-viewer-lists)). The sample has no models.
 
 Everything the example writes goes into `examples/sample/maps/plaza/` and `examples/sample/out/`.
@@ -142,7 +142,7 @@ With no config file the editor still works:
 
 ## Opening a project
 
-The workbench's bar is the same in every view: the views (**Home**, **Map editor**, **Model viewer**; a dot on
+The workbench's bar is the same in every view: the views (**Home**, **Map editor**, **Models**; a dot on
 Map editor means unsaved changes), then the open project's name, which opens **Open project…**. Every view always
 shows the same project, the one the editor's server has open; `--project`
 sets the first.
@@ -540,7 +540,7 @@ What it does not do (yet):
 
 ![The model viewer: a multi-material animated model with stats, material slots, animation playback and a review pin](docs/viewer.png)
 
-The **model viewer** (**Model viewer** in the bar, or `http://127.0.0.1:<port>/viewer`, which the editor prints on
+The **model viewer** (**Models** in the bar, or `http://127.0.0.1:<port>/viewer`, which the editor prints on
 start; `?model=<path>` opens one model, and says so when the project has no such file) shows a game's
 models (`.glb` and `.fbx`), lets you inspect geometry, materials and animations, and sends what is wrong with them to an
 agent. Open a model, drop **pins** on the spots that
@@ -792,10 +792,23 @@ press a Generate button.
    tick others (**three-quarter**, **top**, **bottom**) or untick some. Each view has its own prompt, drafted from
    your description and editable. **Generate views** makes those that have no images yet, one after another; a view's
    own **Generate** makes it again. Pick one image per view, then **Approve views**.
-3. **③ Model.** Makes the 3D model from the approved views, in one of two ways. **Build in Forma** (the first card) has
-   your agent build it as a Forma script, cycle by cycle, scored and rendered by the workbench: see
-   [Build in Forma](#build-in-forma). **Generate with ComfyUI** (the second card) generates it on the graphics card: see
-   [Generating the model](#generating-the-model).
+3. **③ Model.** Makes the 3D model from the approved views. **Build in Forma** (the first card, and the first choice)
+   has your agent build it as a Forma script, cycle by cycle, scored and rendered by the workbench: see
+   [Build in Forma](#build-in-forma). The second card makes it one of two other ways, chosen under **Made by**:
+   **Generate with ComfyUI** generates it on the graphics card (see [Generating the model](#generating-the-model)),
+   and **Built in code, by your agent** has your agent rebuild it as Three.js code (see
+   [Building the model in code](#building-the-model-in-code)).
+
+**Your own pictures.** If you already have drawings, nothing needs to be generated. **Use your own images**, beside
+Generate in step ①, lists the pictures you pick from your disk (PNG, JPEG or WebP) together with the draft's
+references, and you say what each one shows: the concept, or a view. A file whose name says it (`ship_front.png`,
+`rear.jpg`, `top.png`) is placed for you. **Use these** then takes them all at once and goes on to the step they
+reach: straight to step ③ when every listed view has its picture (front, left, back and right make a model), else to
+step ② with the missing views named. With no picture marked as the concept, the three-quarter view stands in for
+it, else the front. On a view's row in step ②, **Use your own image** takes one picture for that view. Each picture
+is kept as a PNG, its see-through background with it, listed as a round of its own and picked at once. Own and
+generated pictures mix, and a draft made only of your own needs no image service. **Check the views against each
+other** in step ③ is worth pressing for pictures that were not drawn as a set.
 
 **Looking closer, and sending an image back.** A click on any image opens it large; ← and → step through its round,
 Esc closes. An image that is nearly right does not need a new prompt: in the large view press **Add notes**, click
@@ -805,11 +818,11 @@ it, and your notes; it is listed as "revised from" the picture, with what you as
 
 ### Generating the model
 
-Step ③'s second card, **Generate with ComfyUI**, runs on your own computer, and needs things that do not come with the
+Step ③'s second card, **Generate with ComfyUI** (its way unless **Made by** says otherwise), runs on your own computer, and needs things that do not come with the
 editor. Its box **What this step needs** checks each and says what to do about one that is missing:
 
 - **The workflows folder**: a checkout of
-  [comfy-ui-model-workflows](https://github.com/idnn-productions/comfy-ui-model-workflows), set in Settings under
+  [comfy-ui-model-workflows](https://github.com/directed-games/comfy-ui-model-workflows), set in Settings under
   **3D model generation**. It holds the ComfyUI workflow and the Blender script the step runs.
 - **ComfyUI**, running (at `http://127.0.0.1:8188` unless you set another address), with the node types the
   workflow uses and its model files. The workflows repository's setup guide says what to install; a graphics card
@@ -817,7 +830,9 @@ editor. Its box **What this step needs** checks each and says what to do about o
 - **[Blender](https://www.blender.org/download/)**: found on the PATH, in `Program Files\Blender Foundation` on
   Windows or in `/Applications` on a Mac, or where Settings says.
 - **[AutoRemesher](https://github.com/huxingyi/autoremesher/releases)**, only when **Clean up into quads** is
-  ticked: found on the PATH, or where Settings says.
+  ticked. **Get it** installs release 1.2.0 for your computer (about 20 MB: the app from the disk image on an Apple
+  Silicon Mac, the unpacked .zip on Windows, the AppImage on Linux), and only the exact file the editor names, by its
+  SHA-256 (`plugins/comfy-model/autoremesher.json`). Or it is found on the PATH, or where Settings says.
 
 The model is made from **front, left, back and right**, which must all be approved; **top and bottom** are used too
 when both are there (they give the top and underside their real colours), and three-quarter is never sent. Give the
@@ -865,6 +880,28 @@ The editor runs one job at a time: while a map's Apply action or another generat
 running and does nothing else. With no `codex` on the PATH the Generate buttons are off and say why. On Windows that means `codex.exe` (the Codex
 installer puts its folder on the PATH; start the editor from a terminal opened after installing): an npm `.cmd` shim does
 not count, because the editor starts programs without a shell and Windows cannot run a shim that way.
+
+### Building the model in code
+
+**Built in code, by your agent** needs no graphics card. The approved views go to your agent's inbox as a build job;
+the session that takes it rebuilds the object as Three.js code with
+[img2threejs](https://github.com/img2threejs/img2threejs), exports a GLB and hands it to the editor, which checks its
+size and origin, saves it as `models/<slug>/<slug>.glb` with its references and its source (as
+`models/<slug>-code/<slug>-code.glb` when a Forma build is in `models/<slug>/`), and scores it with the editor's own
+scorer. The session never scores its own work. What it needs:
+
+- **img2threejs**: **Get it** fetches it (about 5 MB); or name your own checkout in Settings under
+  **3D model built in code (img2threejs)**.
+- **Python 3.10 or later**, found on the PATH (or where Settings says). The session runs img2threejs's scripts with it.
+- **An agent watching the inbox**: in your agent's terminal, say "watch the review inbox". The page notices by itself
+  when one starts. An agent the workbench started on another job does not count: it works only on its own job.
+
+Give the longest side in metres and **Send to your agent**. It uses your agent's tokens: about 80k to 180k for an
+object, by img2threejs's own estimate. The page then follows the job: **Waiting for your agent** with **Withdraw**
+(nobody has taken it: it is removed); **Working** with the pass it is on and **Give up** (the job is marked failed and
+the session is told to stop when it next reports); a question the session asks; a failure's reason; or the saved
+model with its triangles, pieces and score, and **Open in Models**. A job that ended while the tab was closed is
+settled when the draft is opened. Changing a view while a build is open asks first, and stops that build.
 
 ## Build in Forma
 
@@ -932,7 +969,8 @@ opens it again.
 **The folder rule.** A build goes to `models/<slug>/`: `<slug>.forma` (the script), `<slug>.glb` (the newest cycle that
 built), `<slug>.refs/` (the references, which the agent reads) and `<slug>.cycles/<n>/`. When another method's model is
 already in `models/<slug>/` (a `.glb` and no `<slug>.forma`), the build goes to `models/<slug>-forma/` instead, and when
-a Forma build is there, a ComfyUI model goes to `models/<slug>-comfy/`. Nothing is renamed or replaced. A model folder
+a Forma build is there, a ComfyUI model goes to `models/<slug>-comfy/` and a model built in code to
+`models/<slug>-code/`. Nothing is renamed or replaced. A model folder
 has one open build at a time; a new build of a model keeps the cycle folders of the one before and numbers its own
 after them. **Open a build** (⌘K) lists the builds, newest first; the model viewer shows a banner on a model being built,
 with **Open its build**, and its **Send** goes to the build.
@@ -1277,4 +1315,4 @@ License Condition v1.0 (see `LICENSE` and `NOTICE`). In plain words:
   comes mainly from the editor.
 - The maps and games you make with it are yours.
 
-Copyright 2026 No FUD Games Inc.
+Copyright 2026 Directed Games

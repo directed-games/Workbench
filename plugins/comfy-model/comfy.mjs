@@ -15,7 +15,7 @@ const VIEW_LOADER = /^in_.*_image$/;
  *  cleanup (the script that remeshes into quads) and inspect (the one that measures the finished mesh) are null from a checkout older than them.
  *  Throws an Error whose message is for the user. */
 export function readPipeline(dir) {
-  if (typeof dir !== 'string' || !dir.trim()) throw new Error('Set the workflows folder: your checkout of comfy-ui-model-workflows.');
+  if (typeof dir !== 'string' || !dir.trim()) throw new Error('The workflows folder (comfy-ui-model-workflows) is not here yet.');
   const root = resolve(dir.trim()), file = resolve(root, 'pipeline.json');
   if (!existsSync(root)) throw new Error(`The workflows folder is not there: ${root}`);
   if (!existsSync(file)) throw new Error(`${root} has no pipeline.json: it is not a checkout of comfy-ui-model-workflows (or an old one).`);
@@ -121,10 +121,10 @@ export function missingModels(graph, info) {
 
 /** What the model step needs, one by one: [{ id, ok, text, help }], ok true, false, or null (could not be checked). */
 export function checksOf({ pipeline, pipelineError, url, info, comfyError, a3d, blender, blenderSetting, ultrashape = true, cleanup = false, remesher = null, remesherSetting = '' }) {
-  const setup = pipeline?.setup || 'https://github.com/idnn-productions/comfy-ui-model-workflows/blob/main/SETUP.md';
+  const setup = pipeline?.setup || 'https://github.com/directed-games/comfy-ui-model-workflows/blob/main/SETUP.md';
   const checks = [];
   checks.push(pipeline ? { id: 'workflows', ok: true, text: `Workflows folder: ${pipeline.dir}`, help: '' }
-    : { id: 'workflows', ok: false, text: pipelineError, help: 'Download comfy-ui-model-workflows and set its folder in Settings, under 3D model generation.' });
+    : { id: 'workflows', ok: false, text: pipelineError, get: 'workflows', help: 'One click: it is downloaded from GitHub (under 1 MB) and set up. Or name your own checkout in Settings.' });
   checks.push(info ? { id: 'comfy', ok: true, text: `ComfyUI answers at ${url}`, help: '' }
     : { id: 'comfy', ok: false, text: comfyError, help: 'Start ComfyUI, or set its address in Settings.' });
   if (!pipeline || !info) {
@@ -147,9 +147,9 @@ export function checksOf({ pipeline, pipelineError, url, info, comfyError, a3d, 
   }
   checks.push(blender ? { id: 'blender', ok: true, text: `Blender: ${blender}`, help: '' }
     : { id: 'blender', ok: false, text: blenderSetting ? `Blender is not at ${blenderSetting}` : 'Blender was not found', help: `Install Blender (${BLENDER_DOWNLOAD}), or set where it is in Settings.` });
-  if (cleanup) checks.push(pipeline && !pipeline.cleanup ? { id: 'cleanup', ok: false, text: 'The workflows folder has no clean-up script: it is older than this editor', help: 'Update your checkout of comfy-ui-model-workflows.' }
+  if (cleanup) checks.push(pipeline && !pipeline.cleanup ? { id: 'cleanup', ok: false, text: 'The workflows folder has no clean-up script: it is older than this editor', get: 'workflows', help: 'One click: the newest is downloaded from GitHub. Or update your own checkout.' }
     : remesher ? { id: 'cleanup', ok: true, text: `AutoRemesher: ${remesher}`, help: '' }
-      : { id: 'cleanup', ok: false, text: remesherSetting ? `AutoRemesher is not at ${remesherSetting}` : 'AutoRemesher was not found', help: `The clean-up into quads uses AutoRemesher (${AUTOREMESHER_DOWNLOAD}): download it and set where its program is in Settings, or untick the clean-up.` });
+      : { id: 'cleanup', ok: false, text: remesherSetting ? `AutoRemesher is not at ${remesherSetting}` : 'AutoRemesher was not found', get: 'autoremesher', help: `One click: it is downloaded from its releases on GitHub (about 20 MB) and set up. Or name your own in Settings, or untick the clean-up.` });
   return { checks, setup };
 }
 

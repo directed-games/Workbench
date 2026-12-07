@@ -70,7 +70,7 @@ describe('Directed Games plugins (connect + meshes)', () => {
     }
     if (u.pathname === '/wp-json/directed/v1/meshes' && (opts.method || 'GET') === 'GET') {
       return jsonRes(200, {
-        items: [{ id: 42, slug: 'stone-lantern', title: 'Stone Lantern', category: 'props', category_label: 'Props', license_short: 'CC0', triangles: 1, author: { display_name: 'IDNN' } }],
+        items: [{ id: 42, slug: 'stone-lantern', title: 'Stone Lantern', category: 'props', category_label: 'Props', license_short: 'CC0', triangles: 1, author: { display_name: 'Directed Games' } }],
         total: 1,
         page: 1,
         pages: 1,

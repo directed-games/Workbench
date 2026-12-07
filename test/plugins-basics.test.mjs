@@ -40,6 +40,7 @@ describe('plugin.json', () => {
     assert.match(bad({ server: '.hidden/server.mjs' }), /not in a hidden folder/); assert.match(bad({ web: 'node_modules/x/index.js' }), /node_modules/); assert.match(bad({ contributes: { gadgets: [] } }), /not an extension point/);
     assert.match(bad({ contributes: { tools: [{ id: 'a' }, { id: 'a' }] } }), /two are called "a"/);
     assert.match(bad({ activation: ['whenever'] }), /activation/); assert.match(bad({ touches: { files: ['/etc/**'] } }), /touches\.files/);
+    assert.match(bad({ touches: { agent: 'yes' } }), /touches\.agent/); assert.equal(bad({ touches: { agent: true } }), '');
   });
   it('reads a folder: incompatible API versions and broken files are reported, never thrown', () => {
     const w = (name, text) => { mkdirSync(join(dir, name)); writeFileSync(join(dir, name, 'plugin.json'), text); return join(dir, name); };

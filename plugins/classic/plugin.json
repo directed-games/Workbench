@@ -8,7 +8,7 @@
     "editors": [{ "id": "frame", "title": "Page" }],
     "commands": [
       { "id": "open-map", "title": "Open the map editor" },
-      { "id": "open-viewer", "title": "Open the model viewer" }
+      { "id": "open-viewer", "title": "Open Models" }
     ]
   },
   "activation": ["onEditor:frame", "onCommand:open-map", "onCommand:open-viewer"]
