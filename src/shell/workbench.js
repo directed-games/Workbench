@@ -31,7 +31,7 @@ const stream = new EventSource('/api/events'), subscribed = new Set();
 function subscribe(name) { if (name === '*' || subscribed.has(name)) return; subscribed.add(name); stream.addEventListener(name, (e) => dispatch(name, JSON.parse(e.data || '{}'))); }
 function onEvent(name, fn) { subscribe(name); if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(fn); return { dispose: () => listeners.get(name)?.delete(fn) }; }
 function dispatch(name, data) { for (const fn of listeners.get(name) || []) try { fn(data); } catch (e) { log(`listener for ${name}: ${e.message}`); } for (const fn of listeners.get('*') || []) try { fn(name, data); } catch { /* a listener's problem */ } }
-for (const name of ['plugins/changed', 'plugins/failed', 'jobs/started', 'jobs/done', 'settings/changed', 'project/changed', 'services/changed', 'services/confirm', 'services/started', 'services/done']) subscribe(name);
+for (const name of ['plugins/changed', 'plugins/failed', 'jobs/started', 'jobs/done', 'settings/changed', 'project/changed', 'services/changed', 'services/confirm', 'services/started', 'services/done', 'agents/started', 'agents/output', 'agents/exit', 'agents/changed']) subscribe(name);
 function log(text) { output.push(`${new Date().toLocaleTimeString()}  ${text}`); if (output.length > 500) output.shift(); if (bottomTab === 'core/output') renderBottom(); }
 
 // ---- the page plugin API, one per plugin
@@ -101,6 +101,7 @@ core('core/toggle-grid', 'Toggle the grids (map and model viewer)', () => window
 core('core/plugins', 'Plugins: manage', () => documents.open({ title: 'Plugins', editor: 'core/plugins', uri: 'plugins' }));
 core('core/settings', 'Settings', () => documents.open({ title: 'Settings', editor: 'core/settings', uri: 'settings' }));
 core('core/services', 'Services', () => documents.open({ title: 'Services', editor: 'core/services', uri: 'services' }));
+core('core/agents', 'Agents', () => documents.open({ title: 'Agents', editor: 'core/agents', uri: 'agents' }));
 core('core/close-document', 'Close the document', () => { const d = documents.active(); if (d) documents.close(d.id); }, 'Alt+W');
 core('core/open-project', 'Open project…', () => document.getElementById('nfOpen')?.click());
 core('core/home', 'Home', () => documents.open({ title: 'Home', editor: 'core/home', uri: 'home' }));
@@ -198,11 +199,11 @@ function renderActivity() {
   const shown = !activeTool && viewOf(documents.active());
   const view = (key, icon, title) => h('button', { className: `act${shown === key ? ' on' : ''}`, textContent: icon, title, onclick: () => (shown === key ? togglePanel('side') : (activeTool = null, togglePanel('side', false), showView(key))) });
   $('activityTools').replaceChildren(view('map', '🗺', 'Map editor'), view('viewer', '🧊', 'Model viewer'), ...(model.tools.length ? [h('hr', { className: 'act-sep' })] : []), ...model.tools.map(btn));
-  $('activityCore').replaceChildren(btn({ key: 'core/services', icon: '🔌', title: 'Services' }), btn({ key: 'core/plugins', icon: '🧩', title: 'Plugins' }), btn({ key: 'core/settings', icon: '⚙', title: 'Settings' }));
+  $('activityCore').replaceChildren(btn({ key: 'core/services', icon: '🔌', title: 'Services' }), btn({ key: 'core/agents', icon: '🤖', title: 'Agents' }), btn({ key: 'core/plugins', icon: '🧩', title: 'Plugins' }), btn({ key: 'core/settings', icon: '⚙', title: 'Settings' }));
 }
 async function setTool(key) {
   activeTool = key; renderActivity();
-  if (key === 'core/plugins' || key === 'core/settings' || key === 'core/services') { activeTool = null; renderActivity(); return commands.execute(key); }
+  if (key === 'core/plugins' || key === 'core/settings' || key === 'core/services' || key === 'core/agents') { activeTool = null; renderActivity(); return commands.execute(key); }
   const t = model.tools.find((x) => x.key === key);
   if (t) { togglePanel('side', false); renderSide(); try { await ensure(t.plugin); } catch { return; } }
   renderSide();
@@ -268,6 +269,7 @@ async function mountDoc(d) {
   if (d.editor === 'core/plugins') { m.cleanup = renderPluginsScreen(el); return; }
   if (d.editor === 'core/settings') { m.cleanup = renderSettingsScreen(el); return; }
   if (d.editor === 'core/services') { m.cleanup = renderServicesScreen(el); return; }
+  if (d.editor === 'core/agents') { m.cleanup = renderAgentsScreen(el); return; }
   if (d.editor === 'core/home') { renderHomeScreen(el); return; }
   const owner = d.editor.split('/')[0];
   if (!editors.has(d.editor)) { el.append(h('p', { className: 'nf-empty', textContent: 'Loading…' })); try { await ensure(owner); } catch { return; } }
@@ -315,7 +317,7 @@ selection.on(() => { renderInspector(); renderStatus(); });
 
 function renderBottom() {
   const strip = layout.hidden.includes('bottom');
-  const tabs = [{ key: 'core/jobs', title: `Jobs${jobsRunning ? ' ●' : ''}` }, { key: 'core/problems', title: `Problems${countProblems() ? ` (${countProblems()})` : ''}` }, { key: 'core/output', title: 'Output' }, ...model.panels.filter((p) => p.region === 'bottom')];
+  const tabs = [{ key: 'core/jobs', title: `Jobs${jobsRunning ? ' ●' : ''}` }, { key: 'core/agent', title: `Agent${agentRuns.some((r) => !r.done) ? ' ●' : ''}` }, { key: 'core/problems', title: `Problems${countProblems() ? ` (${countProblems()})` : ''}` }, { key: 'core/output', title: 'Output' }, ...model.panels.filter((p) => p.region === 'bottom')];
   const part = lent('bottom'), lentKey = part && `lent/${part.key}`;
   if (part) tabs.push({ key: lentKey, title: part.title });
   if (bottomTab.startsWith('lent/') && bottomTab !== lentKey) bottomTab = 'core/jobs';   // that page's tab is no longer shown
@@ -325,6 +327,7 @@ function renderBottom() {
   const body = $('bottomBody');
   if (part && bottomTab === lentKey) return showLent('bottom', part, body);
   if (bottomTab === 'core/jobs') return renderJobs(body);
+  if (bottomTab === 'core/agent') return renderAgentTab(body);
   if (bottomTab === 'core/problems') {
     const all = problems.all();
     body.replaceChildren(all.length ? h('ul', { className: 'nf-log nf-problems' }, ...all.map((p) => h('li', { className: `${problems.canGo(p) ? 'go' : ''}${p.error ? ' error' : ''}`, title: problems.canGo(p) ? 'click to show it' : '', onclick: () => problems.go(p) },
@@ -442,11 +445,63 @@ async function confirmAgentRequest({ id, reason, service, action }) {
   const yes = await confirmDialog(`Your agent asks: ${service}: ${action}`, reason, 'Go ahead');
   try { await post('/api/services/requests/answer', { id, approve: yes }); } catch (e) { toast(e.message, 'error'); }
 }
+// ---- agents: the Agents screen, the Agent tab (runs and their live output) and the top bar
+const agentRuns = [];   // live runs, then the last 10 finished: { runId, agent, label, text, next, done, code, reason }
+let agentSel = null;
+const runOf = (id) => agentRuns.find((r) => r.runId === id);
+const trimRuns = () => { const done = agentRuns.filter((r) => r.done); for (const r of done.slice(0, Math.max(0, done.length - 10))) agentRuns.splice(agentRuns.indexOf(r), 1); };
+const agentTabNow = () => bottomTab === 'core/agent' && !layout.hidden.includes('bottom');
+async function readRunLog(r) { try { const j = await json(`/api/agents/log?runId=${r.runId}&from=${r.next || 0}`); r.text += j.text; r.next = j.next; } catch { /* the log is gone or not written yet */ } }
+onEvent('agents/started', ({ runId, agent, label }) => { agentRuns.unshift({ runId, agent, label: label || agent, text: '', next: 0, done: false }); agentSel = runId; log(`agent ${label || agent} started`); renderBottom(); refreshAgent(); });
+onEvent('agents/output', ({ runId, text }) => { const r = runOf(runId); if (!r) return; r.text += text; r.next += new TextEncoder().encode(text).length; if (agentTabNow() && agentSel === runId) renderBottom(); });
+onEvent('agents/exit', ({ runId, code, reason }) => { const r = runOf(runId); if (r) { r.done = true; r.code = code; r.reason = reason; trimRuns(); } log(`agent ${r?.label || runId} ended (${reason}${code === null || code === undefined ? '' : `, code ${code}`})`); renderBottom(); refreshAgent(); });
+onEvent('agents/changed', () => refreshAgent());
+// runs already going when the page opened
+json('/api/agents').then(async ({ running }) => { for (const x of running) if (!runOf(x.runId)) { const r = { runId: x.runId, agent: x.agent, label: x.label || x.agent, text: '', next: 0, done: false }; agentRuns.push(r); await readRunLog(r); agentSel ??= r.runId; } if (running.length) renderBottom(); }).catch(() => {});
+function renderAgentTab(body) {
+  if (!agentRuns.length) { body.replaceChildren(h('p', { className: 'nf-muted', textContent: 'No agent has run yet. Send a job to your agent, or start one from the Agents screen.' })); return; }
+  const r = runOf(agentSel) || agentRuns[0], state = (x) => (x.done ? `ended (${x.reason}${x.code === null || x.code === undefined ? '' : `, code ${x.code}`})` : 'working');
+  const pre = h('pre', { className: 'nf-log', textContent: r.text || 'No output yet.' });
+  body.replaceChildren(h('div', { className: 'ag-row' }, ...agentRuns.map((x) => h('button', { className: `nf-btn${x === r ? ' primary' : ''}`, textContent: `${x.label} · ${state(x)}`, onclick: () => { agentSel = x.runId; renderBottom(); } })),
+    ...(!r.done ? [h('button', { className: 'nf-btn', textContent: 'Stop', onclick: () => post('/api/agents/stop', { runId: r.runId }).catch((e) => toast(e.message, 'error')) })] : [])), pre);
+  pre.scrollTop = pre.scrollHeight;
+}
+function renderAgentsScreen(el) {
+  el.replaceChildren(h('p', { className: 'nf-muted', textContent: 'Looking for agents… (a slow program can take several seconds to report its version)' }));
+  const draw = async () => {
+    const { agents, running } = await json('/api/agents');
+    const page = h('div', { className: 'doc-page' }, h('h2', { textContent: 'Agents' }),
+      h('p', { className: 'nf-muted', textContent: 'The coding agents on this computer. Test one once; the workbench starts the default when a job needs it. An agent runs with your own account and settings.' }));
+    for (const a of agents) {
+      const out = h('div', { className: 'nf-muted' });
+      page.append(h('div', { className: 'plugin-row' }, h('h3', { textContent: `${a.label}${a.isDefault ? ' (default)' : ''}` }),
+        h('p', { className: 'nf-muted', textContent: a.found ? `Found${a.version ? ` · ${a.version}` : ''}${a.ready ? ' · tested, ready' : ' · not tested yet'}` : `Not found. ${a.help || ''}` }),
+        ...(a.confined ? [] : [h('p', { className: 'nf-muted', textContent: "can write outside the model's folder" })]),
+        h('div', { className: 'ag-row' },
+          h('button', { className: 'nf-btn', textContent: 'Test', disabled: !a.found, onclick: async (e) => { e.target.disabled = true; out.className = 'nf-muted'; out.textContent = 'testing…'; try { const j = await post('/api/agents/test', { id: a.id }); out.className = j.result.ok ? 'nf-muted' : 'nf-bad'; out.style.color = j.result.ok ? '' : '#ff7a7a'; out.textContent = j.result.ok ? `It answered: ${j.result.answer}` : j.result.error || 'The test failed.'; if (j.result.ok) setTimeout(draw, 1200); } catch (x) { out.style.color = '#ff7a7a'; out.textContent = x.message; } e.target.disabled = false; } }),
+          h('button', { className: 'nf-btn', textContent: 'Make default', disabled: a.isDefault || !a.found, onclick: () => post('/api/agents/default', { id: a.id }).then(draw).catch((x) => toast(x.message, 'error')) }),
+          ...(a.custom ? [h('button', { className: 'nf-btn', textContent: 'Remove', onclick: () => post('/api/agents/remove', { id: a.id }).then(draw).catch((x) => toast(x.message, 'error')) })] : [])),
+        out));
+    }
+    const id = h('input', { placeholder: 'id (lowercase, no spaces)' }), label = h('input', { placeholder: 'Name' }), cmd = h('textarea', { rows: 4, placeholder: 'One argument per line. The first line is the program.\nUse {brief}, {workdir} or {mcpConfig} on their own line where the agent needs them.' });
+    page.append(h('div', { className: 'plugin-row' }, h('h3', { textContent: 'Add another agent' }), id, label, cmd,
+      h('div', { className: 'ag-row' }, h('button', { className: 'nf-btn', textContent: 'Add', onclick: () => post('/api/agents/add', { id: id.value.trim(), label: label.value.trim() || id.value.trim(), command: cmd.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean) }).then(draw).catch((x) => toast(x.message, 'error')) }))));
+    page.append(h('h3', { textContent: 'Running now' }), ...(running.length ? running.map((r) => h('div', { className: 'ag-row' }, h('span', { textContent: `${r.label || r.agent} · ${r.jobDir}` }), h('button', { className: 'nf-btn', textContent: 'Stop', onclick: () => post('/api/agents/stop', { runId: r.runId }).then(draw).catch((x) => toast(x.message, 'error')) }))) : [h('p', { className: 'nf-muted', textContent: 'Nothing is running.' })]));
+    el.replaceChildren(page);
+  };
+  draw().catch((e) => el.replaceChildren(h('p', { className: 'nf-muted', textContent: e.message })));
+  const subs = ['agents/changed', 'agents/started', 'agents/exit'].map((n) => onEvent(n, () => draw().catch(() => {}))); return () => subs.forEach((x) => x.dispose());
+}
+// the top bar: the default agent and whether it is ready, the run in progress, or a watcher; a failed request shows "No agent ready"
 async function refreshAgent() {
-  const a = await json('/api/agent').catch(() => ({ connected: false }));
-  const el = $('agent'); el.classList.toggle('on', a.connected);
-  el.textContent = a.connected ? `● Agent: ${a.agent} · watching` : '○ No agent connected';
-  el.title = a.connected ? 'Jobs you send are picked up.' : 'Tell your agent (Claude Code, Codex…): read <editor>/skills/nfgames/SKILL.md and watch this project.';
+  const a = await json('/api/agent').catch(() => ({ connected: false, ready: false })), el = $('agent');
+  const run = agentRuns.find((r) => !r.done), label = a.default ? ((await json('/api/agents').then((j) => j.agents.find((x) => x.id === a.default)?.label).catch(() => null)) || a.default) : null;
+  const ok = !!(a.ready || a.connected);
+  el.classList.toggle('on', ok); el.style.cursor = 'pointer'; el.onclick = () => commands.execute('core/agents').catch(() => {});
+  if (run) { el.textContent = `● Agent: ${label || run.agent} · working on ${run.label}`; el.title = 'Open the Agent tab to watch it.'; }
+  else if (a.ready) { el.textContent = `● Agent: ${label} · ready${a.via === 'watcher' ? ' · watching' : ''}`; el.title = 'Jobs you send start this agent. Click to manage agents.'; }
+  else if (a.connected) { el.textContent = `● Agent: ${a.agent} · watching`; el.title = 'Jobs you send are picked up.'; }
+  else { el.textContent = '○ No agent ready'; el.title = 'Click to find and test an agent.'; }
 }
 
 // ---- the palette

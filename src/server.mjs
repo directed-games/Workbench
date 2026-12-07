@@ -10,7 +10,7 @@
 // API, no other file. Child processes are started with a fixed list of arguments from the project's config (and a
 // checked map name): nothing from a request reaches a shell.
 import { createServer } from 'node:http';
-import { createReadStream, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { CONFIG_NAME, EDITOR_ROOT, loadProject } from './project.mjs';
 import { plantEditing } from './plan.mjs';
@@ -110,8 +110,11 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
   const dirs = { builtinDir: join(EDITOR_ROOT, 'plugins'), userDir: join(stateDir, 'plugins'), packagesDir: join(stateDir, 'packages'), ...pluginDirs };
   const providers = new Map(), vault = createVault({ stateDir, ...(securityBin !== undefined ? { securityBin } : {}) }), spend = createSpend({ stateDir });
   agents ??= createAgents({ stateDir, events });   // built once: a launched run outlives a project switch
+  // the last 20 finished runs (runId -> jobDir), so the Agent tab can read a log after the run ended
+  const finished = new Map();
+  agents.onExit(({ runId, jobDir }) => { finished.set(runId, jobDir); while (finished.size > 20) finished.delete(finished.keys().next().value); });
   let services;
-  const makePlugins = () => createPluginManager({ ...dirs, stateDir, project, jobs, events, providers, services: () => services, port, fetchImpl, log: (...a) => console.error('plugins:', ...a) });
+  const makePlugins = () => createPluginManager({ ...dirs, stateDir, project, jobs, events, providers, agents, services: () => services, port, fetchImpl, log: (...a) => console.error('plugins:', ...a) });
   let plugins = makePlugins();
   services = createServices({ listPlugins: () => plugins.list(), activate: (id) => plugins.activate(id), providers, vault, spend, events });
   const requestLoop = () => createRequestLoop({ reviewsDir: project.reviewsDir, services, events, interval: requestInterval, agentConnected: () => agentStatus(project.reviewsDir, agents).connected, grantsFor: (dir) => agents.grantsFor(dir) });
@@ -204,6 +207,25 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
       if (req.method === 'GET' && path === '/api/services') return send(200, { services: services.list(), vault: vault.where, threshold: spend.threshold() });
       if (req.method === 'GET' && path === '/api/services/requests') return send(200, { requests: requests.pending() });
       if (req.method === 'GET' && path === '/api/agent') return send(200, await agentStatusFull(project.reviewsDir, agents));
+      if (req.method === 'GET' && path === '/api/agents') return send(200, { agents: await agents.list(), running: agents.running() });
+      if (req.method === 'GET' && path === '/api/agents/log') {   // <jobDir>/agent.log of a live or recently finished run, from byte `from`, at most 1 MB
+        const id = url.searchParams.get('runId'), dir = agents.running().find((r) => r.runId === id)?.jobDir ?? finished.get(id);
+        if (!dir) return send(404, { error: 'no such run' });
+        const from = Math.max(0, Math.floor(Number(url.searchParams.get('from'))) || 0);
+        let fd = null;
+        try {
+          fd = openSync(join(dir, 'agent.log'), 'r');
+          const buf = Buffer.alloc(Math.min(1024 * 1024, Math.max(0, statSync(join(dir, 'agent.log')).size - from))), n = buf.length ? readSync(fd, buf, 0, buf.length, from) : 0;
+          return send(200, { text: buf.toString('utf8', 0, n), next: from + n });
+        } catch (e) { return e.code === 'ENOENT' ? send(200, { text: '', next: from }) : send(500, { error: e.message }); } finally { if (fd !== null) closeSync(fd); }
+      }
+      { const m = req.method === 'POST' && /^\/api\/agents\/(test|default|add|remove|stop)$/.exec(path);
+        if (m) { const b = (await body()) || {}; try {
+          if (m[1] === 'stop') return send(200, { stopped: agents.stop(String(b.runId)) });
+          if (m[1] === 'test') { const result = await agents.test(String(b.id)); return send(200, { result, agents: await agents.list() }); }
+          if (m[1] === 'default') agents.setDefault(b.id); else if (m[1] === 'add') agents.addCustom({ id: b.id, label: b.label, command: b.command }); else agents.remove(b.id);
+          return send(200, { agents: await agents.list() });
+        } catch (e) { return send(e.code || 400, { error: e.message }); } } }
       { const m = req.method === 'POST' && /^\/api\/services\/(connect|disconnect|budget|call|requests\/answer)$/.exec(path);
         if (m) { const b = (await body()) || {}; try {
           if (m[1] === 'connect') return send(200, services.connect(b.key, b.name, b.value));

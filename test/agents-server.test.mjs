@@ -1,0 +1,81 @@
+// The agent routes and the plugin api.agents over HTTP, with a stand-in for the claude program (never a real agent).
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { createHost } from '../src/host.mjs';
+import { createAgents } from '../src/agents.mjs';
+import { fakeCommand, sampleCopy, writePlugin } from './helpers.mjs';
+
+// --version prints 1.2.3; the Test prompt gets READY; a real brief prints a line and ends.
+const STAND_IN = `let a = process.argv.slice(2);
+if (a.includes('--version')) { console.log('1.2.3'); process.exit(0); }
+let s = ''; process.stdin.on('data', (d) => s += d); process.stdin.on('end', () => { if (s.includes('Reply with the single word')) console.log('READY'); else console.log('hello log'); });`;
+const isolated = (dir) => () => ({ ...process.env, PATH: process.env.PATH.split(delimiter).filter((p) => p.startsWith(dir)).join(delimiter), USERPROFILE: dir, HOME: dir, APPDATA: dir, LOCALAPPDATA: dir });
+
+describe('agents over HTTP', () => {
+  const port = 20893 + (process.pid % 500), origin = `http://127.0.0.1:${port}`;
+  let top, copy, host, undo, agents;
+  const ask = (p, o) => fetch(`${origin}${p}`, o);
+  const post = (p, body = {}, headers = { 'Content-Type': 'application/json', Origin: origin }) => ask(p, { method: 'POST', headers, body: JSON.stringify(body) });
+  before(async () => {
+    top = realpathSync(mkdtempSync(join(tmpdir(), 'nfgames-asrv-'))); copy = sampleCopy();
+    undo = fakeCommand(join(top, 'bin'), 'claude', STAND_IN);
+    agents = createAgents({ env: isolated(top), stateDir: join(top, 'state') });
+    const builtinDir = join(top, 'builtin');
+    writePlugin(join(builtinDir, 'runner'), { id: 'nfgames.runner', server: 'server.mjs', activation: ['onRoute'] }, { 'server.mjs': `
+export function activate(api) {
+  api.routes.post('/go', async ({ body }) => { try { return await api.agents.launch({ jobDir: body.jobDir, brief: 'x' }); } catch (e) { throw Object.assign(e, { code: e.code }); } });
+  api.routes.get('/has', async () => ({ keys: Object.keys(api.agents).sort() }));
+}` });
+    host = await createHost({ root: copy.root, port, agents, pluginDirs: { builtinDir, userDir: join(top, 'user'), packagesDir: join(top, 'packages') }, stateDir: join(top, 'state'), home: top });
+    await host.listen();
+  });
+  after(async () => { await new Promise((d) => host.server.close(d)); undo(); copy.done(); rmSync(top, { recursive: true, force: true }); });
+
+  it('GET /api/agents lists the stand-in as found', async () => {
+    const j = await (await ask('/api/agents')).json();
+    const c = j.agents.find((a) => a.id === 'claude');
+    assert.equal(c.found, true); assert.equal(c.version, '1.2.3'); assert.equal(c.confined, false); assert.deepEqual(j.running, []);
+  });
+  it('POST /api/agents/test needs Origin and JSON', async () => {
+    assert.equal((await post('/api/agents/test', { id: 'claude' }, { 'Content-Type': 'application/json', Origin: 'http://evil.example' })).status, 403);
+    assert.equal((await post('/api/agents/test', { id: 'claude' }, { Origin: origin })).status, 403);
+    const r = await post('/api/agents/test', { id: 'claude' });
+    assert.equal(r.status, 200); const j = await r.json();
+    assert.equal(j.result.ok, true); assert.equal(j.agents.find((a) => a.id === 'claude').ready, true);
+    assert.equal((await (await ask('/api/agent')).json()).default, 'claude');
+  });
+  it('add, default and remove answer the list; a bad one answers 400 with { error }', async () => {
+    const added = await post('/api/agents/add', { id: 'mine', label: 'Mine', command: ['node', '-v'] });
+    assert.equal(added.status, 200); assert.ok((await added.json()).agents.some((a) => a.id === 'mine' && a.custom));
+    const bad = await post('/api/agents/add', { id: 'Bad Id', label: 'x', command: ['node'] });
+    assert.equal(bad.status, 400); assert.match((await bad.json()).error, /lowercase/);
+    assert.equal((await post('/api/agents/default', { id: 'nope' })).status, 400);
+    assert.equal((await post('/api/agents/default', { id: 'mine' })).status, 200);
+    const gone = await (await post('/api/agents/remove', { id: 'mine' })).json();
+    assert.ok(!gone.agents.some((a) => a.id === 'mine'));
+    assert.deepEqual(await (await post('/api/agents/stop', { runId: 'nothing' })).json(), { stopped: false });
+  });
+  it('a plugin\'s api.agents.launch refuses a job folder outside the reviews folder', async () => {
+    assert.deepEqual(Object.keys(await (await ask('/api/p/nfgames.runner/has')).json()).length, 1);
+    assert.deepEqual((await (await ask('/api/p/nfgames.runner/has')).json()).keys, ['defaultAgent', 'launch', 'list', 'onExit', 'stop']);
+    const r = await post('/api/p/nfgames.runner/go', { jobDir: join(top, 'elsewhere') });
+    assert.equal(r.status, 400); assert.match((await r.json()).error, /reviews folder/);
+    const sneaky = await post('/api/p/nfgames.runner/go', { jobDir: `${host.project.reviewsDir}-other` });   // a sibling that shares the prefix
+    assert.equal(sneaky.status, 400);
+  });
+  it('GET /api/agents/log returns the run\'s log from an offset, also after the run has ended', async () => {
+    const jobDir = join(top, 'job1'); mkdirSync(jobDir, { recursive: true });
+    const { runId } = await agents.launch({ agent: 'claude', jobDir, brief: 'go' });
+    for (let i = 0; i < 200 && agents.running().length; i++) await new Promise((r) => setTimeout(r, 50));
+    const all = await (await ask(`/api/agents/log?runId=${runId}&from=0`)).json();
+    assert.match(all.text, /hello log/); assert.equal(all.next, Buffer.byteLength(all.text));
+    const part = await (await ask(`/api/agents/log?runId=${runId}&from=6`)).json();
+    assert.equal(part.text, all.text.slice(6)); assert.equal(part.next, all.next);
+    assert.equal((await ask('/api/agents/log?runId=unknown&from=0')).status, 404);
+    assert.equal((await ask('/api/agents/log?from=0')).status, 404);
+    assert.equal(readFileSync(join(jobDir, 'agent.log'), 'utf8'), all.text);
+  });
+});

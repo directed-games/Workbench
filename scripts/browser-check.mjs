@@ -414,6 +414,23 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
     await wb.close(); restorePath(); rmSync(bin, { recursive: true, force: true });
   }
 
+  // the Agents screen (🤖): one card per agent and the form to add another; the top bar says whether an agent is ready
+  {
+    const wb = await context.newPage();
+    wb.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errors.push(`agents: ${m.text()}`); });
+    wb.on('pageerror', (e) => errors.push(`agents: ${e}`));
+    try {
+      await wb.goto(new URL('?view=home', url).href);
+      await wb.locator('#activityCore button[title="Agents"]').click();
+      await wb.waitForFunction(() => /Add another agent/.test(document.querySelector('.doc-page')?.textContent || ''), null, { timeout: 45000 });   // a slow CLI takes seconds to report its version
+      const cards = await wb.locator('.doc-page .plugin-row').count(), bar = await wb.locator('#agent').textContent();
+      console.log(`agents: ${cards} cards on the screen; top bar: ${bar}`);
+      if (cards < 4) fail('the Agents screen should show a card for each agent and the form to add another');
+      if (!/Agent|No agent/.test(bar)) fail('the top bar should say whether an agent is ready');
+    } catch (e) { fail(`Agents screen: ${e.message}`); }
+    await wb.close();
+  }
+
   if (errors.length) fail(`console errors:\n  ${errors.join('\n  ')}`); else console.log('console: no errors or warnings');
   await context.close();
 } finally {

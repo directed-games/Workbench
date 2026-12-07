@@ -18,7 +18,7 @@ class FileAnswer { constructor(path, type) { this.path = path; this.type = type;
 const FILE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.json': 'application/json', '.txt': 'text/plain; charset=utf-8' };
 const writeJson = (f, v) => { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, `${JSON.stringify(v, null, 2)}\n`); };
 
-export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir, project, jobs, events, providers = new Map(), services = null, port = 0, fetchImpl = fetch, log = () => {} }) {
+export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir, project, jobs, events, providers = new Map(), agents = null, services = null, port = 0, fetchImpl = fetch, log = () => {} }) {
   let plugins = [];
   const live = new Map(), failures = new Map();
   const disabledFile = join(stateDir, 'plugins-disabled.json'), settingsFile = join(stateDir, 'plugin-settings.json');
@@ -128,6 +128,15 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
           if (!svc) return false;
           const found = svc.list().find((s) => s.key === `${p.id}/${service}`);
           return !!(found && found.connected);
+        },
+      },
+      agents: agents && {
+        list: () => agents.list(), defaultAgent: () => agents.defaultAgent(), stop: (runId) => agents.stop(runId), onExit: (fn) => agents.onExit(fn),
+        // a run may only work in a job folder of the project's reviews folder (resolved; the boundary is a path separator)
+        launch: (opts = {}) => {
+          const norm = (x) => { const r = resolve(String(x)); return process.platform === 'win32' ? r.toLowerCase() : r; }, top = norm(project.reviewsDir), dir = typeof opts.jobDir === 'string' && opts.jobDir ? norm(opts.jobDir) : null;
+          if (!dir || !(dir.startsWith(top.endsWith(sep) ? top : top + sep))) throw Object.assign(new Error(`${p.id}: a job folder must be inside the reviews folder`), { code: 400 });
+          return agents.launch({ ...opts, label: opts.label || p.id });
         },
       },
       server: { port },
