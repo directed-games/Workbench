@@ -593,6 +593,23 @@ describe('Build in Forma', () => {
     assert.doesNotMatch(said(), /still running|The last round's result was never shown/);
   });
 
+  it('an older build of a model is not resumed over a later one, and no folder of the later one changes', async () => {
+    const older = await start({ ...FORM, checkpoints: false }, [[{ round: 'blockout', note: 'from the older build' }]]);
+    assert.equal((await settled(older.id)).resumable, true, 'failed with cycles left, and the newest build of its model');
+    const newer = await start({ ...FORM, checkpoints: false }, [[{ round: 'blockout', note: 'from the newer build' }]], { keep: true });
+    await settled(newer.id);
+    const cycles = join(root, 'models', 'lantern', 'lantern.cycles');
+    const files = (d) => readdirSync(d, { recursive: true }).sort().map((f) => [f, statSync(join(d, f)).isFile() ? readFileSync(join(d, f), 'utf8') : null]);
+    const was = files(join(cycles, '2'));
+    const b = await build(older.id);
+    assert.equal(b.resumable, false); assert.equal(b.whyNot, 'Another build of this model came after this one: resume that one instead.', 'the tab says why');
+    const r = await post('/build/resume', { id: older.id });
+    assert.equal(r.status, 409, JSON.stringify(r.body)); assert.equal(r.body.error, 'Another build of this model came after this one: resume that one instead.');
+    assert.deepEqual(readdirSync(cycles).sort(), ['1', '2']); assert.deepEqual(files(join(cycles, '2')), was);
+    assert.equal(JSON.parse(readFileSync(join(cycles, '2', 'cycle.json'), 'utf8')).note, 'from the newer build');
+    assert.equal((await build(newer.id)).resumable, true, 'the later build is the one to resume');
+  });
+
   it('something in the way in the job folder is a 409 in plain words, and the plugin stays on', async () => {
     const { id } = await start(FORM, [[{ round: 'blockout' }, { round: 'parts' }]]);
     assert.equal((await settled(id)).status.state, 'needs-input');

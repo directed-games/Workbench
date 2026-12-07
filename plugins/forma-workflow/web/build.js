@@ -148,6 +148,8 @@ export function createBuildTab({ el, api, id, docId }) {
       s.state === 'working' && !data.running && !data.cycling ? h('p', { className: 'nf-muted', textContent: data.stale ? `An agent from before the restart may still be running on this build (pid ${data.stale}): wait for it to end, then resume.` : data.resumable ? 'The agent is not running: Resume starts it again.' : 'Starting the agent…' }) : null,
       s.state === 'failed' && data.resumable ? h('p', { className: 'nf-muted', textContent: `${data.left} cycle${data.left === 1 ? ' is' : 's are'} left: Resume starts the agent again, carrying on from the files.` }) : null,
       s.state === 'failed' && !data.resumable && data.left <= 0 ? h('p', { className: 'nf-muted', textContent: 'No cycles are left: raise Max cycles to resume it.' }) : null,
+      // a later build of the same model, say: going on here would write over its cycle folders
+      s.state === 'failed' && !data.resumable && data.left > 0 && !data.stale && data.whyNot ? h('p', { className: 'nf-muted fw-why-not', textContent: data.whyNot }) : null,
       s.summary && s.state !== 'needs-input' ? h('p', { className: s.state === 'failed' ? 'fw-bad' : 'fw-summary', textContent: s.summary }) : null);
   }
 

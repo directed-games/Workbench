@@ -15,6 +15,9 @@ const VIEWS = ['front', 'back', 'left', 'right', 'top', 'bottom'];
 
 const tail = (text, n) => String(text).replace(/\r/g, '').trimEnd().split('\n').slice(-n).join('\n');
 const plainFile = (f) => { try { const s = lstatSync(f); return s.isFile() && !s.isSymbolicLink(); } catch { return false; } };
+const existsOrLink = (f) => { try { lstatSync(f); return true; } catch { return false; } };
+/** A cycle folder's cycle.json, when it is a plain file of at most 1 MB holding an object; else null. */
+const recordOf = (f) => { try { if (!plainFile(f) || lstatSync(f).size > 1024 * 1024) return null; const r = JSON.parse(readFileSync(f, 'utf8')); return r && typeof r === 'object' ? r : null; } catch { return null; } };
 
 /** Kills a child and everything it started: taskkill /T on win32, the process group elsewhere (children are started detached there). */
 export function killTree(c) {
@@ -82,8 +85,10 @@ const filesOf = (d) => (existsSync(d) ? readdirSync(d, { withFileTypes: true }).
  * `store`, when given, is a folder of the workbench's own (no agent writes there) that gets a second copy of the sheet, the lit
  * renders and the script, made fresh: what the user is shown at a checkpoint is what the cycle made, whatever the agent does after.
  * The record says where the cycle is kept (`folder`, a whole path), the SHA-256 of the .glb it made, and how long each step took.
+ * `build`, when given, is the id of the build the cycle is for: the record names it, and a folder already there is replaced
+ * only when its record names the same build (a cycle kept, then cut off before the workbench saved it); any other is refused.
  */
-export function cycleSteps({ engines, root, model: { dir, slug }, n, stage, note = '', signal, refsDir = null, folder = n, store = null, background = null }, onRecord = () => {}) {
+export function cycleSteps({ engines, root, model: { dir, slug }, n, stage, note = '', signal, refsDir = null, folder = n, store = null, background = null, build = null }, onRecord = () => {}) {
   const parts = dir.split('/').filter(Boolean), cycle = [...parts, `${slug}.cycles`, String(folder)].join('/'), started = Date.now();
   const script = join(root, ...parts, `${slug}.forma`), refs = refsDir || join(root, ...parts, `${slug}.refs`);
   const st = { priv: null, built: false, error: null, scores: {}, mean: null, places: [], notes: [], renders: [], sheet: null, bytes: null, times: {} };
@@ -126,7 +131,11 @@ export function cycleSteps({ engines, root, model: { dir, slug }, n, stage, note
       try {
         const dest = checkedDir(root, [...parts, `${slug}.cycles`], true), at = join(dest, String(folder));
         let old = null; try { old = lstatSync(at); } catch { /* none yet */ }
-        if (old) { if (old.isSymbolicLink() || !old.isDirectory()) throw new Error(`${cycle} is a link or not a folder, so nothing was written there.`); rmSync(at, { recursive: true, force: true }); }
+        if (old) {
+          if (old.isSymbolicLink() || !old.isDirectory()) throw new Error(`${cycle} is a link or not a folder, so nothing was written there.`);
+          if (build && existsOrLink(join(at, 'cycle.json')) && recordOf(join(at, 'cycle.json'))?.build !== build) throw new Error(`${cycle} belongs to another build, so it was not replaced.`);
+          rmSync(at, { recursive: true, force: true });
+        }
         mkdirSync(at);
         // only what this cycle made, from the private folder; a view that failed its check was not saved, so the list is what exists
         const copy = (from, to) => writeSafely(to, readFileSync(from));
@@ -148,7 +157,7 @@ export function cycleSteps({ engines, root, model: { dir, slug }, n, stage, note
           try { if (lstatSync(to).isSymbolicLink()) throw new Error(`${slug}.glb is a link, so it was not replaced.`); } catch (e) { if (e.code !== 'ENOENT') throw e; }
           copy(P(`${slug}.glb`), to);
         }
-        const record = { n, stage, note: st.notes.join(' - '), built: st.built, error: st.error, scores: st.scores, mean: st.mean, places: st.places, renders: st.renders, sheet: st.sheet, script: `${cycle}/${slug}.forma`,
+        const record = { n, ...(build ? { build } : {}), stage, note: st.notes.join(' - '), built: st.built, error: st.error, scores: st.scores, mean: st.mean, places: st.places, renders: st.renders, sheet: st.sheet, script: `${cycle}/${slug}.forma`,
           folder: at, glbSha256, background: typeof background === 'string' && background ? background : null, times: { build: st.times.build ?? 0, score: st.times.score ?? 0, render: st.times.render ?? 0 }, seconds: Math.round((Date.now() - started) / 100) / 10, at: new Date().toISOString() };
         writeSafely(join(at, 'cycle.json'), `${JSON.stringify(record, null, 2)}\n`);
         log(`cycle ${n}: ${st.built ? `built, mean ${st.mean ?? 'not scored'}` : 'the build failed'}\n`);

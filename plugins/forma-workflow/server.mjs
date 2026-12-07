@@ -33,6 +33,7 @@ const QUESTION = {
   finish: 'Finished: approve to finish, or send back with notes.',
 };
 const CHANGING = 'The build is changing: try again in a moment.', ENDED = 'The build has ended.', ENDED_PINS = 'The build has ended: pins go to a review instead.';
+const LATER_BUILD = 'Another build of this model came after this one: resume that one instead.';
 /** The final answer of a round or finish that was in flight when the workbench went away: the agent runs it again. */
 const RESTARTED = { ok: false, retry: true, error: 'The workbench restarted before this round ran: run it again.' };
 const fail = (code, text) => { throw Object.assign(new Error(text), { code }); };
@@ -131,13 +132,19 @@ export function activate(api) {
   const runOf = (b) => api.agents.running().find((r) => sameDir(r.jobDir, b.jobDir)) ?? null;
   /** A live agent in the build's job folder that is not one of this plugin's runs (from before a restart): { pid }, else null. */
   const staleOf = (b) => api.agents.staleRun?.(b.jobDir) ?? null;
-  /** Why the build cannot be resumed, or null when it can: its agent is gone, and it failed with cycles left or is still marked working. */
+  /** Another build of the same model folder that is open, or was made after `b`: its cycles go to the folders after b's, so b
+   *  going on would write over them. */
+  const laterBuild = (b) => buildIds().some((id) => { if (id === b.id) return false; let o; try { o = open(id); } catch { return false; }
+    if (o.job.model?.dir !== b.job.model?.dir) return false;
+    const at = (x) => String(x.job.createdAt ?? ''); return isOpen(o) || at(o) > at(b) || (at(o) === at(b) && o.id > b.id); });
+  /** Why the build cannot be resumed, or null when it can: its agent is gone, it failed with cycles left or is still marked
+   *  working, and it is the last build of its model. */
   function whyNotResume(b) {
     if (inFlight.has(b.id) || runOf(b)) return 'The agent of this build is running.';
     const stale = staleOf(b); if (stale) return `An agent from before the restart may still be running on this build (pid ${stale.pid}): wait for it to end, then resume.`;
-    if (b.state.state === 'failed') return left(b) > 0 ? null : 'No cycles are left: raise Max cycles first.';
-    if (b.state.state === 'working') return null;
-    return b.state.state === 'needs-input' ? 'This build is waiting for you: approve it or send it back.' : 'This build is done.';
+    if (b.state.state === 'failed') { if (left(b) <= 0) return 'No cycles are left: raise Max cycles first.'; }
+    else if (b.state.state !== 'working') return b.state.state === 'needs-input' ? 'This build is waiting for you: approve it or send it back.' : 'This build is done.';
+    return laterBuild(b) ? LATER_BUILD : null;
   }
   /** The cycle whose model the .glb no longer is (its SHA-256 is not the last built cycle's), else null. */
   function changedSince(b) {
@@ -219,7 +226,7 @@ export function activate(api) {
       // n counts this build's cycles; its folder comes after those an earlier build of the same model left
       const folder = (Number.isInteger(b.job.cycles.offset) ? b.job.cycles.offset : 0) + n; let record = null;
       const background = await backgroundWarning(b.refsDir);   // the references the cycle is scored against, as the user's step 3 check said them
-      const steps = cycleSteps({ engines: eng, root, model: b.job.model, n, folder, stage, note, signal: ac.signal, refsDir: b.refsDir, store: join(b.dir, 'cycles', String(n)), background }, (r) => { record = r; });
+      const steps = cycleSteps({ engines: eng, root, model: b.job.model, n, folder, stage, note, signal: ac.signal, refsDir: b.refsDir, store: join(b.dir, 'cycles', String(n)), background, build: b.id }, (r) => { record = r; });
       const run = await whenFree(`Build ${nameOf(b)}: cycle ${n}`, steps, b, ac.signal, say);
       say(`Cycle ${n}: building, scoring and rendering lit (the renders take minutes on the CPU).`);
       const job = await run.done;
@@ -378,11 +385,12 @@ export function activate(api) {
   routes.get('/builds', () => buildIds().flatMap((id) => { let b; try { b = open(id); } catch { return []; }
     const scored = b.cycles.filter((c) => isObj(c) && typeof c.mean === 'number').at(-1);
     return [{ id, name: nameOf(b), slug: b.job.model.slug, draft: b.job.draft?.slug ?? null, dir: b.job.model.dir, state: b.state.state, cycles: b.cycles.length, max: b.job.cycles.max, stage: b.state.stage, mean: scored ? scored.mean : null, changed: changedSince(b) }]; }));
-  // resumable: its agent is gone and it can go on (Resume); stale: the pid of an agent from before a restart still alive there
+  // resumable: its agent is gone and it can go on (Resume), else whyNot says why not; stale: the pid of an agent from before a
+  // restart still alive there
   routes.get('/build', ({ query }) => {
-    const b = open(String(query.id ?? '')), s = b.state, run = runOf(b), stale = staleOf(b);
+    const b = open(String(query.id ?? '')), s = b.state, run = runOf(b), stale = staleOf(b), why = whyNotResume(b);
     return { job: b.job, status: { state: s.state, stage: s.stage, question: s.question ?? null, summary: s.summary ?? null, cycles: b.cycles, updatedAt: s.updatedAt ?? null }, running: !!run, max: b.job.cycles.max, left: left(b),
-      runId: run ? run.runId : null, cycling: inFlight.has(b.id), final: s.final ?? null, resumable: !busy.has(b.id) && !whyNotResume(b), stale: stale ? stale.pid : null, changed: changedSince(b) };
+      runId: run ? run.runId : null, cycling: inFlight.has(b.id), final: s.final ?? null, resumable: !busy.has(b.id) && !why, whyNot: why, stale: stale ? stale.pid : null, changed: changedSince(b) };
   });
   // POST /build/resume { id }: a build whose agent is gone (failed with cycles left, or working with no live run) starts its agent again
   routes.post('/build/resume', ({ body = {} }) => changing(body.id, (b) => {
