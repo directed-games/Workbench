@@ -21,7 +21,8 @@ const remembered = (key) => { try { return localStorage.getItem(key) === '1'; } 
 const remember = (key, on) => { try { if (on) localStorage.setItem(key, '1'); else localStorage.removeItem(key); } catch { /* private window: not kept */ } };
 
 export function createBuildTab({ el, api, id, docId }) {
-  const file = (path) => `/api/p/${api.id}/build/file?id=${encodeURIComponent(id)}&path=${encodeURIComponent(path)}`;
+  // every picture and script comes from the workbench's own copies (by cycle and view, or the reference by name), never the model's folder
+  const file = (q) => `/api/p/${api.id}/build/file?id=${encodeURIComponent(id)}&${q}`;
   const post = (path, body) => api.fetch(path, { method: 'POST', body: JSON.stringify({ id, ...body }) });
   let data = null, sel = null, view = null, gone = false, acting = false, loadError = null;
   // replaceChildren writes a null as the text "null": the parts left out are dropped first
@@ -46,14 +47,15 @@ export function createBuildTab({ el, api, id, docId }) {
 
   const cycles = () => (data ? data.status.cycles.filter((c) => c && typeof c === 'object') : []);
   const model = () => data.job.model;
-  const refOf = (v) => (data.job.references || []).find((r) => r.endsWith(`/${v}.png`)) || null;
-  const renderOf = (c, v) => (Array.isArray(c.renders) ? c.renders.find((r) => r.endsWith(`/lit/${v}.png`)) : null) || null;
+  const refOf = (v) => ((data.job.references || []).some((r) => r.endsWith(`/${v}.png`)) ? file(`ref=${encodeURIComponent(v)}`) : null);
+  const renderOf = (c, v) => (Array.isArray(c.renders) && c.renders.some((r) => r.endsWith(`/lit/${v}.png`)) ? file(`cycle=${c.n}&view=${encodeURIComponent(v)}`) : null);
+  const sheetOf = (c) => (c.sheet ? file(`cycle=${c.n}&view=sheet`) : null), scriptOf = (c) => (c.script ? file(`cycle=${c.n}&view=script`) : null);
   /** The views a cycle can show, in order: the six sides that have a reference or a render, the hero, the compare sheet. */
   const viewsOf = (c) => (c.built === false ? [] : [...VIEWS.filter((v) => refOf(v) || renderOf(c, v)), ...(renderOf(c, 'hero') ? ['hero'] : []), ...(c.sheet ? ['sheet'] : [])]);
   /** A view's two pictures: the reference (the concept for the hero) and the cycle's lit render; the sheet is one picture. */
-  const pairOf = (c, v) => (v === 'sheet' ? { a: null, b: c.sheet ? { src: file(c.sheet), label: `compare sheet, cycle ${c.n}` } : null }
-    : { a: (v === 'hero' ? refOf('concept') : refOf(v)) && { src: file(v === 'hero' ? refOf('concept') : refOf(v)), label: v === 'hero' ? 'concept (reference)' : `${v}: reference` },
-      b: renderOf(c, v) && { src: file(renderOf(c, v)), label: `${v}: cycle ${c.n}, lit` } });
+  const pairOf = (c, v) => (v === 'sheet' ? { a: null, b: sheetOf(c) ? { src: sheetOf(c), label: `compare sheet, cycle ${c.n}` } : null }
+    : { a: (v === 'hero' ? refOf('concept') : refOf(v)) && { src: v === 'hero' ? refOf('concept') : refOf(v), label: v === 'hero' ? 'concept (reference)' : `${v}: reference` },
+      b: renderOf(c, v) && { src: renderOf(c, v), label: `${v}: cycle ${c.n}, lit` } });
   const btn = (text, onclick, { cls = '', disabled = false, title = '', label = '' } = {}) => attrs(h('button', { type: 'button', className: `nf-btn ${cls}`, textContent: text, onclick, disabled, title }), label ? { 'aria-label': label } : {});
 
   async function load() {
@@ -120,10 +122,11 @@ export function createBuildTab({ el, api, id, docId }) {
   function drawTop() {
     if (!data) { top.replaceChildren(h('p', { className: loadError ? 'fw-bad' : 'nf-muted', textContent: loadError ? `This build cannot be shown: ${loadError}` : 'Loading…' })); return; }
     const s = data.status, [word, cls] = STATE[s.state] || [s.state, 'failed'], all = cycles(), scored = all.filter((c) => typeof c.mean === 'number').at(-1), open = s.state === 'working' || s.state === 'needs-input';
+    const settable = open || s.state === 'failed';   // a failed build takes more cycles and the switch, for its Resume
     const name = data.job.draft?.name || model().slug;
-    const sw = h('input', { type: 'checkbox', checked: data.job.checkpoints === true, disabled: !open || acting,
+    const sw = h('input', { type: 'checkbox', checked: data.job.checkpoints === true, disabled: !settable || acting,
       onchange: (e) => act(() => post('/build/settings', { checkpoints: e.target.checked }), 'Stop at checkpoints') });
-    const max = h('input', { type: 'number', min: data.max, max: 60, step: 1, value: data.max, disabled: !open || acting, className: 'fw-max' });
+    const max = h('input', { type: 'number', min: data.max, max: 60, step: 1, value: data.max, disabled: !settable || acting, className: 'fw-max' });
     attrs(sw, { role: 'switch' }); attrs(max, { 'aria-label': 'Max cycles (can only be raised)' });
     max.onchange = () => { const v = Number(max.value); if (!Number.isInteger(v) || v <= data.max || v > 60) { toast(`Max cycles can only be raised, up to 60 (it is ${data.max}).`, 'warn'); max.value = data.max; return; } act(() => post('/build/settings', { max: v }), 'Max cycles'); };
     put(top,
@@ -136,11 +139,15 @@ export function createBuildTab({ el, api, id, docId }) {
         h('span', { className: 'grow' }),
         h('label', { className: 'fw-switch' }, sw, ' Stop at checkpoints'),
         h('label', { className: 'fw-switch' }, 'Max cycles ', max),
+        data.resumable ? btn('Resume', () => act(() => post('/build/resume', {}), 'Resume'), { cls: 'primary fw-resume', disabled: acting, title: 'Starts the agent again, with the brief and what happened so far; it carries on from the files', label: 'Resume the build: start the agent again' }) : null,
         btn('Agent output', () => api.commands.execute('core/show-agent', { runId: data.runId }), { disabled: !data.runId, title: data.runId ? 'The agent\'s words, live, in the Agent tab below' : 'No agent is running', label: 'Open the agent\'s output in the Agent tab' }),
         btn('Stop', async () => { if (await confirmDialog('Stop this build?', 'The agent is stopped, a cycle that is running is cut off, and the build ends as failed. Its cycles and model stay.', 'Stop it')) act(() => post('/build/stop', {}), 'Stop'); },
           { cls: 'danger', disabled: !open || acting, label: 'Stop the build' })),
       data.cycling ? h('p', { className: 'fw-wait', textContent: `Cycle ${all.length + 1} is running: building the script, scoring it and rendering it lit.` }) : null,
-      s.state === 'working' && !data.running && !data.cycling ? h('p', { className: 'nf-muted', textContent: 'Starting the agent…' }) : null,
+      // working with no agent: starting, an agent from before a restart, or gone (Resume)
+      s.state === 'working' && !data.running && !data.cycling ? h('p', { className: 'nf-muted', textContent: data.stale ? `An agent from before the restart may still be running on this build (pid ${data.stale}): wait for it to end, then resume.` : data.resumable ? 'The agent is not running: Resume starts it again.' : 'Starting the agent…' }) : null,
+      s.state === 'failed' && data.resumable ? h('p', { className: 'nf-muted', textContent: `${data.left} cycle${data.left === 1 ? ' is' : 's are'} left: Resume starts the agent again, carrying on from the files.` }) : null,
+      s.state === 'failed' && !data.resumable && data.left <= 0 ? h('p', { className: 'nf-muted', textContent: 'No cycles are left: raise Max cycles to resume it.' }) : null,
       s.summary && s.state !== 'needs-input' ? h('p', { className: s.state === 'failed' ? 'fw-bad' : 'fw-summary', textContent: s.summary }) : null);
   }
 
@@ -155,6 +162,9 @@ export function createBuildTab({ el, api, id, docId }) {
   const back = btn('Send back', () => act(async () => { if (more()) await post('/build/settings', { max: data.max + more() }); await post('/build/send-back', { notes: notes.value }); clear(); }, 'Send back'),
     { title: 'The agent does more of the same stage, with your notes', label: 'Send back: more of the same stage, with your notes' });
   const go = btn('Approve and go on', () => act(async () => { await post('/build/approve', { notes: notes.value, ...(more() ? { addCycles: more() } : {}) }); clear(); }, 'Approve'), { cls: 'primary', label: 'Approve and go on' });
+  /** What approving does now: Finish (no cycles left and none added, or the agent finished), Add cycles and go on, or Approve and go on. */
+  const goWord = () => { go.textContent = more() ? 'Add cycles and go on' : data && (data.left <= 0 || data.final === 'finish') ? 'Finish' : 'Approve and go on'; go.setAttribute('aria-label', go.textContent); };
+  add.oninput = goWord;
   ask.append(h('div', { className: 'fw-ask-line' }, q, notes, h('label', { className: 'fw-switch' }, 'Add cycles ', add), back, go), summary);
   const askKey = () => `${data.status.question}|${cycles().length}`;
   q.onclick = () => { if (ask.classList.contains('short')) { read.delete(askKey()); ask.classList.remove('short'); } else { read.add(askKey()); ask.classList.add('short'); } };
@@ -164,7 +174,7 @@ export function createBuildTab({ el, api, id, docId }) {
     const s = data.status;
     q.textContent = q.title = s.question || 'The build is waiting for you.';   // the whole question in the title too, for when it is one line
     summary.textContent = s.summary ? `The agent's summary: ${s.summary}` : ''; summary.hidden = !s.summary;
-    add.max = String(Math.max(0, 60 - data.max)); back.disabled = go.disabled = acting;
+    add.max = String(Math.max(0, 60 - data.max)); back.disabled = go.disabled = acting; goWord();
     ask.classList.toggle('short', read.has(askKey()));
   }
   /** The question has been read once the user goes on to the cycles (picks one, or steps through the views): its box becomes
@@ -176,7 +186,7 @@ export function createBuildTab({ el, api, id, docId }) {
     if (rows.has(c.n)) return rows.get(c.n);
     const failed = c.built === false, hero = renderOf(c, 'hero');
     const r = h('div', { className: `fw-cycle${failed ? ' failed' : ''}`, id: `fw-${docId}-c${c.n}`, title: failed ? `Build failed: ${firstLine(c.error) || 'no message'}` : firstLine(c.note) || '(no note)', onclick: () => choose(c.n) },
-      hero ? h('img', { src: file(hero), alt: '', loading: 'lazy', decoding: 'async' }) : h('div', { className: 'fw-thumb-none', textContent: failed ? '✕' : '–' }),
+      hero ? h('img', { src: hero, alt: '', loading: 'lazy', decoding: 'async' }) : h('div', { className: 'fw-thumb-none', textContent: failed ? '✕' : '–' }),
       h('div', { className: 'fw-cycle-text' },
         h('div', { className: 'fw-cycle-head' }, h('b', { textContent: `Cycle ${c.n}` })),
         h('div', { className: 'nf-muted', textContent: c.stage }),
@@ -219,14 +229,14 @@ export function createBuildTab({ el, api, id, docId }) {
 
   // ---- the selected cycle
   const scriptText = (path) => {
-    if (!scripts.has(path)) scripts.set(path, fetch(file(path)).then((r) => { if (!r.ok) throw new Error(`${r.status}`); return r.text(); }).catch((e) => { scripts.delete(path); throw e; }));
+    if (!scripts.has(path)) scripts.set(path, fetch(path).then((r) => { if (!r.ok) throw new Error(`${r.status}`); return r.text(); }).catch((e) => { scripts.delete(path); throw e; }));
     return scripts.get(path);
   };
   function diffView(c, before, slot) {
     const box = h('div', { className: 'fw-diff' }, h('p', { className: 'nf-muted', textContent: 'Comparing…' }));
     slot.failed = false;
     if (!c.script) { box.replaceChildren(h('p', { className: 'nf-muted', textContent: 'This cycle kept no script.' })); return box; }
-    Promise.all([scriptText(c.script), before?.script ? scriptText(before.script) : Promise.resolve('')]).then(([now, was]) => {
+    Promise.all([scriptText(scriptOf(c)), before?.script ? scriptText(scriptOf(before)) : Promise.resolve('')]).then(([now, was]) => {
       const a = was ? was.replace(/\r\n/g, '\n').split('\n') : [], b = now.replace(/\r\n/g, '\n').split('\n');
       if (a.length > MAX_DIFF_LINES || b.length > MAX_DIFF_LINES) { box.replaceChildren(h('p', { className: 'nf-muted', textContent: 'Too long to compare here.' })); return; }
       const d = lineDiff(a, b), changed = d.filter(([op]) => op !== ' ').length;
@@ -248,7 +258,9 @@ export function createBuildTab({ el, api, id, docId }) {
     return box;
   }
   const placeText = (p) => {
-    const at = Array.isArray(p.lo) && Array.isArray(p.hi) && typeof p.axes === 'string' ? ` at ${[...p.axes].map((ax, i) => `${ax} ${f3(p.lo[i])} to ${f3(p.hi[i])} m`).join(', ')}` : '';
+    // forma-ref gives the axes as a list (['y', 'z']); a string ('yz') reads the same
+    const axes = Array.isArray(p.axes) ? p.axes.map(String) : typeof p.axes === 'string' ? [...p.axes] : null;
+    const at = Array.isArray(p.lo) && Array.isArray(p.hi) && axes ? ` at ${axes.map((ax, i) => `${ax} ${f3(p.lo[i])} to ${f3(p.hi[i])} m`).join(', ')}` : '';
     return `${p.view}: ${p.kind === 'missing' ? 'missing' : 'extra'} material, ${typeof p.share === 'number' ? `${(p.share * 100).toFixed(1)}% of the view` : 'some'}${at}`;
   };
   /** A picture at its own size (the pane narrows it, nothing else) that opens the view whole; a failed one is made again next time. */
@@ -295,7 +307,8 @@ export function createBuildTab({ el, api, id, docId }) {
     const box = h('div', { className: 'fw-cycle-detail' },
       h('div', { className: 'fw-row' }, h('h3', { textContent: `Cycle ${c.n} · ${c.stage}` }),
         h('span', { className: failed ? 'fw-bad' : '', textContent: failed ? 'Build failed' : `Mean ${f3(c.mean)}` }),
-        h('span', { className: 'nf-muted', textContent: [typeof c.seconds === 'number' ? `${c.seconds} s` : '', c.at ? new Date(c.at).toLocaleString() : ''].filter(Boolean).join(' · ') }),
+        h('span', { className: 'nf-muted', textContent: [typeof c.seconds === 'number' ? `${c.seconds} s` : '', typeof c.times?.render === 'number' ? `renders ${c.times.render} s` : '', c.at ? new Date(c.at).toLocaleString() : ''].filter(Boolean).join(' · '),
+          title: c.times ? `build ${c.times.build} s, score ${c.times.score} s, lit renders ${c.times.render} s (seven views; on the CPU they take minutes)` : '' }),
         h('span', { className: 'grow' }), open),
       h('p', { className: 'fw-note', textContent: c.note || '(no note)' }),
       failed ? h('div', { className: 'fw-error' }, h('p', { className: 'fw-bad', textContent: `Forma refused the script: ${firstLine(c.error) || 'no message'}` }), h('pre', { className: 'fw-pre', textContent: c.error || '' })) : null,

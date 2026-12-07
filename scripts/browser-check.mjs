@@ -539,6 +539,19 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
       if (!kept) fail('a folded cycle list is remembered');
       await wb.locator('.fw-fold').click();
       if (!(await wb.locator('.fw-list').isVisible())) fail('the cycle list comes back');
+      // the approve button says what it does: cycles added → Add cycles and go on
+      const goText = () => wb.locator('.fw-ask .nf-btn.primary').textContent();
+      if ((await goText()) !== 'Approve and go on') fail(`with cycles left, the button reads Approve and go on (${await goText()})`);
+      await wb.locator('.fw-ask input[type=number]').fill('3'); await wb.locator('.fw-ask input[type=number]').dispatchEvent('input');
+      if ((await goText()) !== 'Add cycles and go on') fail(`with cycles added, the button reads Add cycles and go on (${await goText()})`);
+      await wb.locator('.fw-ask input[type=number]').fill(''); await wb.locator('.fw-ask input[type=number]').dispatchEvent('input');
+      // a build ended with cycles left (stopped here) offers Resume, and Max cycles stays open for it
+      const stopped = await wb.evaluate(async (f) => (await fetch('/api/p/nfgames.forma-workflow/build/stop', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: f.id }) })).status, fixture);
+      await wb.evaluate((f) => window.__workbench.commands.execute('nfgames.forma-workflow/open-build', { id: f.id, name: f.name }), fixture);
+      await wb.waitForFunction(() => document.querySelector('.fw-state')?.textContent === 'Failed' || !!document.querySelector('.fw-resume'), null, { timeout: 10000 }).catch(() => {});
+      const resumable = await wb.evaluate(() => ({ resume: !!document.querySelector('.fw-resume'), max: document.querySelector('.fw-top input.fw-max')?.disabled, starting: /Starting the agent/.test(document.querySelector('.fw-top').textContent), top: document.querySelector('.fw-top').textContent }));
+      console.log(`build tab, stopped (${stopped}): ${JSON.stringify(resumable)}`);
+      if (stopped !== 200 || !resumable.resume || resumable.max !== false || resumable.starting) fail('a build stopped with cycles left shows Resume, Max cycles open and no "Starting the agent…"');
     } catch (e) { fail(`Build in Forma: ${e.message}`); }
     await wb.close();
   }

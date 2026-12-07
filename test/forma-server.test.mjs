@@ -187,23 +187,29 @@ describe('Build in Forma', () => {
     assert.match(said(), /cycle 1 of 12, stage blockout, note: first masses/); assert.match(said(), /cycle 2 of 12/); assert.match(said(), /NEXT: continue/);
     assert.match(said(), new RegExp(`START in ${join(root, 'models', 'lantern').replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}`));
     assert.ok(existsSync(join(root, 'models', 'lantern', 'lantern.cycles', '2', 'cycle.json')));
+    // the round names the folder it kept the cycle in, and the sheet, the hero and the script by their whole paths
+    const kept = join(root, 'models', 'lantern', 'lantern.cycles', '1');
+    for (const s of [`kept in "${kept}"`, `sheet "${join(kept, 'compare', 'sheet.png')}"`, `hero "${join(kept, 'lit', 'hero.png')}"`, `script "${join(kept, 'lantern.forma')}"`]) assert.ok(said().includes(s), s);
+    assert.equal(b.status.cycles[0].folder, kept);
+    assert.deepEqual(Object.keys(b.status.cycles[0].times), ['build', 'score', 'render'], 'the record says how long each step took');
 
-    // the files of the build, and nothing else
-    const file = (p) => fetch(`${origin}${P}/build/file?id=${encodeURIComponent(id)}&path=${encodeURIComponent(p)}`);
-    const render = await file('models/lantern/lantern.cycles/1/lit/front.png');
+    // the files of the build, by cycle and view, from the workbench's own copies; nothing else
+    const file = (q) => fetch(`${origin}${P}/build/file?id=${encodeURIComponent(id)}&${q}`);
+    const render = await file('cycle=1&view=front');
     assert.equal(render.status, 200); assert.equal(render.headers.get('content-type'), 'image/png'); assert.equal(await render.text(), 'png');
-    assert.equal((await file('models/lantern/lantern.refs/front.png')).status, 200);
-    assert.equal((await file('models/lantern/lantern.cycles/2/lantern.forma')).status, 200);
-    for (const p of ['models/lantern/lantern.forma', 'models/lantern/lantern.cycles/1/cycle.json', 'models/lantern/lantern.cycles/../lantern.forma', 'models/lantern/lantern.cycles/1/../../../../outside.png',
-      '../outside.png', `.nfgames/builds/${id}/refs/front.png`, '.nfgames/drafts/lantern/concept.png', join(root, 'models', 'lantern', 'lantern.refs', 'front.png'), 'models/lantern/lantern.refs/.hidden.png',
-      'models/lantern/lantern.refs//front.png', 'models/lantern/lantern.refs\\front.png', 'models/lantern/lantern.cycles/9/lit/front.png'])
-      assert.equal((await file(p)).status, 404, p);
-    assert.equal((await fetch(`${origin}${P}/build/file?id=nobody&path=models/lantern/lantern.refs/front.png`)).status, 404);
+    assert.deepEqual(Buffer.from(await (await file('ref=front')).arrayBuffer()), PNG('front'));
+    assert.deepEqual(Buffer.from(await (await file('ref=concept')).arrayBuffer()), PNG('concept'));
+    assert.equal(await (await file('cycle=2&view=sheet')).text(), 'png');
+    assert.equal((await file('cycle=2&view=script')).status, 200);
+    for (const q of ['cycle=1&view=top', 'cycle=9&view=front', 'cycle=0&view=front', 'cycle=1.5&view=front', 'cycle=x&view=front', 'cycle=1&view=cycle.json', 'cycle=1&view=../../job', 'cycle=1',
+      'ref=refs', 'ref=../job', 'ref=three-quarter', 'path=models/lantern/lantern.cycles/1/lit/front.png', 'path=models/lantern/lantern.refs/front.png', ''])
+      assert.equal((await file(q)).status, 404, q);
+    assert.equal((await fetch(`${origin}${P}/build/file?id=nobody&ref=front`)).status, 404);
 
     // builds are listed by the plugin, and left out of the review jobs
     const list = (await get('/builds')).body;
     assert.ok(Array.isArray(list)); const row = list.find((x) => x.id === id);
-    assert.deepEqual({ ...row }, { id, name: 'Brass lantern', slug: 'lantern', draft: 'lantern', dir: 'models/lantern', state: 'failed', cycles: 2, max: 12, stage: 'blockout', mean: 0.7 });
+    assert.deepEqual({ ...row }, { id, name: 'Brass lantern', slug: 'lantern', draft: 'lantern', dir: 'models/lantern', state: 'failed', cycles: 2, max: 12, stage: 'blockout', mean: 0.7, changed: null });
     assert.ok(!(await (await fetch(`${origin}/api/reviews`)).json()).reviews.some((r) => r.id === id));
   });
 
@@ -216,6 +222,28 @@ describe('Build in Forma', () => {
     assert.equal(b.status.cycles[0].script, 'models/lantern/lantern.cycles/2/lantern.forma'); assert.equal(b.job.cycles.offset, 1);
     const note = (n) => JSON.parse(readFileSync(join(root, 'models', 'lantern', 'lantern.cycles', String(n), 'cycle.json'), 'utf8')).note;
     assert.equal(note(1), 'from the first build'); assert.equal(note(2), 'from the second build');
+    // the agent is told the real folder of its cycle 1, which is the model's folder 2, never the earlier build's 1
+    const real2 = join(root, 'models', 'lantern', 'lantern.cycles', '2');
+    assert.equal(b.status.cycles[0].folder, real2);
+    assert.ok(said().includes(`kept in "${real2}"`), said()); assert.ok(said().includes(`sheet "${join(real2, 'compare', 'sheet.png')}"`));
+    assert.ok(!said().includes(join(root, 'models', 'lantern', 'lantern.cycles', '1')), 'nothing points at the earlier build\'s folder');
+    // the Build tab shows this build's cycle 1 from its own copy
+    assert.equal((await fetch(`${origin}${P}/build/file?id=${second.id}&cycle=1&view=front`)).status, 200);
+  });
+
+  it('the pictures the user judges are the workbench\'s own copies: an agent that rewrites them after the round changes nothing', async () => {
+    const { id } = await start({ ...FORM, checkpoints: false }, [[{ write: 'a = box(1,1,1)\n' }, { round: 'blockout', note: 'one' }]]);
+    const b = await settled(id), c = b.status.cycles[0], at = join(root, 'models', 'lantern', 'lantern.cycles', '1'), m = join(root, 'models', 'lantern');
+    assert.match(c.glbSha256, /^[0-9a-f]{64}$/);
+    for (const f of [join(at, 'lit', 'front.png'), join(at, 'compare', 'sheet.png'), join(at, 'lantern.forma'), join(m, 'lantern.refs', 'front.png')]) writeFileSync(f, 'doctored');
+    const file = (q) => fetch(`${origin}${P}/build/file?id=${id}&${q}`).then((r) => r.text());
+    assert.equal(await file('cycle=1&view=front'), 'png'); assert.equal(await file('cycle=1&view=sheet'), 'png');
+    assert.equal(await file('cycle=1&view=script'), 'a = box(1,1,1)\n'); assert.equal(await file('ref=front'), PNG('front').toString());
+    // the model file: the build says when it is no longer what the last cycle made
+    const row = async () => (await get('/builds')).body.find((x) => x.id === id);
+    assert.equal((await row()).changed, null);
+    writeFileSync(join(m, 'lantern.glb'), 'GLB: made by hand');
+    assert.equal((await row()).changed, 1);
   });
 
   it('a planted folder with a huge number in .cycles does not push the numbering past 1e6', async () => {
@@ -478,6 +506,46 @@ describe('Build in Forma', () => {
     const next = await call('cycle', { job: id, stage: 'parts', note: 'x' });
     assert.equal(next.status, 200, JSON.stringify(next.body)); assert.deepEqual(next.body.result.pins.map((x) => x.note), ['added while it restarts']);
     assert.equal((await post('/build/stop', { id })).status, 200); await stopped(id);
+  });
+
+  it('a build failed by a restart resumes; one whose agent died with the workbench is failed on start, not left starting forever', async () => {
+    const { id, runId } = await start(FORM, [[{ round: 'blockout', note: 'before the restart' }, { hold: true }], [{ round: 'blockout', note: 'after the restart' }]]);
+    const jobDir = join(reviews, id);
+    await until(async () => (await build(id)).status.cycles.length === 1, 'the first round');
+    // the workbench goes away and its agent with it, and nothing hears the run end; a crash leaves run.json naming a dead process
+    await host.server.plugins.deactivate('nfgames.forma-workflow');
+    real.stop(runId); await until(() => !real.running().some((r) => r.runId === runId), 'the agent to end');
+    writeFileSync(join(jobDir, 'run.json'), JSON.stringify({ runId: 'gone', agent: 'fake', pid: 2147483646, startedAt: 1 }));
+    const b = await build(id);                                          // the plugin starts again
+    assert.equal(b.status.state, 'failed'); assert.match(b.status.summary, /restarted/); assert.equal(b.running, false); assert.equal(b.resumable, true);
+    const before = launches.length;
+    const r = await post('/build/resume', { id });
+    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.ok(r.body.runId); assert.equal(launches.length, before + 1);
+    const again = await post('/build/resume', { id });
+    assert.equal(again.status, 409, 'a build whose agent runs is not resumed'); assert.equal((await build(id)).resumable, false);
+    const brief = readFileSync(join(jobDir, 'brief.md'), 'utf8');
+    assert.ok(brief.includes(`round ${id} --stage <stage>`), 'the brief again');
+    assert.match(brief, /The last run stopped \(The agent stopped before finishing: the workbench restarted while it ran\.\)\. Carry on with blockout from the files\./);
+    assert.ok(brief.includes(`1  blockout  mean 0.700  before the restart  (in "${join(root, 'models', 'lantern', 'lantern.cycles', '1')}")`), 'each cycle with its folder');
+    const after = await settled(id);
+    assert.deepEqual(after.status.cycles.map((c) => c.note), ['before the restart', 'after the restart']);
+  });
+
+  it('something in the way in the job folder is a 409 in plain words, and the plugin stays on', async () => {
+    const { id } = await start(FORM, [[{ round: 'blockout' }, { round: 'parts' }]]);
+    assert.equal((await settled(id)).status.state, 'needs-input');
+    const jobDir = join(reviews, id);
+    rmSync(join(jobDir, 'brief.md'), { force: true }); mkdirSync(join(jobDir, 'brief.md'));
+    const r = await post('/build/approve', { id });
+    assert.equal(r.status, 409, JSON.stringify(r.body)); assert.match(r.body.error, /^Something is in the way in the job folder \(brief\.md is a folder\): remove it and try again\.$/);
+    assert.equal((await build(id)).status.state, 'needs-input', 'nothing was changed');
+    mkdirSync(join(jobDir, 'pin-1.png'));
+    const p = await post('/build/pins', { id, pins: [PIN('x')] });
+    assert.equal(p.status, 409, JSON.stringify(p.body)); assert.match(p.body.error, /pin-1\.png is a folder/);
+    const plugin = (await (await fetch(`${origin}/api/plugins`)).json()).plugins.find((x) => x.id === 'nfgames.forma-workflow');
+    assert.equal(plugin.state, 'active', 'the plugin is still on');
+    rmSync(join(jobDir, 'brief.md'), { recursive: true });
+    assert.equal((await post('/build/stop', { id })).status, 200);
   });
 
   it('setup is a page route: the default agent gets FOR-AGENTS.md in the model-workflow folder, one run at a time', async () => {

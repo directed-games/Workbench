@@ -25,7 +25,7 @@ my-plugin/
   "id": "studio.terrain-tools",            // lower case, reverse-domain style; namespaces everything the plugin adds
   "name": "Terrain tools",
   "version": "1.2.0",                       // x.y.z
-  "engines": { "nfgames": "^1.0.0" },       // the plugin API it needs (this editor: 1.2.2); otherwise it stays off
+  "engines": { "nfgames": "^1.0.0" },       // the plugin API it needs (this editor: 1.2.3); otherwise it stays off
   "server": "server.mjs",                   // optional, a path inside the folder
   "web": "web/index.js",                    // optional
   "touches": {                              // shown when the user is asked to trust it
@@ -67,7 +67,7 @@ export function deactivate() {}   // optional
 | `jobs.run(label, steps)` | one job (the editor runs one at a time); a step is `{ label, run: async (log) => … }` or `{ label, command: [program, …args] }` with the program in `touches.commands`. Returns `{ job, done }` |
 | `routes.get(path, fn)`, `.post(path, fn, { limit })` | served at `/api/p/<id><path>`; `fn({ query, body })` returns JSON. A POST's JSON body is at most 2 MB, or `limit` bytes when the route gives one (since 1.2.2; a whole number up to 64 MB); a larger body is refused with 413 before `fn` runs. To refuse, throw an error whose `code` is 400 to 499: the page gets that status and `{ error }` (and `needsConfirm: true` when the error has it). Any other throw counts as the plugin failing and turns it off |
 | `routes.file(rel)` | for a route to return: the project file itself, sent as an image (`.png`, `.jpg`, `.webp`), JSON or text, anything else as bytes to save; a missing file is a 404 (since 1.1.0) |
-| `agents.list()`, `.defaultAgent()`, `.launch(options)`, `.stop(runId)`, `.running()`, `.touch(runId)`, `.onExit(fn)` | since 1.2.0: start a coding agent headless on a job folder of the reviews folder; see [Agents](#agents) below |
+| `agents.list()`, `.defaultAgent()`, `.launch(options)`, `.stop(runId)`, `.running()`, `.touch(runId)`, `.staleRun(jobDir)`, `.onExit(fn)` | since 1.2.0: start a coding agent headless on a job folder of the reviews folder; see [Agents](#agents) below |
 | `events.emit(name, data)` | to the page's live stream, as `<id>/<name>` |
 | `hooks.on(name, fn)` | `check` (warnings for Problems: `[{ kind, text, sel, at }]`), `validate` (errors that stop a save) |
 | `settings.get(key)`, `.set(key, value)` | its settings, with the manifest's defaults |
@@ -101,6 +101,11 @@ stops it.
 - **`running()`** → this plugin's own live runs: `[{ runId, agent, jobDir, pid, startedAt, label }]`.
 - **`touch(runId)`** → `true` when the run is live: marks it as active, for a run that waits on the workbench (in a
   request, say) and prints nothing meanwhile.
+- **`staleRun(jobDir)`** → since 1.2.3: `{ pid }` of a live agent in `jobDir` that is not one of this plugin's runs (a
+  `run.json` from before a restart naming a live process, or a run of another load of the plugin), else `null`. A
+  `run.json` whose process is gone is not one: a job left `working` with neither this nor a run of its own lost its agent.
+  `launch` refuses a file it cannot write in the job folder (a folder where `brief.md` goes, say) with a 409 in plain
+  words, since 1.2.3.
 - **`onExit(fn)`** → `{ dispose }`: `fn({ runId, agent, jobDir, code, reason, lastLines, idleMs })` after any run ends
   (not only this plugin's). `reason` is `exit` (it ended by itself; `code` is its exit code), `stopped`, `idle`, or
   `closed` (the editor closed); `lastLines` are its last 40 readable lines. Undone when the plugin unloads.

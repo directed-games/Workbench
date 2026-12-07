@@ -11,11 +11,12 @@
 // An agent's request is about the build of the job folder it was written in (the request loop says which), whatever its
 // input names; a build agent is granted only the cycle and finish actions. That holds an agent that keeps to its folders
 // (a confined one); an unconfined agent can write anywhere, as the agent picker warns.
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { EDITOR_ROOT } from '../../src/project.mjs';
 import { LIMITS, checkPins, jobId, stoppedSummary } from '../../src/reviews.mjs';
-import { writeSafely } from '../../src/requests.mjs';
+import { inTheWay, writeSafely } from '../../src/requests.mjs';
 import { writeStatus } from '../../src/matchloop.mjs';
 import { findEngines, mcpServers } from './engines.mjs';
 import { STAGES, checkedDir, cycleSteps, decide } from './cycle.mjs';
@@ -33,6 +34,17 @@ const fail = (code, text) => { throw Object.assign(new Error(text), { code }); }
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const json = (v) => `${JSON.stringify(v, null, 2)}\n`;
 const q = (p) => `"${p}"`;
+const firstLine = (t) => String(t ?? '').split(/\r?\n/).map((x) => x.trim()).find(Boolean) || '';
+const LIT = ['front', 'back', 'left', 'right', 'top', 'bottom', 'hero'], REFS = ['front', 'back', 'left', 'right', 'top', 'bottom', 'concept'];
+/** A plain file's SHA-256, worked out again only when its size or modified time changes; null when it is not a plain file. */
+const hashes = new Map();
+function sha256Of(file) {
+  let s; try { s = lstatSync(file); } catch { return null; }
+  if (!s.isFile() || s.isSymbolicLink()) return null;
+  const key = `${file}|${s.size}|${s.mtimeMs}`;
+  if (!hashes.has(key)) { if (hashes.size > 64) hashes.clear(); try { hashes.set(key, createHash('sha256').update(readFileSync(file)).digest('hex')); } catch { return null; } }
+  return hashes.get(key);
+}
 /** The setup instructions an agent is given: the workbench's FOR-AGENTS.md (FORMA_SETUP_FILE names another; the env name is for the tests). */
 const setupFile = () => process.env.FORMA_SETUP_FILE || join(EDITOR_ROOT, 'FOR-AGENTS.md');
 /** A JSON file's value when it is a plain file (never through a link) of at most `max` bytes, else null. */
@@ -110,6 +122,22 @@ export function activate(api) {
     return { ...p, ...(p.screenshot !== undefined ? { screenshot: abs(p.screenshot) } : {}), ...(Array.isArray(p.refs) ? { refs: p.refs.map(abs) } : {}) }; });
 
   const runOf = (b) => api.agents.running().find((r) => sameDir(r.jobDir, b.jobDir)) ?? null;
+  /** A live agent in the build's job folder that is not one of this plugin's runs (from before a restart): { pid }, else null. */
+  const staleOf = (b) => api.agents.staleRun?.(b.jobDir) ?? null;
+  /** Why the build cannot be resumed, or null when it can: its agent is gone, and it failed with cycles left or is still marked working. */
+  function whyNotResume(b) {
+    if (inFlight.has(b.id) || runOf(b)) return 'The agent of this build is running.';
+    const stale = staleOf(b); if (stale) return `An agent from before the restart may still be running on this build (pid ${stale.pid}): wait for it to end, then resume.`;
+    if (b.state.state === 'failed') return left(b) > 0 ? null : 'No cycles are left: raise Max cycles first.';
+    if (b.state.state === 'working') return null;
+    return b.state.state === 'needs-input' ? 'This build is waiting for you: approve it or send it back.' : 'This build is done.';
+  }
+  /** The cycle whose model the .glb no longer is (its SHA-256 is not the last built cycle's), else null. */
+  function changedSince(b) {
+    const last = [...b.cycles].reverse().find((c) => isObj(c) && c.built !== false && typeof c.glbSha256 === 'string');
+    if (!last) return null;
+    return sha256Of(join(root, ...b.job.model.dir.split('/'), `${b.job.model.slug}.glb`)) === last.glbSha256 ? null : last.n;
+  }
   /** A cycle waiting on the workbench prints nothing: its run is marked active so the idle limit leaves it alone. */
   const touch = (b) => { const r = runOf(b); if (r) api.agents.touch(r.runId); };
   /** Starts the build's agent: in the model's folder, given only the job folder, allowed the cycle and finish actions without asking. */
@@ -145,7 +173,7 @@ export function activate(api) {
       if (gone.length) fail(409, `The engines are not ready, so the round did not run: ${gone.map((m) => m.text).join('; ')}.`);
       // n counts this build's cycles; its folder comes after those an earlier build of the same model left
       const n = b.cycles.length + 1, folder = (Number.isInteger(b.job.cycles.offset) ? b.job.cycles.offset : 0) + n; let record = null;
-      const steps = cycleSteps({ engines: eng, root, model: b.job.model, n, folder, stage, note, signal: ac.signal, refsDir: b.refsDir }, (r) => { record = r; });
+      const steps = cycleSteps({ engines: eng, root, model: b.job.model, n, folder, stage, note, signal: ac.signal, refsDir: b.refsDir, store: join(b.dir, 'cycles', String(n)) }, (r) => { record = r; });
       const run = await whenFree(`Build ${nameOf(b)}: cycle ${n}`, steps, b, ac.signal), job = await run.done;
       if (ac.signal.aborted) throw new Error(String(ac.signal.reason));
       if (!record) throw new Error(`cycle ${n} could not run: ${job.log.trim().split('\n').slice(-3).join(' ')}`);
@@ -180,14 +208,16 @@ export function activate(api) {
   /** Starts the agent again on a build that waited: the brief again (a new run remembers nothing), then what happened and what
    *  the user said. A run still alive there (told to exit at the checkpoint, but lingering) is stopped first, and the new one
    *  starts when it has ended: the answer is then { resuming: true } and the hold is kept until that start. The brief is written
-   *  as the run starts, with the pins unread then; only those are marked read, so a pin placed while it starts waits for a round. */
-  async function resume(b, { approved, notes = '', max, more = 0 }) {
+   *  as the run starts, with the pins unread then; only those are marked read, so a pin placed while it starts waits for a round.
+   *  `stopped` (why the last run ended) resumes a build whose agent is gone instead of one that waits for the user. */
+  async function resume(b, { approved, notes = '', max, more = 0, stopped = null }) {
     const eng = await engines(), job = max !== undefined && max !== b.job.cycles.max ? { ...b.job, cycles: { ...b.job.cycles, max } } : b.job;
     const start = async () => {
       const now = open(b.id), prev = { job: now.job, state: now.state };
-      if (now.state.state !== 'needs-input') fail(409, 'This build is not waiting for you.');
+      if (stopped === null && now.state.state !== 'needs-input') fail(409, 'This build is not waiting for you.');
+      if (stopped !== null) { const why = whyNotResume(now); if (why) fail(409, why); }
       const pins = unreadPins(now);
-      const brief = `${briefText(job, { root, editorRoot: EDITOR_ROOT, jobDir: now.jobDir, engines: eng })}\n\n${resumeText(job, { cycles: now.cycles, stage: now.state.stage }, { approved, notes, pins, jobDir: now.jobDir, more })}`;
+      const brief = `${briefText(job, { root, editorRoot: EDITOR_ROOT, jobDir: now.jobDir, engines: eng })}\n\n${resumeText(job, { cycles: now.cycles, stage: now.state.stage }, { approved, notes, pins, jobDir: now.jobDir, more, stopped })}`;
       if (job !== b.job) saveJob(now, job);
       const saved = save(now, { stage: now.state.stage, state: 'working' });   // before the start: the agent's first round must find the build working
       try { const { runId } = await launch(now, brief, eng); markPinsRead(now, pins); return runId; }
@@ -220,6 +250,13 @@ export function activate(api) {
     return resume(b, { approved: true, notes: said, max, more: b.state.final ? add : 0 });
   }
 
+  // Every route answers a thing in the way (a folder where the job folder needs a file, a link) as a 409 in plain words: an
+  // uncoded throw from a route turns the whole plugin off, and an agent can leave anything in its job folder.
+  const where = (e) => { const f = typeof e?.dest === 'string' ? e.dest : e?.path, r = typeof f === 'string' ? relative(reviewsDir, f) : '';
+    return [...(r && !r.startsWith('..') && !isAbsolute(r) ? [[join(reviewsDir, r.split(sep)[0]), 'the job folder']] : []), [root, 'the project']]; };
+  const guard = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { throw inTheWay(e, where(e)); } };
+  const routes = { get: (p, fn) => api.routes.get(p, guard(fn)), post: (p, fn, o) => api.routes.post(p, guard(fn), o) };
+
   api.services.provide('forma', 'status', async () => {
     const e = await engines(), missing = new Map(e.missing.map((m) => [m.id, m]));
     const known = [['forma', 'Forma is built'], ['formaRef', 'forma-ref (the reference checker) is built'], ['jolteon', `Jolteon (the renderer) is built${e.jolteonGpu ? ', for the GPU' : ''}`],
@@ -244,7 +281,7 @@ export function activate(api) {
   // POST /setup (the page only, never an agent's request): the default agent follows FOR-AGENTS.md in the model-workflow folder (it
   // clones and builds the engines there), from a job folder of kind 'setup', with no services granted; one at a time
   const setupLive = () => api.agents.running().some((r) => plainJson(join(r.jobDir, 'job.json'))?.kind === 'setup');
-  api.routes.post('/setup', async () => {
+  routes.post('/setup', async () => {
     if (settingUp || setupLive()) fail(409, 'The engines are already being set up: wait for that run to end, or stop it.');
     let words; try { words = readFileSync(setupFile(), 'utf8'); } catch { fail(400, 'The setup instructions (FOR-AGENTS.md) are not in the workbench folder, so there is nothing to give an agent. Update the workbench, or set up the engines by hand.'); }
     settingUp = true;
@@ -262,7 +299,7 @@ export function activate(api) {
   });
 
   // POST /build { slug, form }: checks the engines, checks the draft's views, makes the build and starts the agent
-  api.routes.post('/build', async ({ body = {} }) => {
+  routes.post('/build', async ({ body = {} }) => {
     if (typeof body.slug !== 'string' || !SLUG.test(body.slug)) fail(400, 'No such draft.');
     if (!isObj(body.form)) fail(400, 'The form is missing.');
     const form = checkForm({ cycles: api.settings.get('cycles'), checkpoints: api.settings.get('checkpoints'), ...body.form });
@@ -281,29 +318,39 @@ export function activate(api) {
       let names = []; try { names = readdirSync(join(root, ...b.job.model.dir.split('/'), `${b.job.model.slug}.cycles`)); } catch { /* none yet */ }
       const offset = Math.max(0, ...names.filter((x) => /^\d{1,7}$/.test(x)).map(Number).filter((n) => n <= 1e6));
       if (offset) saveJob(b, { ...b.job, cycles: { ...b.job.cycles, offset } });
+      busy.add(b.id);                                                   // held while the agent starts: it is starting, not resumable
       save(b, { stage: STAGES[0], state: 'working' }, []);
       const { runId } = await launch(b, b.job.brief, eng); return { id: b.id, runId };
     } catch (e) { rmSync(b.jobDir, { recursive: true, force: true }); rmSync(b.dir, { recursive: true, force: true }); throw e; }   // not started: no build waits for nobody
+    finally { busy.delete(b.id); }
   });
-  api.routes.get('/builds', () => buildIds().flatMap((id) => { let b; try { b = open(id); } catch { return []; }
+  // changed: the cycle whose model <slug>.glb no longer is (something else wrote it since), else null
+  routes.get('/builds', () => buildIds().flatMap((id) => { let b; try { b = open(id); } catch { return []; }
     const scored = b.cycles.filter((c) => isObj(c) && typeof c.mean === 'number').at(-1);
-    return [{ id, name: nameOf(b), slug: b.job.model.slug, draft: b.job.draft?.slug ?? null, dir: b.job.model.dir, state: b.state.state, cycles: b.cycles.length, max: b.job.cycles.max, stage: b.state.stage, mean: scored ? scored.mean : null }]; }));
-  api.routes.get('/build', ({ query }) => {
-    const b = open(String(query.id ?? '')), s = b.state, run = runOf(b);
+    return [{ id, name: nameOf(b), slug: b.job.model.slug, draft: b.job.draft?.slug ?? null, dir: b.job.model.dir, state: b.state.state, cycles: b.cycles.length, max: b.job.cycles.max, stage: b.state.stage, mean: scored ? scored.mean : null, changed: changedSince(b) }]; }));
+  // resumable: its agent is gone and it can go on (Resume); stale: the pid of an agent from before a restart still alive there
+  routes.get('/build', ({ query }) => {
+    const b = open(String(query.id ?? '')), s = b.state, run = runOf(b), stale = staleOf(b);
     return { job: b.job, status: { state: s.state, stage: s.stage, question: s.question ?? null, summary: s.summary ?? null, cycles: b.cycles, updatedAt: s.updatedAt ?? null }, running: !!run, max: b.job.cycles.max, left: left(b),
-      runId: run ? run.runId : null, cycling: inFlight.has(b.id), final: s.final ?? null };
+      runId: run ? run.runId : null, cycling: inFlight.has(b.id), final: s.final ?? null, resumable: !busy.has(b.id) && !whyNotResume(b), stale: stale ? stale.pid : null, changed: changedSince(b) };
   });
-  api.routes.post('/build/approve', ({ body = {} }) => changing(body.id, (b) => approve(b, { notes: body.notes, addCycles: body.addCycles })));
-  api.routes.post('/build/send-back', ({ body = {} }) => changing(body.id, (b) => {
+  // POST /build/resume { id }: a build whose agent is gone (failed with cycles left, or working with no live run) starts its agent again
+  routes.post('/build/resume', ({ body = {} }) => changing(body.id, (b) => {
+    const why = whyNotResume(b); if (why) fail(409, why);
+    return resume(b, { stopped: b.state.state === 'failed' ? firstLine(b.state.summary) || 'it ended' : 'its agent was no longer running' });
+  }));
+  routes.post('/build/approve', ({ body = {} }) => changing(body.id, (b) => approve(b, { notes: body.notes, addCycles: body.addCycles })));
+  routes.post('/build/send-back', ({ body = {} }) => changing(body.id, (b) => {
     mustWait(b);
     const notes = text(body.notes, 'Notes');
     if (left(b) <= 0) fail(409, 'No cycles are left: add cycles first, or approve to finish.');
     return resume(b, { approved: false, notes });
   }));
-  // POST /build/settings { id, checkpoints?, max? }: both copies of the job; checkpoints switched off while the build waits approves it
-  api.routes.post('/build/settings', ({ body = {} }) => changing(body.id, async (b) => {
+  // POST /build/settings { id, checkpoints?, max? }: both copies of the job; checkpoints switched off while the build waits approves it.
+  // A failed build takes them too, for its Resume.
+  routes.post('/build/settings', ({ body = {} }) => changing(body.id, async (b) => {
     const { checkpoints, max } = body;
-    if (!isOpen(b)) fail(409, ENDED);
+    if (!isOpen(b) && b.state.state !== 'failed') fail(409, ENDED);
     if (checkpoints !== undefined && typeof checkpoints !== 'boolean') fail(400, 'Stop at checkpoints must be on or off.');
     if (max !== undefined && (!Number.isInteger(max) || max < 1 || max > 60)) fail(400, 'Cycles must be between 1 and 60.');
     if (max !== undefined && max < b.cycles.length) fail(400, `Cycles cannot be fewer than the ${b.cycles.length} already used.`);
@@ -315,7 +362,7 @@ export function activate(api) {
     return r?.keep ? { keep: true, answer: { ...r.answer, job: b.job } } : { ...r, job: b.job };
   }));
   // POST /build/stop { id }: the round in flight is stopped, the agent with it, and the build fails
-  api.routes.post('/build/stop', ({ body = {} }) => changing(body.id, (b) => {
+  routes.post('/build/stop', ({ body = {} }) => changing(body.id, (b) => {
     if (!isOpen(b)) fail(409, ENDED);
     inFlight.get(b.id)?.abort('stopped by the user');
     const r = runOf(b); if (r) api.agents.stop(r.runId);
@@ -325,7 +372,7 @@ export function activate(api) {
   // POST /build/pins { id, pins, note }: the viewer's pins on a model being built go to its build, not to a new review: checked as a
   // review's are, appended to <jobDir>/pins.json unread (numbered after the highest there) with their screenshots beside it; the
   // next round prints them. The job folder is the agent's: pins.json is read only when it is a plain file, and nothing is written through a link.
-  api.routes.post('/build/pins', ({ body = {} }) => {
+  routes.post('/build/pins', ({ body = {} }) => {
     const b = open(String(body.id ?? ''));
     if (!isOpen(b)) fail(409, ENDED_PINS);
     const note = text(body.note, 'The note').trim(), list = body.pins === undefined || body.pins === null ? [] : body.pins;
@@ -344,20 +391,24 @@ export function activate(api) {
   }, { limit: LIMITS.body });
   // GET /setup/instructions: FOR-AGENTS.md as text, for the page to copy; { text: null, missing } while it is not in the
   // workbench folder (an answer, not a 404: the page asks for it every time step 3 shows, and a 404 is a console error)
-  api.routes.get('/setup/instructions', () => {
+  routes.get('/setup/instructions', () => {
     try { return { text: readFileSync(setupFile(), 'utf8') }; } catch { return { text: null, missing: 'Setup instructions are not installed yet.' }; }
   });
 
-  // GET /build/file ?id=&path=: a PNG or a .forma under the build's <slug>.cycles/ or <slug>.refs/, by its path from the project; no link anywhere on the way
-  api.routes.get('/build/file', ({ query }) => {
-    const b = open(String(query.id ?? '')), path = String(query.path ?? ''), m = b.job.model, notHere = () => fail(404, 'Not here.');
-    const base = [`${m.dir}/${m.slug}.cycles/`, `${m.dir}/${m.slug}.refs/`].find((p) => path.startsWith(p));
-    if (!base || !/\.(png|forma)$/i.test(path)) notHere();
-    const rest = path.slice(base.length).split('/');
-    if (!rest.every((s) => /^[A-Za-z0-9_ -][A-Za-z0-9._ -]*$/.test(s))) notHere();   // no empty part, none starting with a dot, no separator of another kind
-    try { const dir = checkedDir(root, [...base.slice(0, -1).split('/'), ...rest.slice(0, -1)], false), s = dir && lstatSync(join(dir, rest.at(-1))); if (!s || !s.isFile() || s.isSymbolicLink()) notHere(); }
-    catch (e) { if (e.code === 404) throw e; notHere(); }
-    return api.routes.file(path);
+  // GET /build/file ?id=&cycle=<n>&view=<front…bottom|hero|sheet|script>, or ?id=&ref=<front…bottom|concept>: a picture or the
+  // script from the workbench's own copies (.nfgames/builds/<id>/), never the model's folder, which the agent can rewrite
+  routes.get('/build/file', ({ query }) => {
+    const b = open(String(query.id ?? '')), notHere = () => fail(404, 'Not here.');
+    let parts = null;
+    if (query.ref !== undefined && query.cycle === undefined) { const v = String(query.ref); if (REFS.includes(v)) parts = ['refs', `${v}.png`]; }
+    else if (query.cycle !== undefined) {
+      const n = String(query.cycle), v = String(query.view ?? ''), recorded = /^[1-9]\d{0,5}$/.test(n) && b.cycles.some((c) => isObj(c) && c.n === Number(n));
+      if (recorded) parts = v === 'sheet' ? ['cycles', n, 'compare', 'sheet.png'] : v === 'script' ? ['cycles', n, `${b.job.model.slug}.forma`] : LIT.includes(v) ? ['cycles', n, 'lit', `${v}.png`] : null;
+    }
+    if (!parts) notHere();
+    const file = join(b.dir, ...parts);
+    try { const s = lstatSync(file); if (!s.isFile() || s.isSymbolicLink()) notHere(); } catch (e) { if (e.code === 404) throw e; notHere(); }
+    return api.routes.file(relative(root, file).split(sep).join('/'));
   });
 
   // A run that ends while its build works (it exited, was idle, or the workbench closed) leaves the build failed; a round still
@@ -371,9 +422,10 @@ export function activate(api) {
     inFlight.get(b.id)?.abort('the agent stopped');
     save(b, { stage: b.state.stage, state: 'failed', summary: stoppedSummary(end) });
   });
-  // a build still working with no run in its job folder lost its agent while this plugin was not running (a restart)
+  // a build still working with no live agent in its job folder lost it while this plugin was not running (a restart, a crash):
+  // a run.json left behind does not count unless its process is alive. It is failed, which a Resume carries on from.
   for (const id of buildIds()) {
-    try { const b = open(id); if (b.state.state === 'working' && !existsSync(join(b.jobDir, 'run.json'))) save(b, { stage: b.state.stage, state: 'failed', summary: stoppedSummary({ reason: 'restart' }) }); }
+    try { const b = open(id); if (b.state.state === 'working' && !runOf(b) && !staleOf(b)) save(b, { stage: b.state.stage, state: 'failed', summary: stoppedSummary({ reason: 'restart' }) }); }
     catch { /* not a build */ }
   }
   // turned off, or the workbench closing: every round in flight stops

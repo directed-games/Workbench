@@ -142,6 +142,11 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
         onExit: (fn) => own(agents.onExit(fn)),   // undone when the plugin is unloaded; returns { dispose }
         running: () => agents.running().filter((r) => rec.runs.has(r.runId)),   // this plugin's own live runs
         touch: (runId) => agents.touch(runId),   // marks a run as active (it is waiting on the workbench), so the idle limit does not stop it
+        // { pid } of a live agent in `jobDir` that is not one of this plugin's runs (one from before a restart, named in its
+        // run.json, or a run launched before this plugin was loaded again), else null; a run.json whose process is gone is not one
+        staleRun: (jobDir) => { const key = (d) => { const r = resolve(String(d)); return process.platform === 'win32' ? r.toLowerCase() : r; };
+          const other = agents.running().find((r) => !rec.runs.has(r.runId) && key(r.jobDir) === key(jobDir));
+          return other ? { pid: other.pid } : (agents.staleRun?.(jobDir) ?? null); },
         // a run may only work in a job folder of the project's reviews folder (resolved; the boundary is a path separator)
         launch: async (opts = {}) => {
           const norm = (x) => { const r = resolve(String(x)); return process.platform === 'win32' ? r.toLowerCase() : r; }, top = norm(project.reviewsDir), dir = typeof opts.jobDir === 'string' && opts.jobDir ? norm(opts.jobDir) : null;

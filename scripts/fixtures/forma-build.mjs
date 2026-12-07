@@ -2,6 +2,7 @@
 // of it with two cycles, waiting at a checkpoint, as the workbench leaves them on disk. The pictures are drawn here (a small
 // PNG writer, no dependency): a hull's outline for each reference view, the same shape shaded for each lit render.
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { newDraft, startRound, settleRound, pickConcept, approveConcept, viewPrompt, pickView, approveViews } from '../../plugins/model-maker/draft.mjs';
@@ -71,20 +72,25 @@ export function writeFormaFixture(root, { reviews = '.review' } = {}) {
   put(`.nfgames/drafts/${slug}/draft.json`, `${JSON.stringify(d, null, 2)}\n`); put(`.nfgames/drafts/${slug}/concept.png`, ref('concept'));
   for (const v of d.views.list) put(`.nfgames/drafts/${slug}/views/${v}.png`, ref(v));
 
-  // the build: the model's folder with its references and two cycles, the workbench's own record, and the job folder
-  const dir = `models/${slug}`, refs = [...d.views.list.filter((v) => VIEWS.includes(v)), 'concept'];
-  for (const v of refs) put(`${dir}/${slug}.refs/${v}.png`, ref(v));
+  // the build: the model's folder with its references and two cycles, the workbench's own record (with its own copies of the
+  // references and of each cycle's pictures and script, which the Build tab shows), and the job folder
+  const dir = `models/${slug}`, refs = [...d.views.list.filter((v) => VIEWS.includes(v)), 'concept'], own = `.nfgames/builds/${id}`, model = glb(4.2, 1.7, 1.3);
+  for (const v of refs) { put(`${dir}/${slug}.refs/${v}.png`, ref(v)); put(`${own}/refs/${v}.png`, ref(v)); }
   put(`${dir}/${slug}.forma`, SCRIPT2.join('\n'));
   const cycles = [[1, 'blockout', 0.02, 'First masses: hull box and cabin from the side and top outlines. The bow is still blunt: 0.3 m short of the reference.', SCRIPT1, { front: 0.71, back: 0.69, left: 0.78, right: 0.77 }],
     [2, 'parts', 0.05, 'Hull tapered to the bow and the sheer line raised 0.18 m; the rail is its own part.\nStill off: the cabin roof is 4 cm too high.', SCRIPT2, { front: 0.83, back: 0.81, left: 0.88, right: 0.87 }]].map(([n, stage, grow, note, script, scores]) => {
     const c = `${dir}/${slug}.cycles/${n}`, views = Object.keys(scores);
-    for (const v of [...views, 'hero']) put(`${c}/lit/${v}.png`, lit(v, grow));
-    put(`${c}/compare/sheet.png`, sheet(grow)); put(`${c}/${slug}.forma`, script.join('\n'));
+    for (const to of [c, `${own}/cycles/${n}`]) {
+      for (const v of [...views, 'hero']) put(`${to}/lit/${v}.png`, lit(v, grow));
+      put(`${to}/compare/sheet.png`, sheet(grow)); put(`${to}/${slug}.forma`, script.join('\n'));
+    }
     const mean = Math.round((Object.values(scores).reduce((a, b) => a + b, 0) / views.length) * 1000) / 1000;
-    return { n, stage, note, built: true, error: null, scores, mean, places: [{ view: 'left', kind: 'missing', share: 0.04 / n, axes: 'yz', lo: [1.6, 0.4], hi: [2.1, 0.7] }],
-      renders: [...views, 'hero'].map((v) => `${c}/lit/${v}.png`), sheet: `${c}/compare/sheet.png`, script: `${c}/${slug}.forma`, seconds: 38.4 + n, at };
+    // the places as forma-ref writes them: the axes a list
+    return { n, stage, note, built: true, error: null, scores, mean, places: [{ view: 'left', kind: 'missing', share: 0.04 / n, axes: ['y', 'z'], lo: [1.6, 0.4], hi: [2.1, 0.7] }],
+      renders: [...views, 'hero'].map((v) => `${c}/lit/${v}.png`), sheet: `${c}/compare/sheet.png`, script: `${c}/${slug}.forma`, folder: join(root, ...c.split('/')),
+      glbSha256: n === 2 ? createHash('sha256').update(model).digest('hex') : null, times: { build: 0.4, score: 1.1, render: 36.9 + n }, seconds: 38.4 + n, at };
   });
-  put(`${dir}/${slug}.glb`, glb(4.2, 1.7, 1.3));
+  put(`${dir}/${slug}.glb`, model);
   const form = { kind: 'vehicle', length: 4.2, moves: 'the cabin door hinges on its left side', notes: '', cycles: 15, checkpoints: true, agent: null };
   const job = { id, kind: 'forma-build', createdAt: at, draft: { slug, name, description: d.description }, model: { dir, slug }, form, cycles: { max: 15 }, checkpoints: true,
     references: refs.map((v) => `${dir}/${slug}.refs/${v}.png`), measure: { agreement: { 'front/back': 0.97, 'left/right': 0.95 }, contradictions: [] }, brief: 'the brief' };

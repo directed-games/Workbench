@@ -30,7 +30,7 @@ h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: v
 .draft-step { color: var(--dim); font-size: 11px; margin-left: 6px; }
 /* a model being built in Forma: its pins go to the build */
 .build-banner { margin: 10px 0 0; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 6px; color: var(--text); display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
-.build-banner b { color: var(--accent); } .build-banner .grow { flex: 1; }
+.build-banner b { color: var(--accent); } .build-banner .grow { flex: 1; } .build-banner .build-changed { color: var(--bad); font-weight: 600; }
 .model { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 3px 6px; border-radius: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .model:hover { background: #252a35; } .model.current { background: #33291c; color: var(--accent); }
 .pin { border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin: 8px 0; }
@@ -1198,6 +1198,8 @@ function updateSend() { $('send').disabled = !model || (!draft.pins.length && !d
 let builds = [];
 const projectPath = (p) => (!info || !info.models || info.models === '.' ? p : `${info.models}/${p}`);   // the viewer's paths are from its models root
 const liveBuild = () => { if (!modelPath) return null; const dir = projectPath(modelPath).split('/').slice(0, -1).join('/'); return builds.find((b) => (b.state === 'working' || b.state === 'needs-input') && b.dir === dir) || null; };
+// the newest build of this model, when its .glb is no longer what its last cycle made (the plugin compares their SHA-256)
+const changedBuild = () => { if (!modelPath) return null; const dir = projectPath(modelPath).split('/').slice(0, -1).join('/'), b = builds.find((x) => x.dir === dir); return b && Number.isInteger(b.changed) ? b : null; };
 // Build in Forma off or not installed (a 404): asked again only once the workbench's plugins change
 let buildsOff = false;
 try { window.top.nfWorkbench?.on?.('plugins/changed', () => { buildsOff = false; loadBuilds(); }); } catch { /* not in the workbench */ }
@@ -1208,17 +1210,20 @@ async function loadBuilds() {
 }
 let shownBuild;
 function drawBuild() {
-  const b = liveBuild(), key = b ? `${b.id}|${b.state}` : null;
+  const b = liveBuild(), c = changedBuild(), key = b || c ? `${b?.id}|${b?.state}|${c?.id}|${c?.changed}` : null;
   if (key === shownBuild) return;
   shownBuild = key;
-  const banner = $('buildBanner'); banner.hidden = !b;
+  const banner = $('buildBanner'); banner.hidden = !b && !c;
   $('workflowHead').hidden = $('workflow').hidden = $('agentRow').hidden = !!b;
   $('send').textContent = b ? 'Send to the build' : 'Send to agent';
   $('send').title = b ? 'Your pins and note go to the build: the agent reads them at its next cycle' : '';
-  if (!b) { banner.replaceChildren(); return; }
-  const open = el('button', { textContent: 'Open its build', title: 'The cycles of the build, beside the references' });
-  open.onclick = () => { try { window.top.nfWorkbench.run('nfgames.forma-workflow/open-build', { id: b.id, name: b.name }); } catch { say('open the workbench to see the build', 'bad'); } };
-  banner.replaceChildren(el('b', { textContent: 'Building: pins go to the build' }), el('span', { className: 'dim', textContent: `${b.name} · ${b.state === 'needs-input' ? 'waiting for you' : 'working'} · cycle ${b.cycles} of ${b.max}` }), el('span', { className: 'grow' }), open);
+  if (!b && !c) { banner.replaceChildren(); return; }
+  const which = b || c, open = el('button', { textContent: 'Open its build', title: 'The cycles of the build, beside the references' });
+  open.onclick = () => { try { window.top.nfWorkbench.run('nfgames.forma-workflow/open-build', { id: which.id, name: which.name }); } catch { say('open the workbench to see the build', 'bad'); } };
+  // what is shown is not what the build's last cycle made: said in so many words, so a checkpoint is never judged on it
+  const changed = c ? el('span', { className: 'build-changed', textContent: `The model file changed since cycle ${c.changed}.` }) : null;
+  if (b) banner.replaceChildren(el('b', { textContent: 'Building: pins go to the build' }), el('span', { className: 'dim', textContent: `${b.name} · ${b.state === 'needs-input' ? 'waiting for you' : 'working'} · cycle ${b.cycles} of ${b.max}` }), ...(changed ? [changed] : []), el('span', { className: 'grow' }), open);
+  else banner.replaceChildren(el('b', { textContent: `Built in Forma: ${c.name}` }), changed, el('span', { className: 'grow' }), open);
 }
 async function sendToBuild(b) {
   const btn = $('send'), said = $('sendState'); btn.disabled = true; said.textContent = 'sending…';

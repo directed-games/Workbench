@@ -252,19 +252,22 @@ const fmtPoint = (p) => (Array.isArray(p) && p.length === 3 && p.every((x) => ty
  * decision, their notes, and the pins not yet read, each with its note, point, mesh and screenshot (by its path,
  * in `jobDir` when relative). Sent back means more of the stage that was being looked at: the one before the last cycle's,
  * when the last cycle began a new stage. `more`, the cycles the user added to a build that had finished or run out, makes an
- * approval "carry on with" the stage it was in instead of the next one.
+ * approval "carry on with" the stage it was in instead of the next one. `stopped` (why the last run ended) is a start after
+ * the agent was lost (a restart, a crash): no decision, it carries on with the stage it was in. Each cycle is listed with the
+ * folder it is kept in: a later build of a model numbers its folders after an earlier build's, so n is not the folder.
  */
-export function resumeText(job, status, { approved, notes = '', pins = [], jobDir = null, more = 0 } = {}) {
+export function resumeText(job, status, { approved, notes = '', pins = [], jobDir = null, more = 0, stopped = null } = {}) {
   const cycles = Array.isArray(status?.cycles) ? status.cycles.filter((c) => c && typeof c === 'object') : [];
   const last = cycles.at(-1)?.stage ?? status?.stage ?? STAGES[0], before = cycles.at(-2)?.stage;
   const looked = before && before !== last ? before : last;
   const next = looked !== last ? last : STAGES[STAGES.indexOf(last) + 1];
-  const out = [`You are started again on build ${job.id}, after the user looked at it. Carry on from the files: the script, ${job.model?.slug ?? 'the model'}.cycles/ and what follows.`];
-  out.push([`Cycles so far (${cycles.length} of ${job.cycles?.max ?? '?'}):`, ...cycles.map((c) => `  ${c.n}  ${c.stage}  ${fmtMean(c)}  ${linesOf(c.note).join(' ') || '(no note)'}`)].join('\n'));
-  out.push(approved && more > 0 ? `Approved: carry on with ${last}, ${more} more cycle${more === 1 ? '' : 's'}.`
-    : approved ? `Approved: go on to the next stage${next ? ` (${next})` : ''}.` : `Sent back: more ${looked}.`);
+  const out = [`You are started again on build ${job.id}${stopped !== null ? '' : ', after the user looked at it'}. Carry on from the files: the script, the cycle folders listed below and what follows.`];
+  out.push([`Cycles so far (${cycles.length} of ${job.cycles?.max ?? '?'}):`, ...cycles.map((c) => `  ${c.n}  ${c.stage}  ${fmtMean(c)}  ${linesOf(c.note).join(' ') || '(no note)'}${typeof c.folder === 'string' && c.folder ? `  (in ${q(c.folder)})` : ''}`)].join('\n'));
+  out.push(stopped !== null ? `The last run stopped (${String(stopped).trim() || 'it ended'}). Carry on with ${status?.stage ?? last} from the files.`
+    : approved && more > 0 ? `Approved: carry on with ${last}, ${more} more cycle${more === 1 ? '' : 's'}.`
+      : approved ? `Approved: go on to the next stage${next ? ` (${next})` : ''}.` : `Sent back: more ${looked}.`);
   const said = String(notes ?? '').trim();
-  out.push(said ? `The user's notes:\n${said}` : 'The user added no notes.');
+  if (stopped === null || said) out.push(said ? `The user's notes:\n${said}` : 'The user added no notes.');
   const unread = (Array.isArray(pins) ? pins : []).filter((p) => p && p.read !== true);
   if (unread.length) {
     out.push(['Pins the user placed on the model (points in model coordinates; open each screenshot):', ...unread.map((p, i) => {

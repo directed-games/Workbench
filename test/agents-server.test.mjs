@@ -64,7 +64,7 @@ export function activate(api) {
   });
   it('a plugin\'s api.agents.launch refuses a job folder outside the reviews folder', async () => {
     assert.deepEqual(Object.keys(await (await ask('/api/p/nfgames.runner/has')).json()).length, 1);
-    assert.deepEqual((await (await ask('/api/p/nfgames.runner/has')).json()).keys, ['defaultAgent', 'launch', 'list', 'onExit', 'running', 'stop', 'touch']);
+    assert.deepEqual((await (await ask('/api/p/nfgames.runner/has')).json()).keys, ['defaultAgent', 'launch', 'list', 'onExit', 'running', 'staleRun', 'stop', 'touch']);
     const r = await post('/api/p/nfgames.runner/go', { jobDir: join(top, 'elsewhere') });
     assert.equal(r.status, 400); assert.match((await r.json()).error, /reviews folder/);
     const sneaky = await post('/api/p/nfgames.runner/go', { jobDir: `${host.project.reviewsDir}-other` });   // a sibling that shares the prefix

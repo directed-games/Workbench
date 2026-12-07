@@ -2,7 +2,7 @@
   "id": "nfgames.forma-workflow",
   "name": "Build in Forma",
   "version": "1.0.0",
-  "engines": { "nfgames": "^1.2.2" },
+  "engines": { "nfgames": "^1.2.3" },
   "server": "server.mjs",
   "web": "web/index.js",
   "touches": { "files": ["models/**", ".review/**", ".nfgames/drafts/**", ".nfgames/builds/**"], "commands": ["forma", "forma-ref", "jolteon", "python", "python3", "py"] },

@@ -53,6 +53,15 @@ function show(result) {
   const max = Number.isInteger(left) ? r.n + left : '?';
   lines.push(`cycle ${r.n} of ${max}, stage ${r.stage}${r.note ? `, note: ${r.note}` : ''}`);
   lines.push(r.built ? 'built' : `build failed:\n${r.error || 'no error text'}`);
+  // where this cycle is kept, by whole paths: open these, never a folder worked out from n (a model's second build numbers its folders after the first's)
+  if (typeof r.folder === 'string' && r.folder) {
+    lines.push(`kept in "${r.folder}"`);
+    if (r.sheet) lines.push(`  sheet "${join(r.folder, 'compare', 'sheet.png')}"`);
+    const renders = Array.isArray(r.renders) ? r.renders : [];
+    if (renders.some((p) => /\/lit\/hero\.png$/.test(p))) lines.push(`  hero "${join(r.folder, 'lit', 'hero.png')}"`);
+    if (renders.length) lines.push(`  lit views (<view>.png) "${join(r.folder, 'lit')}"`);
+    if (typeof r.script === 'string') lines.push(`  script "${join(r.folder, r.script.split('/').at(-1))}"`);
+  }
   if (r.mean !== null && r.mean !== undefined) lines.push(`mean ${num(r.mean)}`);
   for (const [v, s] of Object.entries(r.scores || {})) lines.push(`  ${v} ${num(s)}`);
   const places = r.places || [];

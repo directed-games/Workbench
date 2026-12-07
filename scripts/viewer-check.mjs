@@ -151,6 +151,13 @@ try {
   const kept = JSON.parse(readFileSync(join(temp, '.review', forma.id, 'pins.json'), 'utf8'));
   if (!kept.some((p) => p.note === 'the bow is too blunt' && p.read === false)) fail(`the note went to the build's pins.json, unread: ${JSON.stringify(kept)}`);
   else console.log('build: Send put the note in the pins.json of the build, unread');
+  if (/changed since/.test(banner.text)) fail('the model file the last cycle made is not said to have changed');
+  // the .glb rewritten by something other than a cycle: the banner says so (the build compares its SHA-256 with the last cycle's)
+  writeFileSync(join(temp, 'models', forma.slug, `${forma.slug}.glb`), Buffer.concat([readFileSync(join(temp, 'models', forma.slug, `${forma.slug}.glb`)), Buffer.from('    ')]));
+  await page.waitForFunction(() => /The model file changed since cycle 2\./.test(document.getElementById('buildBanner').textContent), null, { timeout: 10000 }).catch(() => {});
+  const changed = await page.evaluate(() => document.getElementById('buildBanner').textContent);
+  if (!/The model file changed since cycle 2\./.test(changed)) fail(`a .glb that is not what the last cycle made shows "The model file changed since cycle 2." (${changed})`);
+  else console.log(`build: banner "${changed}"`);
 
   if (errors.length) fail(`console errors:\n  ${errors.join('\n  ')}`); else console.log('console: no errors or warnings');
   await context.close();

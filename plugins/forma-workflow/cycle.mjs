@@ -2,6 +2,7 @@
 // reference views lit, and keep all of it under models/<slug>/<slug>.cycles/<n>/. The workbench runs cycles, never the agent:
 // that is how the agent is kept from judging its own work.
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { closeSync, constants as fsc, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, isAbsolute, join, relative } from 'node:path';
@@ -78,14 +79,18 @@ const filesOf = (d) => (existsSync(d) ? readdirSync(d, { withFileTypes: true }).
  * `signal` stops it: the running program's tree is killed, nothing is recorded and the old .glb stays. `onRecord(record)` gets the record once it is written.
  * `refsDir` is the folder scored against (default <model>/<slug>.refs): a build passes the workbench's own copy, which no agent can change.
  * `folder` is the number of its folder under <slug>.cycles/ (default `n`): a later build of the same model numbers its folders after the earlier build's.
+ * `store`, when given, is a folder of the workbench's own (no agent writes there) that gets a second copy of the sheet, the lit
+ * renders and the script, made fresh: what the user is shown at a checkpoint is what the cycle made, whatever the agent does after.
+ * The record says where the cycle is kept (`folder`, a whole path), the SHA-256 of the .glb it made, and how long each step took.
  */
-export function cycleSteps({ engines, root, model: { dir, slug }, n, stage, note = '', signal, refsDir = null, folder = n }, onRecord = () => {}) {
+export function cycleSteps({ engines, root, model: { dir, slug }, n, stage, note = '', signal, refsDir = null, folder = n, store = null }, onRecord = () => {}) {
   const parts = dir.split('/').filter(Boolean), cycle = [...parts, `${slug}.cycles`, String(folder)].join('/'), started = Date.now();
   const script = join(root, ...parts, `${slug}.forma`), refs = refsDir || join(root, ...parts, `${slug}.refs`);
-  const st = { priv: null, built: false, error: null, scores: {}, mean: null, places: [], notes: [], renders: [], sheet: null, bytes: null };
+  const st = { priv: null, built: false, error: null, scores: {}, mean: null, places: [], notes: [], renders: [], sheet: null, bytes: null, times: {} };
   if (typeof note === 'string' && note) st.notes.push(note);
   const cleanup = () => { if (st.priv) { try { rmSync(st.priv, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* the temporary folder is the system's to clear */ } st.priv = null; } };
-  const guard = (fn) => async (log) => { try { if (signal?.aborted) throw aborted(); await fn(log); if (signal?.aborted) throw aborted(); } catch (e) { cleanup(); throw e; } };
+  // each step's seconds go in st.times under `time`
+  const guard = (fn, time = null) => async (log) => { const t0 = Date.now(); try { if (signal?.aborted) throw aborted(); await fn(log); if (signal?.aborted) throw aborted(); } catch (e) { cleanup(); throw e; } finally { if (time) st.times[time] = Math.round((Date.now() - t0) / 100) / 10; } };
   const P = (...p) => join(st.priv, ...p);
 
   return [
@@ -98,7 +103,7 @@ export function cycleSteps({ engines, root, model: { dir, slug }, n, stage, note
       const r = await capture([engines.forma, 'eval', '--scene', '--strict', '--out', P(`${slug}.glb`), P(`${slug}.forma`)], root, log, signal);
       if (r.code === 0 && existsSync(P(`${slug}.glb`))) { st.built = true; return; }
       st.error = tail(r.out, ERROR_LINES) || `forma exited ${r.code}`;
-    }) },
+    }, 'build') },
     { label: 'Score against the references', run: guard(async (log) => {
       if (!st.built) return log('skipped: the build failed\n');
       // forma-ref refuses a folder without a view (exit 2), so a folder with none is answered here
@@ -110,13 +115,13 @@ export function cycleSteps({ engines, root, model: { dir, slug }, n, stage, note
       for (const v of d.views) if (typeof v.iou === 'number') st.scores[v.name] = v.iou;
       st.mean = typeof d.mean_iou === 'number' ? d.mean_iou : null;
       st.places = placesOf(d.views);
-    }) },
+    }, 'score') },
     { label: 'Render the reference views lit', run: guard(async (log) => {
       if (!st.built) return log('skipped: the build failed\n');
       const command = [engines.python, ...(engines.pythonArgs || []), engines.scripts.litReview, P(`${slug}.glb`), P('lit'), '--views', 'refs', '--jolteon', engines.jolteon, ...(engines.jolteonGpu ? ['--gpu'] : [])];
       const r = await capture(command, root, log, signal);
       if (r.code !== 0) st.notes.push(`rendering failed: ${tail(r.out, 5)}`);
-    }) },
+    }, 'render') },
     { label: 'Record the cycle', run: guard((log) => {
       try {
         const dest = checkedDir(root, [...parts, `${slug}.cycles`], true), at = join(dest, String(folder));
@@ -130,12 +135,21 @@ export function cycleSteps({ engines, root, model: { dir, slug }, n, stage, note
         if (pngs.length) mkdirSync(join(at, 'lit'));
         for (const f of pngs) { copy(P('lit', f), join(at, 'lit', f)); st.renders.push(`${cycle}/lit/${f}`); }
         writeSafely(join(at, `${slug}.forma`), st.bytes);
+        // the workbench's own copy, from the private folder too (never read back from the model's folder)
+        if (store) {
+          rmSync(store, { recursive: true, force: true }); mkdirSync(join(store, 'lit'), { recursive: true });
+          if (st.sheet) { mkdirSync(join(store, 'compare')); copy(P('compare', 'sheet.png'), join(store, 'compare', 'sheet.png')); }
+          for (const f of pngs) copy(P('lit', f), join(store, 'lit', f));
+          writeSafely(join(store, `${slug}.forma`), st.bytes);
+        }
+        const glbSha256 = st.built ? createHash('sha256').update(readFileSync(P(`${slug}.glb`))).digest('hex') : null;
         if (st.built) {
           const to = join(root, ...parts, `${slug}.glb`);
           try { if (lstatSync(to).isSymbolicLink()) throw new Error(`${slug}.glb is a link; refusing to replace it`); } catch (e) { if (e.code !== 'ENOENT') throw e; }
           copy(P(`${slug}.glb`), to);
         }
-        const record = { n, stage, note: st.notes.join(' - '), built: st.built, error: st.error, scores: st.scores, mean: st.mean, places: st.places, renders: st.renders, sheet: st.sheet, script: `${cycle}/${slug}.forma`, seconds: Math.round((Date.now() - started) / 100) / 10, at: new Date().toISOString() };
+        const record = { n, stage, note: st.notes.join(' - '), built: st.built, error: st.error, scores: st.scores, mean: st.mean, places: st.places, renders: st.renders, sheet: st.sheet, script: `${cycle}/${slug}.forma`,
+          folder: at, glbSha256, times: { build: st.times.build ?? 0, score: st.times.score ?? 0, render: st.times.render ?? 0 }, seconds: Math.round((Date.now() - started) / 100) / 10, at: new Date().toISOString() };
         writeSafely(join(at, 'cycle.json'), `${JSON.stringify(record, null, 2)}\n`);
         log(`cycle ${n}: ${st.built ? `built, mean ${st.mean ?? 'not scored'}` : 'the build failed'}\n`);
         cleanup(); onRecord(record);

@@ -79,6 +79,16 @@ describe('a forma build cycle', () => {
     assert.deepEqual(py.slice(1, 2), [engines.scripts.litReview]); assert.ok(py.includes('--views') && py.includes('refs') && py.includes('C:/engines/jolteon.exe')); assert.ok(!py.includes('--gpu'));
   });
 
+  it('with a store, the sheet, the lit renders and the script are copied there too, from what the cycle made', async () => {
+    const m = model(), store = join(top, 'own', 'cycles', '1');
+    mkdirSync(store, { recursive: true }); writeFileSync(join(store, 'planted.png'), 'x');   // made fresh
+    const r = await runCycle({ engines, root, model: m, n: 1, folder: 4, stage: 'blockout', store, log: () => {} });
+    assert.equal(r.folder, join(root, 'models', 'ship', 'ship.cycles', '4'));
+    assert.match(r.glbSha256, /^[0-9a-f]{64}$/); assert.deepEqual(Object.keys(r.times), ['build', 'score', 'render']);
+    assert.deepEqual(readdirSync(store).sort(), ['compare', 'lit', 'ship.forma']); assert.equal(readFileSync(join(store, 'ship.forma'), 'utf8'), 'a = box(1,1,1)\n');
+    assert.equal(readFileSync(join(store, 'compare', 'sheet.png'), 'utf8'), 'png'); assert.ok(readdirSync(join(store, 'lit')).includes('hero.png'));
+  });
+
   it('gpu is passed only when Jolteon has a GPU build, and py gets its -3', async () => {
     const m = model(); engines.jolteonGpu = true; engines.pythonArgs = ['-3'];
     await runCycle({ engines, root, model: m, n: 1, stage: 'blockout', log: () => {} });

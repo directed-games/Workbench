@@ -227,6 +227,10 @@ describe('a forma build job', () => {
     assert.match(back, /Sent back: more blockout/); assert.ok(back.includes('the roof is too low'));
     const atEnd = resumeText(job, { ...status, stage: 'detail', cycles: [...status.cycles, { n: 4, stage: 'detail', built: true, mean: 0.95, note: 'n' }, { n: 5, stage: 'detail', built: true, mean: 0.96, note: 'n' }] }, { approved: false });
     assert.match(atEnd, /Sent back: more detail/);
+    // after a lost agent: no decision, the stage it was in; each cycle names its folder
+    const lost = resumeText(job, { ...status, cycles: status.cycles.map((c) => ({ ...c, folder: join('C:', 'm', 'lantern.cycles', String(c.n + 4)) })) }, { stopped: 'The agent stopped before finishing: the workbench restarted while it ran.' });
+    assert.ok(lost.includes('The last run stopped (The agent stopped before finishing: the workbench restarted while it ran.). Carry on with parts from the files.'));
+    assert.ok(lost.includes(`(in "${join('C:', 'm', 'lantern.cycles', '7')}")`)); assert.doesNotMatch(lost, /Approved|Sent back|after the user looked|added no notes/);
   });
 });
 

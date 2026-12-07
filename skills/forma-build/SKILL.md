@@ -47,8 +47,10 @@ Forma basics you will use (`forma spec` prints the language; `forma spec --topic
 ## Your folders, and the programs
 
 - **The model's folder** (your working folder): `<slug>.forma`, the script and the only source of the model;
-  `<slug>.refs/`, your copy of the references; `<slug>.glb` and `<slug>.cycles/<n>/`, written by `round` (the
-  cycle's `cycle.json`, `compare/sheet.png`, `lit/<view>.png` and a copy of the script). Put your own working files
+  `<slug>.refs/`, your copy of the references; `<slug>.glb` and a folder per cycle under `<slug>.cycles/`, written by
+  `round` (the cycle's `cycle.json`, `compare/sheet.png`, `lit/<view>.png` and a copy of the script). `round` names
+  that folder (`kept in "…"`): use the path it gives, never one made from the cycle's number, because a model built
+  before numbers its folders after the earlier build's. Put your own working files
   (probe scripts, crops, grids) in `<slug>.work/`, and never a `.glb` there.
 - **The job folder**: the workbench's. Read `job.json` there if you need the form again. Never write `status.json`,
   `job.json` or anything under `requests/`: the workbench writes them.
@@ -106,9 +108,10 @@ from `round`.
 3. Run `round` with the stage and a note, as your brief shows. Wait for it.
 4. Read its output: each view's score, the places that are off (view, missing or extra, and the box in metres where
    it is), and any pins the user added (a point in metres, a mesh name, a screenshot: open it).
-5. Open `<slug>.cycles/<n>/compare/sheet.png` (red: the reference has material the model lacks; blue: the model has
-   material the reference lacks) and the lit renders `<slug>.cycles/<n>/lit/<view>.png` (front, back, left, right,
-   top, bottom, framed as the references are, and hero) beside the references. Look at them, close up, every cycle.
+5. Open the folder `round` names (`kept in "…"`, with the sheet, the hero and the script by their whole paths): its
+   `compare/sheet.png` (red: the reference has material the model lacks; blue: the model has material the reference
+   lacks) and the lit renders `lit/<view>.png` (front, back, left, right, top, bottom, framed as the references are,
+   and hero) beside the references. Look at them, close up, every cycle.
 6. Do what the last line says. `NEXT: continue`: next step. `NEXT: checkpoint` or `NEXT: out of cycles`: write nothing
    more and exit; the user decides, and you are started again with their decision and the history.
 
@@ -292,5 +295,6 @@ The staging recipe, when a build fails after an edit, even one far from the fail
 2. With a list of cutters, halve it until one cutter is left.
 3. Try a neighbouring value first (move the cutter 1-5 mm, a smaller radius, a slightly different depth), and only then
    redesign the step.
-4. If you are lost, start again from the last script that built: `<slug>.cycles/<n>/<slug>.forma`.
+4. If you are lost, start again from the last script that built: the `script "…"` path `round` printed for that
+   cycle (in the folder it names).
 5. Never turn strict off for the model. `--no-strict` is for probes only.

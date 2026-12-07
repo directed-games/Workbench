@@ -4,7 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { delimiter, dirname, isAbsolute, join, resolve, win32 } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
-import { writeSafely } from './requests.mjs';
+import { inTheWay, writeSafely } from './requests.mjs';
 import { commandFiles } from './services.mjs';
 
 const json = (o) => JSON.stringify(o, null, 2);
@@ -200,10 +200,14 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     { const why = a.refuse?.({ workdir: wd, env: E() }); if (why) throw fail(409, why); }
     // The job folder can be written by the agent (a confined one too), so nothing here is written through a link it left:
     // the files are made new and renamed into place (writeSafely), and agent.log is removed and made anew (wx), then written by its descriptor.
-    const text = String(brief ?? ''); mkdirSync(jd, { recursive: true }); writeSafely(briefFile, text);
-    const c = a.command({ briefFile, workdir: wd, addDirs, mcpServers, jobDir: jd, env: E() });
-    for (const [f, t] of Object.entries(c.files)) { mkdirSync(dirname(f), { recursive: true }); writeSafely(f, t); }
-    rmSync(logFile, { force: true, recursive: true }); const log = openSync(logFile, 'wx');
+    // A file it cannot write there (a folder in the way, say) is a 409 in plain words, never an uncoded throw.
+    const text = String(brief ?? ''), c = a.command({ briefFile, workdir: wd, addDirs, mcpServers, jobDir: jd, env: E() });
+    let log;
+    try {
+      mkdirSync(jd, { recursive: true }); writeSafely(briefFile, text);
+      for (const [f, t] of Object.entries(c.files)) { mkdirSync(dirname(f), { recursive: true }); writeSafely(f, t); }
+      rmSync(logFile, { force: true, recursive: true }); log = openSync(logFile, 'wx');
+    } catch (e) { throw inTheWay(e, [[jd, 'the job folder'], [wd, "the model's folder"]]); }
     const runId = randomBytes(6).toString('hex'), startedAt = now(), win = process.platform === 'win32';
     let child; try { child = spawnImpl(prog.file, [...prog.args, ...c.args], { cwd: wd, env: { ...c.envDefaults, ...E(), ...c.env }, shell: false, windowsHide: true, stdio: [c.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'], detached: !win }); } catch (e) { closeSync(log); throw e; }
     const run = { runId, key, agent: id, jobDir: jd, pid: child.pid, startedAt, label, grants: new Set(grants), child, reason: 'exit', active: now() };
