@@ -119,6 +119,11 @@ export function createBuildTab({ el, api, id, docId }) {
     try { await fn(); } catch (e) { toast(`${what}: ${e.message}`, 'error'); }
     acting = false; await load();
   }
+  async function clearRun() {
+    const pid = data?.stale;
+    if (await confirmDialog('Is the agent gone?', `This build's run.json names pid ${pid}, and a process with that number is running. Clear it only when you know it is not the build's agent (the machine was restarted, say). Nothing is stopped; Resume then starts a new agent.`, 'Clear it'))
+      act(() => post('/build/clear-run', {}), 'Clear');
+  }
   function drawTop() {
     if (!data) { top.replaceChildren(h('p', { className: loadError ? 'fw-bad' : 'nf-muted', textContent: loadError ? `This build cannot be shown: ${loadError}` : 'Loading…' })); return; }
     const s = data.status, [word, cls] = STATE[s.state] || [s.state, 'failed'], all = cycles(), scored = all.filter((c) => typeof c.mean === 'number').at(-1), open = s.state === 'working' || s.state === 'needs-input';
@@ -144,8 +149,12 @@ export function createBuildTab({ el, api, id, docId }) {
         btn('Stop', async () => { if (await confirmDialog('Stop this build?', 'The agent is stopped, a cycle that is running is cut off, and the build ends as failed. Its cycles and model stay.', 'Stop it')) act(() => post('/build/stop', {}), 'Stop'); },
           { cls: 'danger', disabled: !open || acting, label: 'Stop the build' })),
       data.cycling ? h('p', { className: 'fw-wait', textContent: `Cycle ${all.length + 1} is running: building the script, scoring it and rendering it lit.` }) : null,
-      // working with no agent: starting, an agent from before a restart, or gone (Resume)
-      s.state === 'working' && !data.running && !data.cycling ? h('p', { className: 'nf-muted', textContent: data.stale ? `An agent from before the restart may still be running on this build (pid ${data.stale}): wait for it to end, then resume.` : data.resumable ? 'The agent is not running: Resume starts it again.' : 'Starting the agent…' }) : null,
+      // a live pid named in run.json that is no agent of this workbench: from before a restart, or a pid reused after a reboot.
+      // The user who knows it is gone clears it (nothing is stopped), and Resume is offered
+      data.stale && !data.running && !data.cycling ? h('p', { className: 'nf-muted fw-stale' }, `An agent from before the restart may still be running on this build (pid ${data.stale}): wait for it to end, then resume. `,
+        btn('The agent is gone? Clear it', clearRun, { cls: 'fw-clear', disabled: acting, title: 'Forgets that agent (nothing is stopped), so the build can be resumed', label: 'The agent is gone? Clear it' })) : null,
+      // working with no agent: starting, or gone (Resume)
+      s.state === 'working' && !data.running && !data.cycling && !data.stale ? h('p', { className: 'nf-muted', textContent: data.resumable ? 'The agent is not running: Resume starts it again.' : 'Starting the agent…' }) : null,
       s.state === 'failed' && data.resumable ? h('p', { className: 'nf-muted', textContent: `${data.left} cycle${data.left === 1 ? ' is' : 's are'} left: Resume starts the agent again, carrying on from the files.` }) : null,
       s.state === 'failed' && !data.resumable && data.left <= 0 ? h('p', { className: 'nf-muted', textContent: 'No cycles are left: raise Max cycles to resume it.' }) : null,
       // a later build of the same model, say: going on here would write over its cycle folders

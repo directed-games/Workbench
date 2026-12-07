@@ -445,6 +445,22 @@ test('agent.log, brief.md and mcp.json that are links before launch are not foll
     assert.match(readFileSync(join(jobDir, 'agent.log'), 'utf8'), /into the log/);
   } finally { L.t.done(); }
 });
+test('staleRun reads run.json only as a plain file of at most 64 KB: never through a link, a folder or a FIFO', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agents-')), agents = createAgents({ stateDir: join(dir, 'state') }), job = join(dir, 'job'), file = join(job, 'run.json');
+  const live = JSON.stringify({ runId: 'old', agent: 'claude', pid: process.pid, startedAt: 1 });   // a live process that is no run of these agents
+  try {
+    mkdirSync(job);
+    writeFileSync(file, live); assert.deepEqual(agents.staleRun(job), { pid: process.pid }, 'a plain file is read');
+    writeFileSync(file, `${live}${' '.repeat(64 * 1024)}`); assert.equal(agents.staleRun(job), null, 'one over 64 KB is not read');
+    rmSync(file); mkdirSync(file); assert.equal(agents.staleRun(job), null, 'a folder is not read'); rmSync(file, { recursive: true });
+    if (process.platform !== 'win32') {   // a FIFO would block a read until something writes to it
+      assert.equal(spawnSync('mkfifo', [file]).status, 0); assert.equal(agents.staleRun(job), null, 'a FIFO is not read'); rmSync(file);
+    }
+    const out = join(dir, 'elsewhere.json'); writeFileSync(out, live);
+    if (!linkOrSkip(t, out, file)) return;
+    assert.equal(agents.staleRun(job), null, 'a link is not followed');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 test('writeStatus does not write through a link left at a temporary name', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'agents-')), out = join(dir, 'outside.txt');
   try {

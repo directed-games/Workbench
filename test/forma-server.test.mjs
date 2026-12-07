@@ -623,6 +623,29 @@ describe('Build in Forma', () => {
     assert.equal((await post('/build/stop', { id })).status, 200);
   });
 
+  it('a build held by a live pid that is not its agent is cleared from its tab, and then resumes', async () => {
+    const { id, runId } = await start(FORM, [[{ round: 'blockout', note: 'before the restart' }, { hold: true }], [{ hold: true }]]);
+    const jobDir = join(reviews, id);
+    await until(async () => (await build(id)).status.cycles.length === 1, 'the first round');
+    const live = await post('/build/clear-run', { id });
+    assert.equal(live.status, 409); assert.equal(live.body.error, 'The agent of this build is running: stop it instead.');
+    await host.server.plugins.deactivate('nfgames.forma-workflow');
+    real.stop(runId); await until(() => !real.running().some((r) => r.runId === runId), 'the agent to end');
+    // after the restart run.json names a live process that is no agent of ours (a reused pid): this test's own
+    writeFileSync(join(jobDir, 'run.json'), JSON.stringify({ runId: 'gone', agent: 'fake', pid: process.pid, startedAt: 1 }));
+    let b = await build(id);
+    assert.equal(b.status.state, 'working'); assert.equal(b.stale, process.pid); assert.equal(b.resumable, false);
+    const r = await post('/build/clear-run', { id });
+    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.deepEqual(r.body, { ok: true, id, cleared: true });
+    assert.ok(!existsSync(join(jobDir, 'run.json')), 'run.json is removed');
+    b = await build(id); assert.equal(b.stale, null); assert.equal(b.resumable, true);
+    assert.deepEqual((await post('/build/clear-run', { id })).body, { ok: true, id, cleared: false }, 'nothing left to clear');
+    const go = await post('/build/resume', { id });
+    assert.equal(go.status, 200, JSON.stringify(go.body));
+    await until(async () => (await build(id)).running, 'the agent to run');
+    assert.equal((await post('/build/stop', { id })).status, 200); await stopped(id);
+  });
+
   it('something in the way in the job folder is a 409 in plain words, and the plugin stays on', async () => {
     const { id } = await start(FORM, [[{ round: 'blockout' }, { round: 'parts' }]]);
     assert.equal((await settled(id)).status.state, 'needs-input');

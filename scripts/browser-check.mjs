@@ -617,6 +617,22 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
       const resumable = await wb.evaluate(() => ({ resume: !!document.querySelector('.fw-resume'), max: document.querySelector('.fw-top input.fw-max')?.disabled, starting: /Starting the agent/.test(document.querySelector('.fw-top').textContent), top: document.querySelector('.fw-top').textContent }));
       console.log(`build tab, stopped (${stopped}): ${JSON.stringify(resumable)}`);
       if (stopped !== 200 || !resumable.resume || resumable.max !== false || resumable.starting) fail('a build stopped with cycles left shows Resume, Max cycles open and no "Starting the agent…"');
+      // the tab hears of a change the check made on disk: a settings post that changes nothing tells it the build changed
+      const nudge = () => wb.evaluate(async (f) => (await fetch('/api/p/nfgames.forma-workflow/build/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: f.id, checkpoints: true }) })).status, fixture);
+      // run.json names a live process that is no agent (this check's own pid, as a pid reused after a reboot would): the tab says
+      // so, offers no Resume, and "The agent is gone? Clear it" (after a confirm) removes run.json, and Resume is offered
+      const runJson = join(root, '.review', fixture.id, 'run.json');
+      writeFileSync(runJson, JSON.stringify({ runId: 'gone', agent: 'claude', pid: process.pid, startedAt: 1 }));
+      await nudge();
+      await wb.waitForFunction(() => !!document.querySelector('.fw-stale .fw-clear') && !document.querySelector('.fw-resume'), null, { timeout: 10000 }).catch(() => {});
+      const stale = await wb.evaluate(() => ({ text: document.querySelector('.fw-stale')?.textContent || '', resume: !!document.querySelector('.fw-resume') }));
+      console.log(`build tab, a live pid in run.json: ${JSON.stringify(stale)}`);
+      if (!stale.text.includes(`(pid ${process.pid})`) || !/The agent is gone\? Clear it$/.test(stale.text) || stale.resume) fail('a build whose run.json names a live pid says so, offers "The agent is gone? Clear it" and no Resume');
+      await wb.locator('.fw-stale .fw-clear').click();
+      await wb.locator('.nf-dialog footer button', { hasText: 'Clear it' }).click();
+      await wb.waitForFunction(() => !document.querySelector('.fw-stale') && !!document.querySelector('.fw-resume'), null, { timeout: 10000 }).catch(() => {});
+      const cleared = await wb.evaluate(() => ({ stale: !!document.querySelector('.fw-stale'), resume: !!document.querySelector('.fw-resume') }));
+      if (cleared.stale || !cleared.resume || existsSync(runJson)) fail(`Clear it removes run.json and Resume is offered (${JSON.stringify({ ...cleared, runJson: existsSync(runJson) })})`);
     } catch (e) { fail(`Build in Forma: ${e.message}`); }
     await wb.close();
   }

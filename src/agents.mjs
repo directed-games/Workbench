@@ -1,5 +1,5 @@
 // Agents the workbench can start headless: how each CLI is called, and where its program is found.
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, statSync, mkdtempSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, constants as fsc, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, statSync, mkdtempSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { delimiter, dirname, isAbsolute, join, resolve, win32 } from 'node:path';
@@ -96,7 +96,7 @@ export function findProgram(name, { env = process.env, platform = process.platfo
 }
 
 const HELP = { claude: 'Install Claude Code (claude.com/claude-code) and sign in once.', gemini: 'Install Gemini CLI (npm install -g @google/gemini-cli) and sign in once.', codex: 'Install Codex (the app or the CLI) and sign in once.' };
-const ORDER = ['claude', 'codex', 'gemini'], BARE = /^[A-Za-z0-9._-]+$/, ID = /^[a-z][a-z0-9-]{0,30}$/;
+const ORDER = ['claude', 'codex', 'gemini'], BARE = /^[A-Za-z0-9._-]+$/, ID = /^[a-z][a-z0-9-]{0,30}$/, RUN_MAX = 64 * 1024;
 const own = (o, k) => Object.hasOwn(o, k);
 const tail = (text, n) => text.length > n ? text.slice(-n) : text;
 const alive = (pid) => { if (!Number.isInteger(pid) || pid <= 0) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
@@ -182,7 +182,13 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     try { for (const n of readdirSync(join(d, 'requests'))) m = Math.max(m, mtime(join(d, 'requests', n))); } catch { /* no requests folder */ }
     return m; };
   // A run.json naming a live process that is not one of this workbench's runs: an agent from before a restart (or a reused pid). It is never killed from here.
-  const staleRun = (d) => { let r; try { r = JSON.parse(readFileSync(join(d, 'run.json'), 'utf8')); } catch { return null; }
+  // The job folder is the agent's, so run.json is read only as a plain file of at most 64 KB, through one descriptor opened
+  // without following a link (where the platform can say so) and without waiting on a FIFO: anything else is no run.
+  const staleRun = (d) => { let r;
+    try { const f = join(d, 'run.json'), s = lstatSync(f); if (!s.isFile() || s.isSymbolicLink() || s.size > RUN_MAX) return null;
+      const fd = openSync(f, fsc.O_RDONLY | (fsc.O_NOFOLLOW || 0) | (fsc.O_NONBLOCK || 0));
+      try { const t = fstatSync(fd); if (!t.isFile() || t.size > RUN_MAX) return null; r = JSON.parse(readFileSync(fd, 'utf8')); } finally { closeSync(fd); } }
+    catch { return null; }
     return r && alive(r.pid) && ![...runs.values()].some((x) => x.pid === r.pid) ? { pid: r.pid } : null; };
   async function launch({ agent, jobDir, workdir, brief, addDirs = [], mcpServers = {}, grants = [], idleMs = 20 * 60 * 1000, label } = {}) {
     if (typeof jobDir !== 'string' || !jobDir) throw fail(400, 'a job folder is needed');

@@ -403,6 +403,19 @@ export function activate(api) {
     const why = whyNotResume(b); if (why) fail(409, why);
     return resume(b, { stopped: b.state.state === 'failed' ? firstLine(b.state.summary) || 'it ended' : 'its agent was no longer running' });
   }));
+  // POST /build/clear-run { id }: the user says the agent named in run.json is gone (its pid alive but not our agent: reused after
+  // a reboot, say). A plain-file run.json is removed and nothing is killed; Resume is then offered. A run of this workbench is not cleared.
+  routes.post('/build/clear-run', ({ body = {} }) => changing(body.id, (b) => {
+    if (inFlight.has(b.id) || runOf(b)) fail(409, 'The agent of this build is running: stop it instead.');
+    const stale = staleOf(b);
+    if (!stale) return { ok: true, id: b.id, cleared: false };
+    if (stale.workbench) fail(409, 'An agent this workbench started is still working on this build: wait for it to end.');
+    const file = join(b.jobDir, 'run.json');
+    try { const s = lstatSync(file); if (!s.isFile() || s.isSymbolicLink()) fail(409, 'run.json of this build is not a plain file, so it was left alone: remove it yourself.'); } catch (e) { if (e.code === 409) throw e; return { ok: true, id: b.id, cleared: false }; }
+    rmSync(file, { force: true });
+    api.events.emit('changed', { id: b.id });
+    return { ok: true, id: b.id, cleared: true };
+  }));
   routes.post('/build/approve', ({ body = {} }) => changing(body.id, (b) => approve(b, { notes: body.notes, addCycles: body.addCycles })));
   routes.post('/build/send-back', ({ body = {} }) => changing(body.id, (b) => {
     mustWait(b);
