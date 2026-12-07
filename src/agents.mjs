@@ -10,22 +10,41 @@ import { commandFiles } from './services.mjs';
 const json = (o) => JSON.stringify(o, null, 2);
 const TOOLS = 'Bash,Read,Edit,Write,Glob,Grep,mcp__forma,mcp__jolteon,mcp__bonedry,mcp__hullyeah';
 
+// One line of output → the words a person reads, or null for bookkeeping. A line that is not a JSON object is the
+// program's own words (an error on stderr, say) and passes through; `pick` reads the agent's text from a JSON event.
+const words = (pick) => (line) => { const t = String(line).trim(); if (!t) return null; if (t[0] !== '{') return t;
+  let o; try { o = JSON.parse(t); } catch { return t; }
+  let r; try { r = pick(o); } catch { r = null; } return typeof r === 'string' && r.trim() ? r.trim() : null; };
+const texts = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => (typeof x === 'string' ? x : x && x.type !== 'tool_use' && typeof x.text === 'string' ? x.text : '')).join('') : null);
+/** The readable text of a run's raw output: each whole line through `parse`, each kept one ending in a newline. */
+export function readableText(parse, raw) {
+  const lines = String(raw).split('\n'); if (lines.at(-1) === '') lines.pop();
+  return lines.map((l) => parse(l.replace(/\r$/, ''))).filter((x) => typeof x === 'string').map((x) => `${x}\n`).join('');
+}
+
 // command(run) → { args (each a whole argument), stdin: 'brief' | null, files: { absPath: text } written before the start }.
+// parse(line) → string | null: the readable words of one line of its output (agent.log keeps the raw lines).
 export const ADAPTERS = {
   // Not confined: its Bash tool is unrestricted and can write anywhere (only codex's sandbox holds writes to the work folder).
   claude: { id: 'claude', label: 'Claude Code', program: 'claude', confined: false, versionArgs: ['--version'],
     command: ({ addDirs, mcpServers, jobDir }) => { const mcp = join(jobDir, 'mcp.json');
       return { args: ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--allowedTools', TOOLS, '--mcp-config', mcp, '--strict-mcp-config', ...addDirs.flatMap((d) => ['--add-dir', d])],
-        stdin: 'brief', files: { [mcp]: json({ mcpServers }) } }; } },
+        stdin: 'brief', files: { [mcp]: json({ mcpServers }) } }; },
+    // the text of assistant messages, and the final result
+    parse: words((o) => (o.type === 'assistant' ? texts(o.message && o.message.content) : o.type === 'result' ? o.result : null)) },
   // Gemini reads MCP servers from the work folder's .gemini/settings.json and cannot confine its writes.
   gemini: { id: 'gemini', label: 'Gemini CLI', program: 'gemini', confined: false, versionArgs: ['--version'],
     command: ({ workdir, addDirs, mcpServers }) => ({ args: ['-p', 'Follow the instructions given on standard input.', '--approval-mode', 'yolo', '--output-format', 'stream-json', ...(addDirs.length ? ['--include-directories', addDirs.join(',')] : [])],
-      stdin: 'brief', files: { [join(workdir, '.gemini', 'settings.json')]: json({ mcpServers }) } }) },
+      stdin: 'brief', files: { [join(workdir, '.gemini', 'settings.json')]: json({ mcpServers }) } }),
+    // the documented stream-json shape (not yet seen from a real run): a message's content, not the user's own
+    parse: words((o) => (o.type === 'message' && o.role !== 'user' ? texts(o.content) : null)) },
   // Codex takes each MCP server as -c overrides (TOML values; a JSON string is a valid TOML string) and the brief on stdin (-).
   codex: { id: 'codex', label: 'Codex', program: 'codex', confined: true, versionArgs: ['--version'],
     command: ({ workdir, addDirs = [], mcpServers }) => ({ args: ['exec', '--json', '--skip-git-repo-check', '--sandbox', 'workspace-write', '-C', workdir, ...addDirs.flatMap((d) => ['--add-dir', d]),
       ...Object.entries(mcpServers).flatMap(([n, s]) => ['-c', `mcp_servers.${n}.command=${JSON.stringify(s.command)}`, '-c', `mcp_servers.${n}.args=${JSON.stringify(s.args || [])}`, ...Object.entries(s.env || {}).flatMap(([k, v]) => ['-c', `mcp_servers.${n}.env.${k}=${JSON.stringify(String(v))}`])]), '-'],
-      stdin: 'brief', files: {} }) },
+      stdin: 'brief', files: {} }),
+    // a finished agent message: {"type":"item.completed","item":{"type":"agent_message","text":"…"}}
+    parse: words((o) => (o.type === 'item.completed' && o.item && (o.item.type ?? o.item.item_type) === 'agent_message' ? o.item.text : null)) },
 };
 
 // PATH first, then the usual install places. A real executable wins; on win32 an npm .cmd shim is run as node + its JavaScript entry (no shell).
@@ -54,7 +73,7 @@ const killTree = (c) => { try { if (process.platform === 'win32' && c.pid) spawn
 
 // A custom agent's adapter: its command with {brief} {workdir} {mcpConfig} replaced where they are a whole argument; never confined.
 function customAdapter({ id, label, command }) {
-  return { id, label, program: command[0], confined: false, versionArgs: ['--version'], custom: true,
+  return { id, label, program: command[0], confined: false, versionArgs: ['--version'], custom: true, parse: (line) => line,   // its lines pass through as they are
     command: ({ briefFile, workdir, mcpServers, jobDir }) => { const mcp = join(jobDir, 'mcp.json'); let usesMcp = false, usesBrief = false;
       const args = command.slice(1).map((a) => { if (a === '{brief}') { usesBrief = true; return briefFile; } if (a === '{workdir}') return workdir; if (a === '{mcpConfig}') { usesMcp = true; return mcp; } return a; });
       return { args, stdin: usesBrief ? null : 'brief', files: usesMcp ? { [mcp]: json({ mcpServers }) } : {} }; } };
@@ -103,12 +122,13 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
       result = await new Promise((resolve) => {
         let out = '', done = false, child;
         const end = (r) => { if (done) return; done = true; clearTimeout(timer); resolve(r); };
-        const timer = setTimeout(() => { killTree(child); end({ ok: false, answer: tail(out, 500), error: 'did not answer within 60 s' }); }, testTimeoutMs);
+        const timer = setTimeout(() => { killTree(child); end({ ok: false, answer: tail(readableText(a.parse, out).trim(), 500), error: 'did not answer within 60 s' }); }, testTimeoutMs);
         try { child = spawnImpl(prog.file, [...prog.args, ...c.args], { cwd: dir, env: E(), shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { return end({ ok: false, answer: '', error: e.message }); }
         child.stdout?.on('data', (d) => { out += d; }); child.stderr?.on('data', (d) => { out += d; });
-        child.on('error', (e) => end({ ok: false, answer: tail(out, 500), error: e.message }));
-        child.on('close', (code) => { const ok = code === 0 && out.includes('READY'), lines = out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-          end({ ok, answer: tail(out.trim(), 500), error: ok ? '' : (tail(lines.slice(-5).join('\n'), 500) || (code === 0 ? 'did not answer READY' : `exited with code ${code}`)) }); });
+        child.on('error', (e) => end({ ok: false, answer: tail(readableText(a.parse, out).trim(), 500), error: e.message }));
+        // the answer is the agent's own words (its stream-json read), and it passes when READY is a whole word of them
+        child.on('close', (code) => { const said = readableText(a.parse, out).trim(), ok = code === 0 && /\bREADY\b/.test(said), lines = said.split('\n').map((l) => l.trim()).filter(Boolean);
+          end({ ok, answer: tail(said, 500), error: ok ? '' : (tail(lines.slice(-5).join('\n'), 500) || (code === 0 ? 'did not answer READY' : `exited with code ${code}`)) }); });
         child.stdin?.on('error', () => {}); child.stdin?.end(c.stdin === 'brief' ? readFileSync(briefFile) : undefined);
       });
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -149,23 +169,29 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     let child; try { child = spawnImpl(prog.file, [...prog.args, ...c.args], { cwd: wd, env: E(), shell: false, windowsHide: true, stdio: [c.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'], detached: !win }); } catch (e) { closeSync(log); throw e; }
     const run = { runId, key, agent: id, jobDir: jd, pid: child.pid, startedAt, label, grants: new Set(grants), child, reason: 'exit', active: now() };
     runs.set(runId, run);
-    // Output: everything to agent.log; the last lines kept; one agents/output event per throttle window. Nothing after the run has finished.
+    // Output: the raw lines to agent.log; the readable words (each whole line through the adapter's parse) kept as the last
+    // lines and sent as one agents/output event per throttle window. Nothing after the run has finished.
     let recent = '', pending = '', lastEmit = 0, timer = null, seenAt = activity(jd), ended = false;
     const flush = () => { clearTimeout(timer); timer = null; if (!pending) return; const text = pending; pending = ''; lastEmit = Date.now(); emit('agents/output', { runId, text }); };
-    const onData = (d) => { if (ended) return; const text = String(d); run.active = now(); try { writeSync(log, text); } catch { /* the log is a convenience */ }
-      recent = tail(recent + text, 16384); pending += text;
+    const say = (words) => { if (!words) return; recent = tail(recent + words, 16384); pending += words;
       if (Date.now() - lastEmit >= outputThrottleMs) flush(); else if (!timer) { timer = setTimeout(flush, outputThrottleMs - (Date.now() - lastEmit)); timer.unref?.(); } };
-    for (const st of [child.stdout, child.stderr]) { st?.setEncoding?.('utf8'); st?.on('data', onData); }
+    const partial = new Map();   // per stream: the start of a line not yet ended
+    const onData = (st) => (d) => { if (ended) return; const raw = String(d); run.active = now(); try { writeSync(log, raw); } catch { /* the log is a convenience */ }
+      const all = (partial.get(st) || '') + raw, cut = all.lastIndexOf('\n'); partial.set(st, all.slice(cut + 1)); if (cut >= 0) say(readableText(a.parse, all.slice(0, cut + 1))); };
+    // the workbench's own words about a run: in agent.log and the readable output alike
+    const note = (words) => { if (ended) return; try { writeSync(log, words); } catch { /* the log is a convenience */ } say(words); };
+    run.note = note;
+    for (const st of [child.stdout, child.stderr]) { st?.setEncoding?.('utf8'); st?.on('data', onData(st)); }
     // Idle: no output, no touch() and no change to status.json or the requests folder for idleMs.
     const idle = setInterval(() => { const m = activity(jd); if (m !== seenAt) { seenAt = m; run.active = now(); } if (now() - run.active >= idleMs) stop(runId, 'idle'); }, idleCheckMs);
-    const finish = (code, extra = '') => { if (ended) return; if (extra) onData(extra); ended = true; flush(); try { closeSync(log); } catch { /* closed */ }
+    const finish = (code, extra = '') => { if (ended) return; for (const rest of partial.values()) if (rest) say(readableText(a.parse, rest)); if (extra) note(extra); ended = true; flush(); try { closeSync(log); } catch { /* closed */ }
       for (const t of [idle, run.forceTimer, run.drainTimer, ...(run.stopping ? [] : [run.killTimer])]) { clearInterval(t); clearTimeout(t); }   // a stopped run's SIGKILL still fires
       // elsewhere the run is its own process group: what it left behind (MCP servers and the like) is told to stop too
       if (!win && !killImpl && Number.isInteger(run.pid)) { try { process.kill(-run.pid, 'SIGTERM'); } catch { /* the group is gone */ } }
       runs.delete(runId); try { rmSync(join(jd, 'run.json'), { force: true }); } catch { /* gone */ }
-      const lastLines = recent.split(/\r?\n/).filter((l) => l.trim()).slice(-40);
+      const lastLines = recent.split('\n').filter((l) => l.trim()).slice(-40);
       emit('agents/exit', { runId, code, reason: run.reason });
-      for (const fn of [...listeners]) { try { fn({ runId, jobDir: jd, code, reason: run.reason, lastLines, idleMs }); } catch { /* a listener's failure is its own */ } } };   // a copy: a listener may unsubscribe as it runs
+      for (const fn of [...listeners]) { try { fn({ runId, agent: id, jobDir: jd, code, reason: run.reason, lastLines, idleMs }); } catch { /* a listener's failure is its own */ } } };   // a copy: a listener may unsubscribe as it runs
     run.finish = finish;
     // The process ending finishes the run once its pipes have closed ('close'), or after a bounded wait when a descendant still holds them.
     child.on('error', (e) => { if (child.pid === undefined) finish(null, `${e.message}\n`); });   // only a failed start ends the run; a failed kill does not
@@ -204,7 +230,8 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
   return {
     list: () => rows(load()), test, adapterFor, launch, stop, stopAll,
     touch: (runId) => { const r = runs.get(runId); if (!r) return false; r.active = now(); return true; },   // a run waiting on the workbench is not idle
-    staleRun: (jobDir) => staleRun(resolve(jobDir)),   // { pid } of an agent from before a restart still named in run.json, else null
+    staleRun: (jobDir) => staleRun(resolve(jobDir)),
+    readable: (agentId, raw) => readableText(adapterFor(agentId)?.parse ?? ((l) => l), raw),   // the words of agent.log's whole lines, as the run's output events gave them   // { pid } of an agent from before a restart still named in run.json, else null
     running: () => [...runs.values()].map(({ runId, agent, jobDir, pid, startedAt, label }) => ({ runId, agent, jobDir, pid, startedAt, label })),
     grantsFor: (jobDir) => { const key = jobKey(jobDir); return new Set([...runs.values()].filter((r) => r.key === key).flatMap((r) => [...r.grants])); },
     onExit: (fn) => { listeners.push(fn); return () => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); }; },   // returns its unsubscribe

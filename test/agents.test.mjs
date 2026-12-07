@@ -450,3 +450,62 @@ test('writeStatus does not write through a link left at a temporary name', (t) =
     assert.equal(readFileSync(out, 'utf8'), 'keep'); assert.equal(JSON.parse(readFileSync(join(dir, 'job', 'status.json'), 'utf8')).state, 'working');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// --- Final fix wave: readable output ---
+import { stoppedSummary } from '../src/reviews.mjs';
+// Lines as Claude Code writes them with --output-format stream-json --verbose (shapes from a real run): bookkeeping events, the assistant's text, the result.
+const CLAUDE_STREAM = (text) => [
+  { type: 'system', subtype: 'init', session_id: 's', tools: ['Bash'], model: 'claude' },
+  { type: 'assistant', message: { id: 'm', role: 'assistant', content: [{ type: 'text', text }] }, session_id: 's' },
+  { type: 'rate_limit_event', rate_limit_info: { status: 'allowed' } },
+  { type: 'result', subtype: 'success', is_error: false, duration_ms: 1200, result: text, total_cost_usd: 0.01, usage: { input_tokens: 3, output_tokens: 2 } },
+].map((o) => JSON.stringify(o)).join('\n');
+test('each adapter turns its stream-json into the words a person reads', () => {
+  const c = ADAPTERS.claude.parse;
+  assert.equal(c(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Hello' }, { type: 'tool_use', name: 'Bash', input: {} }] } })), 'Hello');
+  assert.equal(c(JSON.stringify({ type: 'result', result: 'Done.' })), 'Done.');
+  for (const o of [{ type: 'system', subtype: 'init' }, { type: 'user', message: { content: [{ type: 'tool_result', content: 'x' }] } }, { type: 'rate_limit_event' }]) assert.equal(c(JSON.stringify(o)), null);
+  assert.equal(c('Please run /login'), 'Please run /login');   // a program's own words (stderr) pass through
+  const x = ADAPTERS.codex.parse;   // the line codex 0.173.0 printed in a real run
+  assert.equal(x('{"type":"item.completed","item":{"type":"agent_message","text":"READY"}}'), 'READY');
+  for (const l of ['{"type":"thread.started","thread_id":"t"}', '{"type":"turn.completed","usage":{"input_tokens":1}}', '{"type":"item.completed","item":{"type":"reasoning","text":"thinking"}}']) assert.equal(x(l), null);
+  const g = ADAPTERS.gemini.parse;   // the documented stream-json shape (not run here): tolerant
+  assert.equal(g('{"type":"message","role":"assistant","content":"Hi there","delta":true}'), 'Hi there');
+  assert.equal(g('{"type":"message","role":"user","content":"the brief"}'), null);
+  assert.equal(g('{"type":"init","session_id":"s"}'), null); assert.equal(g('{"type":"result","status":"success"}'), null);
+  assert.equal(g('{"type":"message","role":"assistant","content":[{"text":"a"},{"text":"b"}]}'), 'ab');
+});
+test('a custom agent\'s lines pass through unchanged', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agents-'));
+  try {
+    const agents = createAgents({ env: isolated(dir), stateDir: dir }); agents.addCustom({ id: 'mine', label: 'M', command: ['mine-tool'] });
+    assert.equal(agents.adapterFor('mine').parse('{"type":"result","result":"x"}'), '{"type":"result","result":"x"}');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+test('a claude stream-json stand-in gives readable output events, last lines and Test answer; agent.log keeps the raw lines', async () => {
+  const L = await launcher(`if (s.includes('Reply with the single word')) { console.log(${JSON.stringify(CLAUDE_STREAM('READY'))}); return; }
+    console.log(${JSON.stringify(CLAUDE_STREAM('I checked the hull.'))}); process.exit(2);`, { outputThrottleMs: 0 });
+  try {
+    const tested = (await only(L.agents, 'claude')).tested;
+    assert.equal(tested.ok, true); assert.equal(tested.answer, 'READY\nREADY');   // the assistant's message, then the result
+    const jobDir = L.job(); await L.agents.launch({ agent: 'claude', jobDir, workdir: L.workdir, brief: 'x' });
+    const e = await L.waitExit();
+    const out = L.seen.filter(([n]) => n === 'agents/output').map(([, p]) => p.text).join('');
+    assert.equal(out, 'I checked the hull.\nI checked the hull.\n'); assert.deepEqual(e.lastLines, ['I checked the hull.', 'I checked the hull.']);
+    assert.match(readFileSync(join(jobDir, 'agent.log'), 'utf8'), /"type":"rate_limit_event"/);
+  } finally { L.t.done(); }
+});
+test('the Test passes only when the answer has READY as a whole word', async () => {
+  const t = setup("console.log('ALREADY NOTREADY');");
+  try { const r = await createAgents({ env: isolated(t.dir), stateDir: t.stateDir }).test('claude'); assert.equal(r.ok, false); assert.match(r.error, /READY/); } finally { t.done(); }
+});
+test('a failed job\'s summary says why in plain words and keeps at most the last 10 lines or 2,000 characters', () => {
+  const lines = Array.from({ length: 50 }, (_, i) => `line ${i}`);
+  const s = stoppedSummary({ reason: 'exit', code: 3, lastLines: lines });
+  assert.equal(s, `The agent stopped before finishing: it exited (code 3).\nIts last lines:\n${lines.slice(-10).join('\n')}`);
+  const long = Array.from({ length: 10 }, (_, i) => `${i}`.repeat(500)), capped = stoppedSummary({ reason: 'exit', code: 1, lastLines: long });
+  assert.equal(capped.split('Its last lines:\n')[1], long.join('\n').slice(-2000));
+  assert.equal(stoppedSummary({ reason: 'idle', idleMs: 20 * 60 * 1000 }), 'The agent stopped before finishing: it stopped responding for 20 minutes.');
+  assert.equal(stoppedSummary({ reason: 'stopped' }), 'The agent stopped before finishing: you stopped it.');
+  assert.equal(stoppedSummary({ reason: 'restart' }), 'The agent stopped before finishing: the workbench restarted while it ran.');
+});

@@ -71,7 +71,7 @@ describe('a review job starts the agent', () => {
     try {
       const { id } = await (await post('/api/review', JOB)).json(); await settle(agents);
       const s = readJson(join(reviews, id, 'status.json'));
-      assert.equal(s.state, 'failed'); assert.match(s.summary, /^The agent stopped before finishing \(exit\)\. Its last lines: .*the last words/s);
+      assert.equal(s.state, 'failed'); assert.match(s.summary, /^The agent stopped before finishing: it exited \(code 1\)\.\nIts last lines:\n.*the last words/s);
       assert.ok(!existsSync(join(reviews, id, 'run.json')));
       const listed = (await (await ask('/api/reviews')).json()).reviews.find((j) => j.id === id); assert.equal(listed.state, 'failed');
     } finally { delete process.env.STAND_MODE; }
@@ -128,7 +128,7 @@ describe('a review job starts the agent', () => {
     const second = await createHost({ root: copy.root, config: { models: 'models' }, port: port + 1, agents, pluginDirs: { builtinDir: join(top, 'b'), userDir: join(top, 'u'), packagesDir: join(top, 'p') }, stateDir: join(top, 'state'), home: top });
     try {
       const s = readJson(join(reviews, id, 'status.json'));
-      assert.equal(s.state, 'failed'); assert.match(s.summary, /\(the workbench restarted while the agent ran\)/);
+      assert.equal(s.state, 'failed'); assert.equal(s.summary, 'The agent stopped before finishing: the workbench restarted while it ran.');
       assert.ok(!existsSync(join(reviews, id, 'run.json')));
       assert.ok(existsSync(join(reviews, id2, 'run.json')) && !existsSync(join(reviews, id2, 'status.json')), 'a live pid is left alone');
     } finally { await new Promise((d) => second.server.close(d)); }

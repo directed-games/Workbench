@@ -8,10 +8,10 @@ import { createHost } from '../src/host.mjs';
 import { createAgents } from '../src/agents.mjs';
 import { fakeCommand, sampleCopy, writePlugin } from './helpers.mjs';
 
-// --version prints 1.2.3; the Test prompt gets READY; a real brief prints a line and ends.
+// --version prints 1.2.3; the Test prompt gets READY; a real brief prints a line of stream-json (as Claude Code does) and ends.
 const STAND_IN = `let a = process.argv.slice(2);
 if (a.includes('--version')) { console.log('1.2.3'); process.exit(0); }
-let s = ''; process.stdin.on('data', (d) => s += d); process.stdin.on('end', () => { if (s.includes('Reply with the single word')) console.log('READY'); else console.log('hello log'); });`;
+let s = ''; process.stdin.on('data', (d) => s += d); process.stdin.on('end', () => { if (s.includes('Reply with the single word')) console.log('READY'); else console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'hello log' }] } })); });`;
 const isolated = (dir) => () => ({ ...process.env, PATH: process.env.PATH.split(delimiter).filter((p) => p.startsWith(dir)).join(delimiter), USERPROFILE: dir, HOME: dir, APPDATA: dir, LOCALAPPDATA: dir });
 
 const settle = async (agents) => { for (let i = 0; i < 200 && agents.running().length; i++) await new Promise((r) => setTimeout(r, 50)); await new Promise((r) => setTimeout(r, 100)); };
@@ -68,17 +68,16 @@ export function activate(api) {
     const sneaky = await post('/api/p/nfgames.runner/go', { jobDir: `${host.project.reviewsDir}-other` });   // a sibling that shares the prefix
     assert.equal(sneaky.status, 400);
   });
-  it('GET /api/agents/log returns the run\'s log from an offset, also after the run has ended', async () => {
+  it('GET /api/agents/log returns the run\'s readable words from a byte offset of agent.log, also after the run has ended', async () => {
     const jobDir = join(top, 'job1'); mkdirSync(jobDir, { recursive: true });
     const { runId } = await agents.launch({ agent: 'claude', jobDir, brief: 'go' });
     for (let i = 0; i < 200 && agents.running().length; i++) await new Promise((r) => setTimeout(r, 50));
+    const raw = readFileSync(join(jobDir, 'agent.log'), 'utf8'); assert.match(raw, /"type":"assistant"/);   // the log keeps the raw stream
     const all = await (await ask(`/api/agents/log?runId=${runId}&from=0`)).json();
-    assert.match(all.text, /hello log/); assert.equal(all.next, Buffer.byteLength(all.text));
-    const part = await (await ask(`/api/agents/log?runId=${runId}&from=6`)).json();
-    assert.equal(part.text, all.text.slice(6)); assert.equal(part.next, all.next);
+    assert.equal(all.text, 'hello log\n'); assert.equal(all.next, Buffer.byteLength(raw));
+    assert.deepEqual(await (await ask(`/api/agents/log?runId=${runId}&from=${all.next}`)).json(), { text: '', next: all.next });
     assert.equal((await ask('/api/agents/log?runId=unknown&from=0')).status, 404);
     assert.equal((await ask('/api/agents/log?from=0')).status, 404);
-    assert.equal(readFileSync(join(jobDir, 'agent.log'), 'utf8'), all.text);
   });
   it('a plugin onExit listener is removed when the plugin is turned off', async () => {
     await ask('/api/p/nfgames.runner/listen'); globalThis.__agentExits = 0;

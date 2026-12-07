@@ -229,7 +229,15 @@ export function failUnfinished(dir, summary, now = new Date()) {
   writeStatus(dir, { ...(status || { changedFiles: [] }), state: 'failed', summary, updatedAt: now.toISOString() });
   return true;
 }
-export const stoppedSummary = (reason, lastLines) => `The agent stopped before finishing (${reason}). Its last lines: ${(lastLines || []).join('\n')}`;
+const span = (ms) => (ms >= 60000 ? `${Math.round(ms / 60000)} minute${Math.round(ms / 60000) === 1 ? '' : 's'}` : `${Math.round(ms / 1000)} seconds`);
+/** Why a run ended, in plain words. */
+const WHY = { idle: ({ idleMs = 20 * 60 * 1000 }) => `it stopped responding for ${span(idleMs)}`, stopped: () => 'you stopped it', exit: ({ code }) => `it exited${code === null || code === undefined ? '' : ` (code ${code})`}`,
+  restart: () => 'the workbench restarted while it ran', closed: () => 'the workbench was closed while it ran' };
+/** A failed job's summary: why the agent stopped, then its last readable lines (the last 10, or the last 2,000 characters of them, whichever is shorter). */
+export function stoppedSummary({ reason, code = null, lastLines = [], idleMs } = {}) {
+  const why = (Object.hasOwn(WHY, reason) ? WHY[reason] : () => String(reason))({ code, idleMs }), lines = lastLines.slice(-10).join('\n');
+  return `The agent stopped before finishing: ${why}.${lines ? `\nIts last lines:\n${lines.length > 2000 ? lines.slice(-2000) : lines}` : ''}`;
+}
 
 /** Whether `dir` is a folder inside `parent` (resolved; case-insensitive on win32). */
 export function isInside(dir, parent) {
@@ -248,7 +256,7 @@ export function reconcileRuns(reviewsDir, now = new Date()) {
     const run = readJsonOr(file, null);
     if (run && alive(run.pid)) continue;
     rmSync(file, { force: true });
-    if (failUnfinished(dir, stoppedSummary('the workbench restarted while the agent ran', []), now)) out.push(id);
+    if (failUnfinished(dir, stoppedSummary({ reason: 'restart' }), now)) out.push(id);
   }
   return out;
 }

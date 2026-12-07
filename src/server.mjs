@@ -10,7 +10,7 @@
 // API, no other file. Child processes are started with a fixed list of arguments from the project's config (and a
 // checked map name): nothing from a request reaches a shell.
 import { createServer } from 'node:http';
-import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { CONFIG_NAME, EDITOR_ROOT, loadProject } from './project.mjs';
 import { plantEditing } from './plan.mjs';
@@ -112,11 +112,11 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
   const dirs = { builtinDir: join(EDITOR_ROOT, 'plugins'), userDir: join(stateDir, 'plugins'), packagesDir: join(stateDir, 'packages'), ...pluginDirs };
   const providers = new Map(), vault = createVault({ stateDir, ...(securityBin !== undefined ? { securityBin } : {}) }), spend = createSpend({ stateDir });
   agents ??= createAgents({ stateDir, events });   // built once: a launched run outlives a project switch
-  // the last 20 finished runs (runId -> jobDir), so the Agent tab can read a log after the run ended
+  // the last 20 finished runs (runId -> { jobDir, agent }), so the Agent tab can read a log after the run ended
   const finished = new Map();
-  const offExit = [agents.onExit(({ runId, jobDir }) => { finished.set(runId, jobDir); while (finished.size > 20) finished.delete(finished.keys().next().value); }),
+  const offExit = [agents.onExit(({ runId, jobDir, agent }) => { finished.set(runId, { jobDir, agent }); while (finished.size > 20) finished.delete(finished.keys().next().value); }),
     // A run in a job folder (one with job.json, whichever project is open now: the launch already kept it in a reviews folder) that ended before the job said it was finished leaves the job failed.
-    agents.onExit(({ jobDir, reason, lastLines }) => { try { if (existsSync(join(jobDir, 'job.json'))) failUnfinished(jobDir, stoppedSummary(reason, lastLines)); } catch { /* the job folder is gone or unwritable: nothing to mark */ } })];
+    agents.onExit(({ jobDir, ...end }) => { try { if (existsSync(join(jobDir, 'job.json'))) failUnfinished(jobDir, stoppedSummary(end)); } catch { /* the job folder is gone or unwritable: nothing to mark */ } })];
   const reconcile = () => { try { reconcileRuns(project.reviewsDir); } catch { /* no reviews folder */ } };
   reconcile();
   /** The agent a review starts: an id, null for the default, 'none' for a session the user started. Returns the id to launch, or null for 'none'. Throws 400 (bad value), 409 (nobody ready). */
@@ -230,15 +230,18 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
       if (req.method === 'GET' && path === '/api/services/requests') return send(200, { requests: requests.pending() });
       if (req.method === 'GET' && path === '/api/agent') return send(200, await agentStatusFull(project.reviewsDir, agents));
       if (req.method === 'GET' && path === '/api/agents') return send(200, { agents: await agents.list(), running: agents.running() });
-      if (req.method === 'GET' && path === '/api/agents/log') {   // <jobDir>/agent.log of a live or recently finished run, from byte `from`, at most 1 MB
-        const id = url.searchParams.get('runId'), dir = agents.running().find((r) => r.runId === id)?.jobDir ?? finished.get(id);
-        if (!dir) return send(404, { error: 'no such run' });
-        const from = Math.max(0, Math.floor(Number(url.searchParams.get('from'))) || 0);
+      // the readable words of <jobDir>/agent.log of a live or recently finished run, from byte `from` (a `next` it gave), at most 1 MB of the log at a time.
+      // While the run is live only whole lines are read (the rest comes next time); a finished run's last line is whole as it is, and so is one line longer than 1 MB.
+      if (req.method === 'GET' && path === '/api/agents/log') {
+        const id = url.searchParams.get('runId'), live = agents.running().find((r) => r.runId === id), run = live ?? finished.get(id);
+        if (!run) return send(404, { error: 'no such run' });
+        const from = Math.max(0, Math.floor(Number(url.searchParams.get('from'))) || 0), MAX = 1024 * 1024;
         let fd = null;
         try {
-          fd = openSync(join(dir, 'agent.log'), 'r');
-          const buf = Buffer.alloc(Math.min(1024 * 1024, Math.max(0, statSync(join(dir, 'agent.log')).size - from))), n = buf.length ? readSync(fd, buf, 0, buf.length, from) : 0;
-          return send(200, { text: buf.toString('utf8', 0, n), next: from + n });
+          fd = openSync(join(run.jobDir, 'agent.log'), 'r');
+          const buf = Buffer.alloc(Math.min(MAX, Math.max(0, fstatSync(fd).size - from))), n = buf.length ? readSync(fd, buf, 0, buf.length, from) : 0;
+          let cut = n; if (live && n) { const nl = buf.lastIndexOf(10, n - 1); cut = nl >= 0 ? nl + 1 : n < MAX ? 0 : n; }
+          return send(200, { text: agents.readable(run.agent, buf.toString('utf8', 0, cut)), next: from + cut });
         } catch (e) { return e.code === 'ENOENT' ? send(200, { text: '', next: from }) : send(500, { error: e.message }); } finally { if (fd !== null) closeSync(fd); }
       }
       { const m = req.method === 'POST' && /^\/api\/agents\/(test|default|add|remove|stop)$/.exec(path);
@@ -316,7 +319,7 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
           if (!existsSync(join(dir, 'job.json'))) throw Object.assign(new Error(`no such job: ${b.id}`), { code: 404 });
           if (agents.running().some((r) => resolve(r.jobDir) === resolve(dir))) throw Object.assign(new Error('an agent of this workbench is working on this job: stop it instead'), { code: 409 });
           if (!existsSync(join(dir, 'run.json'))) return send(200, { ok: true, cleared: false });
-          rmSync(join(dir, 'run.json'), { force: true }); failUnfinished(dir, stoppedSummary('the workbench restarted while the agent ran', []));
+          rmSync(join(dir, 'run.json'), { force: true }); failUnfinished(dir, stoppedSummary({ reason: 'restart' }));
           return send(200, { ok: true, cleared: true });
         } catch (e) { return send([400, 404, 409].includes(e.code) ? e.code : 500, { error: e.message }); }
       }

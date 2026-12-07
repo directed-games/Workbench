@@ -446,22 +446,33 @@ async function confirmAgentRequest({ id, reason, service, action }) {
   try { await post('/api/services/requests/answer', { id, approve: yes }); } catch (e) { toast(e.message, 'error'); }
 }
 // ---- agents: the Agents screen, the Agent tab (runs and their live output) and the top bar
-const agentRuns = [];   // live runs, then the last 10 finished: { runId, agent, label, text, next, done, code, reason }
-let agentSel = null;
+const agentRuns = [];   // live runs, then the last 10 finished: { runId, agent, label, text (its readable words, the last 256 KB), done, code, reason }
+let agentSel = null, agentPre = null;   // agentPre: the run whose text the Agent tab shows now, and its <pre>
+const RUN_TEXT = 256 * 1024;
 const runOf = (id) => agentRuns.find((r) => r.runId === id);
 const trimRuns = () => { const done = agentRuns.filter((r) => r.done); for (const r of done.slice(0, Math.max(0, done.length - 10))) agentRuns.splice(agentRuns.indexOf(r), 1); };
 const agentTabNow = () => bottomTab === 'core/agent' && !layout.hidden.includes('bottom');
-async function readRunLog(r) { try { const j = await json(`/api/agents/log?runId=${r.runId}&from=${r.next || 0}`); r.text += j.text; r.next = j.next; } catch { /* the log is gone or not written yet */ } }
-onEvent('agents/started', ({ runId, agent, label }) => { agentRuns.unshift({ runId, agent, label: label || agent, text: '', next: 0, done: false }); agentSel = runId; log(`agent ${label || agent} started`); renderBottom(); refreshAgent(); });
-onEvent('agents/output', ({ runId, text }) => { const r = runOf(runId); if (!r) return; r.text += text; r.next += new TextEncoder().encode(text).length; if (agentTabNow() && agentSel === runId) renderBottom(); });
+const keepText = (r, text) => { r.text += text; if (r.text.length > RUN_TEXT) r.text = r.text.slice(-RUN_TEXT); };
+// new words are added to the <pre> as they come; it is filled again from the kept text only once it holds half as much again as is kept
+function appendRun(r, text) {
+  const p = agentPre; if (!p || p.runId !== r.runId || !p.pre.isConnected || !agentTabNow()) return;
+  const end = p.pre.scrollHeight - p.pre.scrollTop - p.pre.clientHeight < 24;   // following the end: stay there
+  if (!p.len) p.pre.textContent = '';
+  p.pre.append(text); p.len += text.length;
+  if (p.len > RUN_TEXT * 1.5) { p.pre.textContent = r.text; p.len = r.text.length; }
+  if (end) p.pre.scrollTop = p.pre.scrollHeight;
+}
+async function readRunLog(r) { try { const j = await json(`/api/agents/log?runId=${r.runId}&from=0`); keepText(r, j.text); } catch { /* the log is gone or not written yet */ } }
+onEvent('agents/started', ({ runId, agent, label }) => { agentRuns.unshift({ runId, agent, label: label || agent, text: '', done: false }); agentSel = runId; log(`agent ${label || agent} started`); renderBottom(); refreshAgent(); });
+onEvent('agents/output', ({ runId, text }) => { const r = runOf(runId); if (!r) return; keepText(r, text); appendRun(r, text); });
 onEvent('agents/exit', ({ runId, code, reason }) => { const r = runOf(runId); if (r) { r.done = true; r.code = code; r.reason = reason; trimRuns(); } log(`agent ${r?.label || runId} ended (${reason}${code === null || code === undefined ? '' : `, code ${code}`})`); renderBottom(); refreshAgent(); });
 onEvent('agents/changed', () => refreshAgent());
 // runs already going when the page opened
-json('/api/agents').then(async ({ running }) => { for (const x of running) if (!runOf(x.runId)) { const r = { runId: x.runId, agent: x.agent, label: x.label || x.agent, text: '', next: 0, done: false }; agentRuns.push(r); await readRunLog(r); agentSel ??= r.runId; } if (running.length) renderBottom(); }).catch(() => {});
+json('/api/agents').then(async ({ running }) => { for (const x of running) if (!runOf(x.runId)) { const r = { runId: x.runId, agent: x.agent, label: x.label || x.agent, text: '', done: false }; agentRuns.push(r); await readRunLog(r); agentSel ??= r.runId; } if (running.length) renderBottom(); }).catch(() => {});
 function renderAgentTab(body) {
   if (!agentRuns.length) { body.replaceChildren(h('p', { className: 'nf-muted', textContent: 'No agent has run yet. Send a job to your agent, or start one from the Agents screen.' })); return; }
   const r = runOf(agentSel) || agentRuns[0], state = (x) => (x.done ? `ended (${x.reason}${x.code === null || x.code === undefined ? '' : `, code ${x.code}`})` : 'working');
-  const pre = h('pre', { className: 'nf-log', textContent: r.text || 'No output yet.' });
+  const pre = h('pre', { className: 'nf-log', textContent: r.text || 'No output yet.' }); agentPre = { runId: r.runId, pre, len: r.text.length };
   body.replaceChildren(h('div', { className: 'ag-row' }, ...agentRuns.map((x) => h('button', { className: `nf-btn${x === r ? ' primary' : ''}`, textContent: `${x.label} · ${state(x)}`, onclick: () => { agentSel = x.runId; renderBottom(); } })),
     ...(!r.done ? [h('button', { className: 'nf-btn', textContent: 'Stop', onclick: () => post('/api/agents/stop', { runId: r.runId }).catch((e) => toast(e.message, 'error')) })] : [])), pre);
   pre.scrollTop = pre.scrollHeight;
