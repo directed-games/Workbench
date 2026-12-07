@@ -7,8 +7,8 @@
 // forma-ref reads them in metres.
 import { spawn } from 'node:child_process';
 import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve } from 'node:path';
-import { filesToKeep } from '../model-maker/draft.mjs';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { EXTRA_VIEWS, VIEWS, filesToKeep } from '../model-maker/draft.mjs';
 import { DRAFTS, readDraft } from '../model-maker/server.mjs';
 import { jobId } from '../../src/reviews.mjs';
 import { writeStatus } from '../../src/matchloop.mjs';
@@ -17,6 +17,7 @@ import { STAGES, checkedDir, killTree } from './cycle.mjs';
 
 export const KINDS = ['vehicle', 'character', 'creature', 'object'];
 const REF_VIEWS = ['front', 'back', 'left', 'right', 'top', 'bottom'];   // the views forma-ref reads; others (three-quarter) are for the eye
+const DRAFT_VIEWS = [...VIEWS, ...EXTRA_VIEWS];                          // the only view names a draft may hold: draft.json is a file, not a promise
 const SLUG = /^[a-z0-9][a-z0-9-]{0,45}$/, AGENT = /^[a-z][a-z0-9-]{0,30}$/, ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
 const MEASURE_MS = 60000;
 const bad = (text) => { throw Object.assign(new Error(text), { code: 400 }); };
@@ -30,6 +31,12 @@ function readPlain(file) {
   return readFileSync(file);
 }
 const isThere = (file) => { try { lstatSync(file); return true; } catch { return false; } };
+/** `folder`/`name`, which must be a file directly in `folder` (no separator, no `..`). */
+function child(folder, name) {
+  const p = join(folder, name);
+  if (basename(name) !== name || resolve(dirname(p)) !== resolve(folder)) throw new Error(`${name} is not a file name in ${folder}; refusing it`);
+  return p;
+}
 
 /** The form, checked and with its defaults: { kind, length, moves, notes, cycles, checkpoints, agent }. A bad value throws 400 with a plain sentence. */
 export function checkForm(form) {
@@ -73,9 +80,10 @@ export function buildState(project, id) {
  * Makes a build of draft `draft` (its slug, or the draft): checks the form, copies the draft's concept.png (when there is
  * one) and views/*.png into <model>/<slug>.refs/ and into the workbench's own copy, starts <slug>.forma (a header, or the
  * draft's startScript; a script already there is kept), and writes the job folder: job.json and status.json, made in
- * <id>.tmp and renamed into place. `measure` is the reference check's result, if it ran. Returns { id, dir, model }.
+ * <id>.tmp and renamed into place. `measure` is the reference check's result, if it ran. A view name that is not a
+ * draft view (draft.json may come from anywhere) is skipped with one line to `log`. Returns { id, dir, model }.
  */
-export function createBuild(project, { draft, form, now = new Date(), measure = null, cli, engines = null } = {}) {
+export function createBuild(project, { draft, form, now = new Date(), measure = null, cli, engines = null, log = (line) => console.warn(line) } = {}) {
   const f = checkForm(form), root = project.root;
   const slug = typeof draft === 'string' ? draft : draft && draft.slug;
   if (typeof slug !== 'string' || !SLUG.test(slug)) bad('No such draft.');
@@ -83,9 +91,10 @@ export function createBuild(project, { draft, form, now = new Date(), measure = 
 
   // what is copied: the approved views (and the concept, when its file is there), read before anything is written
   const from = join(root, ...DRAFTS.split('/'), slug), files = [];
-  if (isThere(join(from, 'concept.png'))) files.push(['concept.png', readPlain(join(from, 'concept.png'))]);
+  if (isThere(child(from, 'concept.png'))) files.push(['concept.png', readPlain(child(from, 'concept.png'))]);
   for (const v of Object.keys(filesToKeep(d).views)) {
-    let bytes; try { bytes = readPlain(join(from, 'views', `${v}.png`)); } catch { bad(`The ${v} view is missing from the draft's folder: approve the views again.`); }
+    if (!DRAFT_VIEWS.includes(v)) { log(`forma build: the draft ${slug} names a view "${String(v).slice(0, 60)}" that is not one of ${DRAFT_VIEWS.join(', ')}; skipped`); continue; }
+    let bytes; try { bytes = readPlain(child(join(from, 'views'), `${v}.png`)); } catch { bad(`The ${v} view is missing from the draft's folder: approve the views again.`); }
     files.push([`${v}.png`, bytes]);
   }
   if (!files.some(([n]) => n !== 'concept.png')) bad('This draft has no approved views to build from: approve the views first.');
@@ -111,12 +120,12 @@ export function createBuild(project, { draft, form, now = new Date(), measure = 
   const tmp = `${dir}.tmp`;
   try {
     mkdirSync(state.refsDir);
-    for (const [name, bytes] of files) writeSafely(join(state.refsDir, name), bytes);
+    for (const [name, bytes] of files) writeSafely(child(state.refsDir, name), bytes);
     writeSafely(join(state.refsDir, 'refs.json'), manifest);
 
     // the model's folder: the agent's copy of the references, and the script
     const parts = model.dir.split('/'), mdir = checkedDir(root, parts, true), refs = checkedDir(root, [...parts, `${model.slug}.refs`], true);
-    for (const [name, bytes] of files) writeSafely(join(refs, name), bytes);
+    for (const [name, bytes] of files) writeSafely(child(refs, name), bytes);
     writeSafely(join(refs, 'refs.json'), manifest);
     const script = join(mdir, `${model.slug}.forma`);
     if (!isThere(script)) writeSafely(script, start ?? [

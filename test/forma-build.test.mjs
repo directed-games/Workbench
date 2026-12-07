@@ -88,6 +88,23 @@ describe('a forma build job', () => {
     assert.throws(() => createBuild(project, { draft: 'lantern', form: FORM, now }), (e) => e.code === 400 && /starting script/.test(e.message));
   });
 
+  it('a view name in draft.json that is not a view is skipped: nothing is read or written outside the refs folders', () => {
+    const d = fakeDraft(root), drafts = join(root, '.nfgames', 'drafts', 'lantern');
+    const evil = { ...d, views: { ...d.views, list: [...d.views.list, '../evil', '../../../../x'], picks: { ...d.views.picks, '../evil': 'a.png', '../../../../x': 'b.png' } } };
+    writeFileSync(join(drafts, 'draft.json'), JSON.stringify(evil));
+    writeFileSync(join(drafts, 'evil.png'), PNG('evil'));                          // what views/../evil.png would read
+    const said = [];
+    const { id } = createBuild(project, { draft: 'lantern', form: FORM, now, log: (l) => said.push(l) });
+    assert.equal(said.length, 2); assert.match(said[0], /"\.\.\/evil".*skipped/);
+    const refs = join(root, 'models', 'lantern', 'lantern.refs'), own = buildState(project, id);
+    for (const folder of [refs, own.refsDir]) assert.deepEqual(readdirSync(folder).sort(), ['back.png', 'concept.png', 'front.png', 'left.png', 'refs.json', 'right.png']);
+    assert.deepEqual(readdirSync(join(root, 'models', 'lantern')).sort(), ['lantern.forma', 'lantern.refs']);
+    assert.deepEqual(readdirSync(own.dir).sort(), ['job.json', 'refs']);
+    assert.ok(!existsSync(join(root, 'x.png')) && !existsSync(join(top, 'x.png')));
+    const job = JSON.parse(readFileSync(join(project.reviewsDir, id, 'job.json'), 'utf8'));
+    assert.ok(job.references.every((r) => !r.includes('..')));
+  });
+
   it('targetFolder uses <slug>-forma when a ComfyUI model holds models/<slug>', () => {
     assert.deepEqual(targetFolder(root, 'lantern'), { dir: 'models/lantern', slug: 'lantern' });
     const folder = join(root, 'models', 'lantern');
