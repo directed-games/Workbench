@@ -77,9 +77,10 @@ function undelivered() {
   return null;
 }
 /** Prints an answer, marks the request delivered, and sets the exit code. */
-function deliver(file, a, finish) {
-  if (a.ok) console.log((finish ? [typeof a.result?.text === 'string' ? a.result.text : 'finish sent', 'NEXT: write nothing more and exit'] : show(a.result || {})).join('\n'));
-  else console.log(`ERROR: ${a.error}\n${STOP}`);
+function deliver(file, a, finish, extra = null) {
+  const lines = a.ok ? (finish ? [typeof a.result?.text === 'string' ? a.result.text : 'finish sent', 'NEXT: write nothing more and exit'] : show(a.result || {})) : [`ERROR: ${a.error}`, STOP];
+  if (extra) lines.splice(lines.length - 1, 0, extra);                // the NEXT line stays last
+  console.log(lines.join('\n'));
   try { writeFileSync(deliveredOf(file), `${new Date().toISOString()}\n`, { flag: 'wx' }); } catch { /* marked already, or the folder is not writable */ }
   process.exitCode = !a.ok && REFUSED.test(String(a.error)) ? 2 : 0;
 }
@@ -117,6 +118,7 @@ try {
   if (!job) die(`${command} needs a job id`);
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(job)) die('the job id is a plain name');
   // every flag is checked before anything is written
+  for (const k of VALUE_FLAGS) if (flags[k] === true) die(`--${k} needs a value`);
   maxWaitMs = (flags['max-wait'] === undefined ? 8 : Number(flags['max-wait'])) * 60000;
   if (!(maxWaitMs > 0)) die('--max-wait: minutes, a number above 0');
   if (command === 'round' && !STAGES.includes(flags.stage)) die(`--stage is one of ${STAGES.join(', ')}`);
@@ -140,7 +142,7 @@ try {
     const p = pending();
     if (p) die(`A round is still running: run "${CLI} wait ${job}".`, 2, `NEXT: run "${CLI} wait ${job}" to keep waiting`);
     const u = undelivered();
-    if (u) { console.log("The last round's result was never shown; here it is."); deliver(u.file, u.answer, /^finish-/.test(u.file.slice(requests.length + 1))); }
+    if (u) { console.log("The last round's result was never shown; here it is."); deliver(u.file, u.answer, /^finish-/.test(u.file.slice(requests.length + 1)), command === 'finish' ? 'Your finish was not sent: run finish again.' : null); }
     else if (command === 'round') await waitFor(send('cycle', { job, stage: flags.stage, note: typeof flags.note === 'string' ? flags.note : '' }));
     else await waitFor(send('finish', { job, summary: flags.summary }), true);
   }

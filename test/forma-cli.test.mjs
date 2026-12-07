@@ -166,8 +166,9 @@ test('a bad --max-wait is refused before anything is written', async () => {
   const t = setup();
   try {
     for (const v of ['0', 'abc', '-3']) { const r = await run(['round', JOB, '--stage', 'parts', '--max-wait', v], t.project); assert.equal(r.code, 2, v); assert.match(r.last, /^NEXT: /); }
-    const bare = await run(['round', JOB, '--stage', 'parts', '--max-wait'], t.project);
-    assert.equal(bare.code, 2); assert.deepEqual(readdirSync(t.req), []);
+    // the project comes first so the bare flag really is last (it would otherwise swallow `--project` as its value)
+    const bare = await run(['round', JOB, '--project', t.project, '--stage', 'parts', '--max-wait'], null);
+    assert.equal(bare.code, 2); assert.match(bare.err, /--max-wait needs a value/); assert.deepEqual(readdirSync(t.req), []);
   } finally { t.done(); }
 });
 
@@ -219,4 +220,14 @@ test('every way out ends with a NEXT line', async () => {
   } finally { stop(); t.done(); }
   const t3 = setup();
   try { const r = await run(['round', JOB, '--stage', 'parts'], t3.project, { FORMA_CYCLE_TOTAL_MS: '200' }); assert.equal(r.code, 3); assert.match(r.last, /^NEXT: /); } finally { t3.done(); }
+});
+
+test('finish with an answer never shown prints it, says the finish was not sent, and writes no request', async () => {
+  const t = setup();
+  try {
+    const old = join(t.req, 'cycle-1-1-aaaa.json'); writeFileSync(old, '{}'); writeFileSync(join(t.req, 'cycle-1-1-aaaa.answer.json'), JSON.stringify(okAnswer()));
+    const r = await run(['finish', JOB, '--summary', 'done'], t.project);
+    assert.equal(r.code, 0, r.err); assert.match(r.out, /Your finish was not sent: run finish again\./); assert.match(r.last, /^NEXT: /);
+    assert.equal(reqFiles(t).length, 1);
+  } finally { t.done(); }
 });
