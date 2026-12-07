@@ -2,7 +2,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { createHost } from '../src/host.mjs';
@@ -151,6 +151,13 @@ describe('a review job starts the agent', () => {
     const s = readJson(join(dir, 'status.json')); assert.equal(s.state, 'failed'); assert.match(s.summary, /the workbench restarted while/);
     assert.equal((await listed()).staleRun, undefined);
     assert.deepEqual(await (await post('/api/review/clear-run', { id })).json(), { ok: true, cleared: false });
+  });
+  it('an answer does not write through a link at answer.json', async (t) => {
+    const { id } = await (await post('/api/review', { ...JOB, agent: 'none' })).json(), dir = join(reviews, id), out = join(top, 'outside-answer.txt');
+    writeFileSync(out, 'keep'); writeFileSync(join(dir, 'status.json'), JSON.stringify({ state: 'needs-input', question: 'q', changedFiles: [] }));
+    try { symlinkSync(out, join(dir, 'answer.json'), 'file'); } catch (e) { t.skip(`this platform does not let a test make a file link (${e.code})`); return; }
+    assert.equal((await post('/api/review/answer', { id, answer: 'go' })).status, 200); await settle(agents);
+    assert.equal(readFileSync(out, 'utf8'), 'keep'); assert.equal(readJson(join(dir, 'answer.json')).answer, 'go');
   });
   it('a run that ends after a project switch still leaves its job failed (last: the project stays switched)', async () => {
     process.env.STAND_MODE = 'slow';

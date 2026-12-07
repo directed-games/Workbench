@@ -10,7 +10,7 @@
 // API, no other file. Child processes are started with a fixed list of arguments from the project's config (and a
 // checked map name): nothing from a request reaches a shell.
 import { createServer } from 'node:http';
-import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { CONFIG_NAME, EDITOR_ROOT, loadProject } from './project.mjs';
 import { plantEditing } from './plan.mjs';
@@ -30,7 +30,7 @@ import { API_VERSION } from './plugins/manifest.mjs';
 import { createVault } from './vault.mjs';
 import { createSpend } from './spend.mjs';
 import { createServices } from './services.mjs';
-import { createRequestLoop } from './requests.mjs';
+import { createRequestLoop, writeSafely } from './requests.mjs';
 import { createAgents } from './agents.mjs';
 
 /** The connected agent: the watcher's heartbeat (fresh, under 60 s, and its process alive), else a run the workbench launched. */
@@ -339,11 +339,12 @@ The user answered your question: ${b.answer}. Carry on from the files.`;   // be
           else { try { agent = await pickAgent(typeof ran === 'string' && ran !== 'none' ? ran : undefined); } catch { agent = await pickAgent(undefined); } }
           if (!agent) throw Object.assign(new Error('an answer needs an agent to carry it on'), { code: 400 });
           delete status.question;
-          writeFileSync(join(dir, 'answer.json'), `${JSON.stringify({ answer: b.answer, at: new Date().toISOString() }, null, 2)}
+          // the job folder is the agent's: nothing is written through a link it left there
+          writeSafely(join(dir, 'answer.json'), `${JSON.stringify({ answer: b.answer, at: new Date().toISOString() }, null, 2)}
 `);
           writeStatus(dir, { changedFiles: [], summary: '', ...status, state: 'working', updatedAt: new Date().toISOString() });
           try { return send(200, { id, runId: (await startJob(agent, id, brief)).runId }); }
-          catch (e) { rmSync(join(dir, 'answer.json'), { force: true }); writeFileSync(join(dir, 'status.json'), prev); throw e; }
+          catch (e) { rmSync(join(dir, 'answer.json'), { force: true }); writeSafely(join(dir, 'status.json'), prev); throw e; }
         } catch (e) { return send([400, 404, 409].includes(e.code) ? e.code : 500, { error: e.message }); }
       }
       if (req.method === 'GET' && path === '/api/reviews') return send(200, { reviews: listReviews(project, { staleRun: (dir) => agents.staleRun(dir) }) });

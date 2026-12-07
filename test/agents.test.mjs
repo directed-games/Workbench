@@ -423,3 +423,30 @@ test('touch(runId) keeps an otherwise silent run alive', async () => {
     L.agents.stop(r.runId); await L.waitExit();
   } finally { L.t.done(); }
 });
+
+// --- Final fix wave: the workbench never writes through a link in the job folder ---
+import { lstatSync, symlinkSync } from 'node:fs';
+import { writeStatus } from '../src/matchloop.mjs';
+/** Puts a link at `at` to the file `to`, or skips the test where the platform does not allow it. Returns false when skipped. */
+const linkOrSkip = (t, to, at) => { try { symlinkSync(to, at, 'file'); return true; } catch (e) { t.skip(`this platform does not let a test make a file link (${e.code})`); return false; } };
+test('agent.log, brief.md and mcp.json that are links before launch are not followed', async (t) => {
+  const L = await launcher(AGENT("console.log('into the log');"));
+  try {
+    const jobDir = L.job(), outs = ['log', 'brief', 'mcp'].map((n) => { const f = join(L.t.dir, `outside-${n}.txt`); writeFileSync(f, 'keep'); return f; });
+    if (!linkOrSkip(t, outs[0], join(jobDir, 'agent.log'))) return;
+    linkOrSkip(t, outs[1], join(jobDir, 'brief.md')); linkOrSkip(t, outs[2], join(jobDir, 'mcp.json'));
+    await L.agents.launch({ agent: 'claude', jobDir, workdir: L.workdir, brief: 'x' }); await L.waitExit();
+    for (const f of outs) assert.equal(readFileSync(f, 'utf8'), 'keep');
+    for (const n of ['agent.log', 'brief.md', 'mcp.json']) assert.equal(lstatSync(join(jobDir, n)).isSymbolicLink(), false, n);
+    assert.match(readFileSync(join(jobDir, 'agent.log'), 'utf8'), /into the log/);
+  } finally { L.t.done(); }
+});
+test('writeStatus does not write through a link left at a temporary name', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agents-')), out = join(dir, 'outside.txt');
+  try {
+    writeFileSync(out, 'keep'); mkdirSync(join(dir, 'job'));
+    if (!linkOrSkip(t, out, join(dir, 'job', 'status.json.tmp'))) return;
+    writeStatus(join(dir, 'job'), { state: 'working' });
+    assert.equal(readFileSync(out, 'utf8'), 'keep'); assert.equal(JSON.parse(readFileSync(join(dir, 'job', 'status.json'), 'utf8')).state, 'working');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

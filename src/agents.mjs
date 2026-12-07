@@ -1,5 +1,5 @@
 // Agents the workbench can start headless: how each CLI is called, and where its program is found.
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, statSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, statSync, mkdtempSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
@@ -139,23 +139,26 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     if (live()) throw fail(409, 'an agent is already working in this job folder');   // another launch got in while the list was read
     const a = adapterFor(id), prog = resolveProgram(a, E()); if (!prog) throw fail(400, row.help || `Not found: ${a.program}`);
     const jd = resolve(jobDir), wd = resolve(workdir || jobDir), briefFile = join(jd, 'brief.md'), logFile = join(jd, 'agent.log');
-    mkdirSync(jd, { recursive: true }); writeFileSync(briefFile, String(brief ?? ''));
+    // The job folder can be written by the agent (a confined one too), so nothing here is written through a link it left:
+    // the files are made new and renamed into place (writeSafely), and agent.log is removed and made anew (wx), then written by its descriptor.
+    const text = String(brief ?? ''); mkdirSync(jd, { recursive: true }); writeSafely(briefFile, text);
     const c = a.command({ briefFile, workdir: wd, addDirs, mcpServers, jobDir: jd });
-    for (const [f, text] of Object.entries(c.files)) { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); }
+    for (const [f, t] of Object.entries(c.files)) { mkdirSync(dirname(f), { recursive: true }); writeSafely(f, t); }
+    rmSync(logFile, { force: true, recursive: true }); const log = openSync(logFile, 'wx');
     const runId = randomBytes(6).toString('hex'), startedAt = now(), win = process.platform === 'win32';
-    const child = spawnImpl(prog.file, [...prog.args, ...c.args], { cwd: wd, env: E(), shell: false, windowsHide: true, stdio: [c.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'], detached: !win });
+    let child; try { child = spawnImpl(prog.file, [...prog.args, ...c.args], { cwd: wd, env: E(), shell: false, windowsHide: true, stdio: [c.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'], detached: !win }); } catch (e) { closeSync(log); throw e; }
     const run = { runId, key, agent: id, jobDir: jd, pid: child.pid, startedAt, label, grants: new Set(grants), child, reason: 'exit', active: now() };
     runs.set(runId, run);
     // Output: everything to agent.log; the last lines kept; one agents/output event per throttle window. Nothing after the run has finished.
     let recent = '', pending = '', lastEmit = 0, timer = null, seenAt = activity(jd), ended = false;
     const flush = () => { clearTimeout(timer); timer = null; if (!pending) return; const text = pending; pending = ''; lastEmit = Date.now(); emit('agents/output', { runId, text }); };
-    const onData = (d) => { if (ended) return; const text = String(d); run.active = now(); try { appendFileSync(logFile, text); } catch { /* the log is a convenience */ }
+    const onData = (d) => { if (ended) return; const text = String(d); run.active = now(); try { writeSync(log, text); } catch { /* the log is a convenience */ }
       recent = tail(recent + text, 16384); pending += text;
       if (Date.now() - lastEmit >= outputThrottleMs) flush(); else if (!timer) { timer = setTimeout(flush, outputThrottleMs - (Date.now() - lastEmit)); timer.unref?.(); } };
     for (const st of [child.stdout, child.stderr]) { st?.setEncoding?.('utf8'); st?.on('data', onData); }
     // Idle: no output, no touch() and no change to status.json or the requests folder for idleMs.
     const idle = setInterval(() => { const m = activity(jd); if (m !== seenAt) { seenAt = m; run.active = now(); } if (now() - run.active >= idleMs) stop(runId, 'idle'); }, idleCheckMs);
-    const finish = (code, extra = '') => { if (ended) return; if (extra) onData(extra); ended = true; flush();
+    const finish = (code, extra = '') => { if (ended) return; if (extra) onData(extra); ended = true; flush(); try { closeSync(log); } catch { /* closed */ }
       for (const t of [idle, run.forceTimer, run.drainTimer, ...(run.stopping ? [] : [run.killTimer])]) { clearInterval(t); clearTimeout(t); }   // a stopped run's SIGKILL still fires
       // elsewhere the run is its own process group: what it left behind (MCP servers and the like) is told to stop too
       if (!win && !killImpl && Number.isInteger(run.pid)) { try { process.kill(-run.pid, 'SIGTERM'); } catch { /* the group is gone */ } }
@@ -168,7 +171,7 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     child.on('error', (e) => { if (child.pid === undefined) finish(null, `${e.message}\n`); });   // only a failed start ends the run; a failed kill does not
     child.on('exit', (code) => { run.drainTimer = setTimeout(() => finish(code), drainMs); run.drainTimer.unref?.(); });
     child.on('close', (code) => finish(code));
-    child.stdin?.on('error', () => {}); if (c.stdin) child.stdin?.end(readFileSync(briefFile));
+    child.stdin?.on('error', () => {}); if (c.stdin) child.stdin?.end(text);
     try { writeSafely(join(jd, 'run.json'), `${JSON.stringify({ runId, agent: id, pid: child.pid, startedAt }, null, 2)}
 `); }
     catch (e) { stop(runId); finish(null); throw e; }   // the process is killed; the run is gone at once and the caller learns it did not start
