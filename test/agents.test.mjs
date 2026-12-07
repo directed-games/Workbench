@@ -218,6 +218,7 @@ test('launch refuses a second run of the same job folder', async () => {
     if (process.platform === 'win32') await assert.rejects(L.agents.launch({ agent: 'claude', jobDir: jobDir.toUpperCase(), workdir: L.workdir, brief: 'x' }), { code: 409 });
     L.agents.stop(a.runId); await L.waitExit();
     const b = await L.agents.launch({ agent: 'claude', jobDir, workdir: L.workdir, brief: 'x' }); L.agents.stop(b.runId);   // free again
+    while (L.exits.length < 2) await new Promise((r) => setTimeout(r, 25));
   } finally { L.t.done(); }
 });
 test('launch refuses an agent that is unknown or not ready, and an id like __proto__ is unknown', async () => {
@@ -285,4 +286,31 @@ test('a version probe that failed is not remembered: the next list asks again', 
     assert.equal((await only(agents, 'claude')).version, null);
     writeFileSync(mark, ''); assert.equal((await only(agents, 'claude')).version, '9.9.9');
   } finally { undo(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+// --- Task 3 fix round: a run always ends, and a bad subscriber cannot break it ---
+const reap = (pid) => { try { if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); else process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } };
+import { execFileSync } from 'node:child_process';
+
+test('a subscriber that throws does not crash the server, orphan the child or skip onExit', async () => {
+  const L = await launcher(AGENT("console.log('hello'); setTimeout(() => process.exit(0), 100);"), { outputThrottleMs: 0 });
+  try {
+    for (const n of ['agents/started', 'agents/output', 'agents/exit']) L.events.on(n, () => { throw new Error(`boom ${n}`); });
+    const r = await L.agents.launch({ agent: 'claude', jobDir: L.job(), workdir: L.workdir, brief: 'x' });
+    const e = await L.waitExit(); assert.equal(e.runId, r.runId); assert.equal(e.code, 0); assert.deepEqual(L.agents.running(), []);
+  } finally { L.t.done(); }
+});
+test('a run whose process ignores the kill is finished anyway after forceFinishMs, and says nothing afterwards', async () => {
+  const L = await launcher(AGENT("setInterval(() => console.log('tick'), 30);"), { forceFinishMs: 300, killImpl: () => {} });
+  let pid;
+  try {
+    const jobDir = L.job(), r = await L.agents.launch({ agent: 'claude', jobDir, workdir: L.workdir, brief: 'x' }); pid = r.pid;
+    assert.equal(L.agents.stop(r.runId), true); assert.equal(L.agents.stop(r.runId), true);
+    const e = await L.waitExit(); assert.equal(e.reason, 'stopped'); assert.equal(e.code, null);
+    assert.deepEqual(L.agents.running(), []); assert.equal(existsSync(join(jobDir, 'run.json')), false);
+    const n = L.seen.length; await new Promise((res) => setTimeout(res, 400));
+    assert.equal(L.seen.length, n); assert.equal(L.seen.at(-1)[0], 'agents/exit');   // no output event after agents/exit
+    reap(pid); pid = null;
+    const again = await L.agents.launch({ agent: 'claude', jobDir, workdir: L.workdir, brief: 'x' }); reap(again.pid);   // the folder is free again
+  } finally { if (pid) reap(pid); await new Promise((res) => setTimeout(res, 200)); L.t.done(); }
 });

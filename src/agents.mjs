@@ -61,7 +61,7 @@ const resolveProgram = (a, env) => BARE.test(a.program) ? findProgram(a.program,
 
 // The saved list (<stateDir>/agents.json): which agent is the default, the custom ones, and the last test of each with the program it ran.
 // `env` may be a function, read at each use (so a changed PATH is seen).
-export function createAgents({ stateDir, events, env: envOpt = process.env, spawnImpl = spawn, now = Date.now, testTimeoutMs = 60000, idleCheckMs = 30000, outputThrottleMs = 250 } = {}) {
+export function createAgents({ stateDir, events, env: envOpt = process.env, spawnImpl = spawn, now = Date.now, testTimeoutMs = 60000, idleCheckMs = 30000, outputThrottleMs = 250, drainMs = 2000, forceFinishMs = 10000, killImpl } = {}) {
   const file = join(stateDir, 'agents.json'), versions = new Map();
   const E = () => typeof envOpt === 'function' ? envOpt() : envOpt;
   const load = () => { try { const s = JSON.parse(readFileSync(file, 'utf8')); return { default: s.default ?? null, custom: Array.isArray(s.custom) ? s.custom : [], tested: s.tested || {} }; } catch { return { default: null, custom: [], tested: {} }; } };
@@ -114,6 +114,8 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
 
   // Live runs by run id; a job folder (resolved, lower-cased on win32) has at most one.
   const runs = new Map(), listeners = [], jobKey = (d) => { const r = resolve(d); return process.platform === 'win32' ? r.toLowerCase() : r; };
+  // An event subscriber that throws must not take the server down or skip the rest of a run's bookkeeping.
+  const emit = (name, payload) => { try { events?.emit?.(name, payload); } catch { /* a subscriber's failure is its own */ } };
   const fail = (code, message) => Object.assign(new Error(message), { code });
   const statusMtime = (d) => { try { return statSync(join(d, 'status.json')).mtimeMs; } catch { return 0; } };
   async function launch({ agent, jobDir, workdir, brief, addDirs = [], mcpServers = {}, grants = [], idleMs = 20 * 60 * 1000, label } = {}) {
@@ -132,34 +134,45 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     const child = spawnImpl(prog.file, [...prog.args, ...c.args], { cwd: wd, env: E(), shell: false, windowsHide: true, stdio: [c.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'], detached: !win });
     const run = { runId, key, agent: id, jobDir: jd, pid: child.pid, startedAt, label, grants: new Set(grants), child, reason: 'exit' };
     runs.set(runId, run);
-    writeSafely(join(jd, 'run.json'), `${JSON.stringify({ runId, agent: id, pid: child.pid, startedAt }, null, 2)}\n`);
-    events?.emit?.('agents/started', { runId, agent: id, label });
-    // Output: everything to agent.log; the last lines kept; one agents/output event per throttle window.
-    let recent = '', pending = '', lastEmit = 0, timer = null, active = now(), statusAt = statusMtime(jd);
-    const flush = () => { clearTimeout(timer); timer = null; if (!pending) return; const text = pending; pending = ''; lastEmit = Date.now(); events?.emit?.('agents/output', { runId, text }); };
-    const onData = (d) => { const text = String(d); active = now(); try { appendFileSync(logFile, text); } catch { /* the log is a convenience */ }
+    // Output: everything to agent.log; the last lines kept; one agents/output event per throttle window. Nothing after the run has finished.
+    let recent = '', pending = '', lastEmit = 0, timer = null, active = now(), statusAt = statusMtime(jd), ended = false;
+    const flush = () => { clearTimeout(timer); timer = null; if (!pending) return; const text = pending; pending = ''; lastEmit = Date.now(); emit('agents/output', { runId, text }); };
+    const onData = (d) => { if (ended) return; const text = String(d); active = now(); try { appendFileSync(logFile, text); } catch { /* the log is a convenience */ }
       recent = tail(recent + text, 16384); pending += text;
       if (Date.now() - lastEmit >= outputThrottleMs) flush(); else if (!timer) { timer = setTimeout(flush, outputThrottleMs - (Date.now() - lastEmit)); timer.unref?.(); } };
-    child.stdout?.on('data', onData); child.stderr?.on('data', onData);
+    for (const st of [child.stdout, child.stderr]) { st?.setEncoding?.('utf8'); st?.on('data', onData); }
     // Idle: no output and no change to status.json for idleMs.
     const idle = setInterval(() => { const m = statusMtime(jd); if (m !== statusAt) { statusAt = m; active = now(); } if (now() - active >= idleMs) stop(runId, 'idle'); }, idleCheckMs);
-    let ended = false;
-    const finish = (code, extra = '') => { if (ended) return; ended = true; clearInterval(idle); clearTimeout(run.killTimer); if (extra) onData(extra); flush(); runs.delete(runId);
-      try { rmSync(join(jd, 'run.json'), { force: true }); } catch { /* gone */ }
+    const finish = (code, extra = '') => { if (ended) return; if (extra) onData(extra); ended = true; flush();
+      for (const t of [idle, run.killTimer, run.forceTimer, run.drainTimer]) { clearInterval(t); clearTimeout(t); }
+      runs.delete(runId); try { rmSync(join(jd, 'run.json'), { force: true }); } catch { /* gone */ }
       const lastLines = recent.split(/\r?\n/).filter((l) => l.trim()).slice(-40);
-      events?.emit?.('agents/exit', { runId, code, reason: run.reason });
+      emit('agents/exit', { runId, code, reason: run.reason });
       for (const fn of listeners) { try { fn({ runId, jobDir: jd, code, reason: run.reason, lastLines }); } catch { /* a listener's failure is its own */ } } };
-    child.on('error', (e) => finish(null, `${e.message}\n`)); child.on('close', (code) => finish(code));
+    run.finish = finish;
+    // The process ending finishes the run once its pipes have closed ('close'), or after a bounded wait when a descendant still holds them.
+    child.on('error', (e) => { if (child.pid === undefined) finish(null, `${e.message}\n`); });   // only a failed start ends the run; a failed kill does not
+    child.on('exit', (code) => { run.drainTimer = setTimeout(() => finish(code), drainMs); run.drainTimer.unref?.(); });
+    child.on('close', (code) => finish(code));
     child.stdin?.on('error', () => {}); if (c.stdin) child.stdin?.end(readFileSync(briefFile));
+    try { writeSafely(join(jd, 'run.json'), `${JSON.stringify({ runId, agent: id, pid: child.pid, startedAt }, null, 2)}
+`); }
+    catch (e) { stop(runId); throw e; }   // the run ends on its own; the caller learns it did not start
+    emit('agents/started', { runId, agent: id, label });
     return { runId, pid: child.pid };
   }
-  // The whole process tree: taskkill /T on win32; elsewhere the process group, SIGTERM then SIGKILL after 5 s.
+  // The whole process tree: taskkill /T on win32 (not waited for); elsewhere the process group, SIGTERM then SIGKILL after 5 s.
+  const kill = (run) => {
+    if (killImpl) return killImpl(run.child, run);
+    if (process.platform === 'win32') { try { spawn('taskkill', ['/pid', String(run.pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' }).on('error', () => {}); } catch { /* gone */ } return; }
+    const sig = (g) => { try { process.kill(-run.pid, g); } catch { try { run.child.kill(g); } catch { /* gone */ } } }; sig('SIGTERM'); run.killTimer = setTimeout(() => sig('SIGKILL'), 5000); run.killTimer.unref?.();
+  };
+  // A run whose process will not die (or whose end is never reported) is finished anyway after forceFinishMs, so its job folder is not locked.
   function stop(runId, reason = 'stopped') {
     const run = runs.get(runId); if (!run) return false;
     if (run.stopping) return true; run.stopping = true; run.reason = reason;
-    if (process.platform === 'win32') killTree(run.child);
-    else { const sig = (s) => { try { process.kill(-run.pid, s); } catch { try { run.child.kill(s); } catch { /* gone */ } } }; sig('SIGTERM'); run.killTimer = setTimeout(() => sig('SIGKILL'), 5000); run.killTimer.unref?.(); }
-    return true;
+    run.forceTimer = setTimeout(() => run.finish(null), forceFinishMs); run.forceTimer.unref?.();
+    kill(run); return true;
   }
   return {
     list: () => rows(load()), test, adapterFor, launch, stop,
