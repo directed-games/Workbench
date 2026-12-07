@@ -57,3 +57,4 @@
 
 .nf-problems { list-style: none; padding: 0 var(--nf-s3); } .nf-problems li { padding: 2px 0; } .nf-problems li.go { cursor: pointer; } .nf-problems li.go:hover { color: var(--nf-accent); }
 .nf-problems li b { color: var(--nf-warn); font-weight: 600; } .nf-problems li.error b { color: var(--nf-error); }
+.ag-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 6px 0; } .ag-form input, .ag-form textarea { display: block; width: 100%; box-sizing: border-box; margin: 4px 0; font: inherit; color: var(--nf-text); background: var(--nf-raised); border: 1px solid var(--nf-line); border-radius: 4px; padding: 4px 6px; }

@@ -12,6 +12,8 @@ export async function createHost({ root = process.cwd(), port, config, ...option
     server,
     get project() { return server.project; },
     get plugins() { return server.plugins; },
+    // every agent run stopped (its process tree killed); resolves when they have ended, about 5 s at most. The server's close does it too; a host (Electron) calls this on its own quit.
+    stopAgents: () => server.agents.stopAll(),
     listen: (p = at) => new Promise((ok, no) => { server.once('error', no); server.listen(p, HOST, () => ok(server)); }),
   };
 }

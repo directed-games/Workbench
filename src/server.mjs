@@ -10,8 +10,8 @@
 // API, no other file. Child processes are started with a fixed list of arguments from the project's config (and a
 // checked map name): nothing from a request reaches a shell.
 import { createServer } from 'node:http';
-import { createReadStream, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { closeSync, createReadStream, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { CONFIG_NAME, EDITOR_ROOT, loadProject } from './project.mjs';
 import { plantEditing } from './plan.mjs';
 import { view3d } from './view3d.mjs';
@@ -19,7 +19,8 @@ import { checkFit, checkPlants } from './check.mjs';
 import { createJobs } from './jobs.mjs';
 import { listRefs, resolveRef } from './models.mjs';
 import { readMaterialLibrary, resolveMaterialFile } from './materials.mjs';
-import { createReview, listReviews, publicWorkflows, LIMITS } from './reviews.mjs';
+import { briefFor, createReview, failUnfinished, listReviews, publicWorkflows, reconcileRuns, stoppedSummary, LIMITS } from './reviews.mjs';
+import { writeStatus } from './matchloop.mjs';
 import { LOOP, createMatcher } from './match.mjs';
 import { installThree, vendorBase, vendorFile, vendorState } from './vendor.mjs';
 import { HOME, addRecent, browse, configTrust, insideHome, recentProjects, trustConfig } from './home.mjs';
@@ -29,8 +30,25 @@ import { API_VERSION } from './plugins/manifest.mjs';
 import { createVault } from './vault.mjs';
 import { createSpend } from './spend.mjs';
 import { createServices } from './services.mjs';
-import { createRequestLoop } from './requests.mjs';
-import { agentStatus, sendJob, jobsOf, withdrawJob, stopJob } from './inbox.mjs';
+import { createRequestLoop, writeSafely } from './requests.mjs';
+import { createAgents } from './agents.mjs';
+
+/** The connected agent: the watcher's heartbeat (fresh, under 60 s, and its process alive), else a run the workbench launched. */
+function agentStatus(reviewsDir, agents) {
+  try {
+    const a = JSON.parse(readFileSync(join(reviewsDir, '.agent.json'), 'utf8'));
+    let alive = false; try { process.kill(a.pid, 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; }
+    if (Date.now() - a.at < 60000 && alive) return { connected: true, agent: String(a.agent || 'an agent'), via: 'watcher' };
+  } catch { /* no heartbeat */ }
+  const run = agents.running()[0];
+  return run ? { connected: true, agent: String(run.label || run.agent), via: 'launched' } : { connected: false, via: null };
+}
+/** The same, with the default agent and whether it has passed its test (asked of the agents list, so asynchronous). */
+async function agentStatusFull(reviewsDir, agents) {
+  const d = await agents.defaultAgent();
+  const row = d ? (await agents.list()).find((r) => r.id === d) : null;
+  return { ...agentStatus(reviewsDir, agents), default: d, label: row?.label ?? null, ready: !!row?.ready };
+}
 
 const TYPES = { '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.html': 'text/html; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.wasm': 'application/wasm', '.txt': 'text/plain; charset=utf-8' };
 
@@ -88,18 +106,40 @@ export async function preview(project, name, plan, plants = undefined, plugins =
 }
 
 /** The server for `project`. `port` is the one it will listen on (the Host check needs it). */
-export function createEditor(initial, { port = initial.port, defaultMap = null, dryRun = false, editorRoot = EDITOR_ROOT, fetchImpl = fetch, home = HOME, stateDir = join(HOME, '.nfgames-editor'), pluginDirs = {}, securityBin = undefined, requestInterval = 2000 } = {}) {
+export function createEditor(initial, { port = initial.port, defaultMap = null, dryRun = false, editorRoot = EDITOR_ROOT, fetchImpl = fetch, home = HOME, stateDir = join(HOME, '.nfgames-editor'), pluginDirs = {}, securityBin = undefined, requestInterval = 2000, agents = null } = {}) {
   let project = initial, jobs = createJobs(project, { dryRun }), startMap = defaultMap, matcher = createMatcher(project);
   const events = createEvents();
   const dirs = { builtinDir: join(EDITOR_ROOT, 'plugins'), userDir: join(stateDir, 'plugins'), packagesDir: join(stateDir, 'packages'), ...pluginDirs };
   const providers = new Map(), vault = createVault({ stateDir, ...(securityBin !== undefined ? { securityBin } : {}) }), spend = createSpend({ stateDir });
+  agents ??= createAgents({ stateDir, events });   // built once: a launched run outlives a project switch
+  // the last 20 finished runs (runId -> { jobDir, agent }), so the Agent tab can read a log after the run ended
+  const finished = new Map();
+  const offExit = [agents.onExit(({ runId, jobDir, agent }) => { finished.set(runId, { jobDir, agent }); while (finished.size > 20) finished.delete(finished.keys().next().value); }),
+    // A run in a job folder (one with job.json, whichever project is open now: the launch already kept it in a reviews folder) that ended before the job said it was finished leaves the job failed.
+    agents.onExit(({ jobDir, ...end }) => { try { if (existsSync(join(jobDir, 'job.json'))) failUnfinished(jobDir, stoppedSummary(end)); } catch { /* the job folder is gone or unwritable: nothing to mark */ } })];
+  const reconcile = () => { try { reconcileRuns(project.reviewsDir); } catch { /* no reviews folder */ } };
+  reconcile();
+  /** The agent a review starts: an id, null for the default, 'none' for a session the user started. Returns the id to launch, or null for 'none'. Throws 400 (bad value), 409 (nobody ready). */
+  async function pickAgent(want) {
+    if (want === 'none') return null;
+    if (want !== undefined && want !== null && (typeof want !== 'string' || !want)) throw Object.assign(new Error('agent: an agent id, null for the default, or "none"'), { code: 400 });
+    const rows = await agents.list(), row = want ? rows.find((r) => r.id === want) : rows.find((r) => r.isDefault && r.ready) ?? rows.find((r) => r.ready);
+    if (want && !row) throw Object.assign(new Error(`unknown agent '${want}'`), { code: 400 });
+    if (!row || !row.ready) throw Object.assign(new Error('No agent is ready: open Agents to connect one.'), { code: 409 });
+    return row.id;
+  }
+  /** A job's folder from an id sent by the page (a plain name), else null. */
+  const jobDirOf = (id) => (typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) ? join(project.reviewsDir, id) : null);
+  /** Starts `agent` on job `id`: in the model's folder, with only the job folder added (the brief names bin/match.mjs by path: running it needs no write access), and no service grants. */
+  async function startJob(agent, id, brief) {
+    const dir = join(project.reviewsDir, id), job = JSON.parse(readFileSync(join(dir, 'job.json'), 'utf8')), asset = project.resolveAsset(job.model && job.model.path);
+    return agents.launch({ agent, jobDir: dir, workdir: asset ? dirname(asset.file) : project.root, addDirs: [dir], brief, grants: [], label: `review ${id}` });
+  }
   let services;
-  // what a plugin that declares touches.agent may do with the open project's inbox
-  const inbox = { status: () => agentStatus(project.reviewsDir), send: (job) => sendJob(project, job), jobs: (by) => jobsOf(project, by), withdraw: (id, by) => withdrawJob(project, id, by), stop: (id, by, why) => stopJob(project, id, by, why) };
-  const makePlugins = () => createPluginManager({ ...dirs, stateDir, project, jobs, events, providers, services: () => services, agent: inbox, port, fetchImpl, log: (...a) => console.error('plugins:', ...a) });
+  const makePlugins = () => createPluginManager({ ...dirs, stateDir, project, jobs, events, providers, agents, services: () => services, port, fetchImpl, log: (...a) => console.error('plugins:', ...a) });
   let plugins = makePlugins();
   services = createServices({ listPlugins: () => plugins.list(), activate: (id) => plugins.activate(id), providers, vault, spend, events });
-  const requestLoop = () => createRequestLoop({ reviewsDir: project.reviewsDir, services, events, interval: requestInterval, agentConnected: () => agentStatus(project.reviewsDir).connected });
+  const requestLoop = () => createRequestLoop({ reviewsDir: project.reviewsDir, services, events, interval: requestInterval, agentConnected: () => agentStatus(project.reviewsDir, agents).connected, grantsFor: (dir) => agents.grantsFor(dir) });
   let requests = requestLoop();
   const ready = plugins.fire('onStartup', 'onProject');
   project.ctx.dryRun = dryRun;
@@ -113,6 +153,8 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
     const running = jobs.current();
     if (running && running.state === 'running') throw Object.assign(new Error(`wait for ${running.kind} to finish`), { code: 409 });
     if (matcher.busy()) throw Object.assign(new Error('wait for reference match to finish'), { code: 409 });
+    // a plugin's agent at work (a build) would lose its plugin, its routes and its request loop: refused. One waiting for the user has no live run.
+    if (plugins.liveRuns().length) throw Object.assign(new Error('A build is running in this project: wait for its checkpoint or stop it first.'), { code: 409 });
     const t = configTrust(stateDir, dir);
     if (t === 'ask' && !trust) return { needsTrust: true, config: join(dir, CONFIG_NAME) };
     switching = true;
@@ -122,7 +164,7 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
       try { next = await loadProject({ root: dir }); } catch (e) { throw Object.assign(new Error(e.message), { code: 400 }); }
       await plugins.close();
       matcher.stop();
-      project = next; jobs = createJobs(project, { dryRun }); matcher = createMatcher(project); project.ctx.dryRun = dryRun; startMap = null;
+      project = next; jobs = createJobs(project, { dryRun }); matcher = createMatcher(project); project.ctx.dryRun = dryRun; startMap = null; reconcile();
       plugins = makePlugins(); await plugins.fire('onStartup', 'onProject'); events.emit('project/changed', { root: dir });
       requests.stop(); requests = requestLoop();
       addRecent(stateDir, dir);
@@ -146,8 +188,15 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
       if (!hostAllowed(req.headers.host, port)) return send(403, { error: `local only: open http://127.0.0.1:${port}/` });
       const url = new URL(req.url, 'http://x'), path = url.pathname;
       const body = async (limit = MAX_BODY) => {
-        const parts = []; let size = 0;
-        for await (const part of req) { size += part.length; if (size > limit) { req.resume(); throw Object.assign(new Error('too big'), { code: 413 }); } parts.push(part); }
+        // a body over the limit is read to its end and dropped (up to 64 MB more), so the connection stays usable for the
+        // next request; leaving the loop early would destroy the request and hang the client's next request on that connection
+        const parts = []; let size = 0, over = false;
+        for await (const part of req) {
+          size += part.length;
+          if (size > limit) { over = true; if (size > limit + 64 * 1024 * 1024) { res.setHeader('Connection', 'close'); break; } continue; }
+          parts.push(part);
+        }
+        if (over) throw Object.assign(new Error('too big'), { code: 413 });
         return JSON.parse(Buffer.concat(parts).toString('utf8'));
       };
       if (req.method === 'GET' && (path === '/' || path === '/index.html')) return send(200, shellPage(), 'text/html; charset=utf-8');
@@ -188,7 +237,29 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
       if (req.method === 'GET' && path === '/api/plugins') return send(200, { api: API_VERSION, plugins: plugins.list() });
       if (req.method === 'GET' && path === '/api/services') return send(200, { services: services.list(), vault: vault.where, threshold: spend.threshold() });
       if (req.method === 'GET' && path === '/api/services/requests') return send(200, { requests: requests.pending() });
-      if (req.method === 'GET' && path === '/api/agent') return send(200, agentStatus(project.reviewsDir));
+      if (req.method === 'GET' && path === '/api/agent') return send(200, await agentStatusFull(project.reviewsDir, agents));
+      if (req.method === 'GET' && path === '/api/agents') return send(200, { agents: await agents.list(), running: agents.running() });
+      // the readable words of <jobDir>/agent.log of a live or recently finished run, from byte `from` (a `next` it gave), at most 1 MB of the log at a time.
+      // While the run is live only whole lines are read (the rest comes next time); a finished run's last line is whole as it is, and so is one line longer than 1 MB.
+      if (req.method === 'GET' && path === '/api/agents/log') {
+        const id = url.searchParams.get('runId'), live = agents.running().find((r) => r.runId === id), run = live ?? finished.get(id);
+        if (!run) return send(404, { error: 'no such run' });
+        const from = Math.max(0, Math.floor(Number(url.searchParams.get('from'))) || 0), MAX = 1024 * 1024;
+        let fd = null;
+        try {
+          fd = openSync(join(run.jobDir, 'agent.log'), 'r');
+          const buf = Buffer.alloc(Math.min(MAX, Math.max(0, fstatSync(fd).size - from))), n = buf.length ? readSync(fd, buf, 0, buf.length, from) : 0;
+          let cut = n; if (live && n) { const nl = buf.lastIndexOf(10, n - 1); cut = nl >= 0 ? nl + 1 : n < MAX ? 0 : n; }
+          return send(200, { text: agents.readable(run.agent, buf.toString('utf8', 0, cut)), next: from + cut });
+        } catch (e) { return e.code === 'ENOENT' ? send(200, { text: '', next: from }) : send(500, { error: e.message }); } finally { if (fd !== null) closeSync(fd); }
+      }
+      { const m = req.method === 'POST' && /^\/api\/agents\/(test|default|add|remove|stop)$/.exec(path);
+        if (m) { const b = (await body()) || {}; try {
+          if (m[1] === 'stop') return send(200, { stopped: agents.stop(String(b.runId)) });
+          if (m[1] === 'test') { const result = await agents.test(String(b.id)); return send(200, { result, agents: await agents.list() }); }
+          if (m[1] === 'default') agents.setDefault(b.id); else if (m[1] === 'add') agents.addCustom({ id: b.id, label: b.label, command: b.command }); else agents.remove(b.id);
+          return send(200, { agents: await agents.list() });
+        } catch (e) { return send(Number.isInteger(e.code) && e.code >= 400 && e.code < 500 ? e.code : 500, { error: e.message }); } } }
       { const m = req.method === 'POST' && /^\/api\/services\/(connect|disconnect|budget|call|requests\/answer)$/.exec(path);
         if (m) { const b = (await body()) || {}; try {
           if (m[1] === 'connect') return send(200, services.connect(b.key, b.name, b.value));
@@ -201,8 +272,9 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
         if (m) { try { const [, id, verb] = m; if (verb === 'trust') plugins.trust(id); else if (verb === 'reload') await plugins.reload(id); else if (verb === 'activate') await plugins.activate(id); else await plugins.setEnabled(id, verb === 'enable'); return send(200, { plugins: plugins.list() }); } catch (e) { return send(e.code || 500, { error: e.message, plugins: plugins.list() }); } } }
       { const m = /^\/api\/plugins\/([a-z0-9.-]+)\/settings$/.exec(path);
         if (m) { try { if (req.method === 'GET') return send(200, plugins.getSettings(m[1])); const { key, value } = await body(); return send(200, plugins.setSetting(m[1], key, value)); } catch (e) { return send(e.code || 500, { error: e.message }); } } }
+      // a plugin's route; a POST route may have its own body limit (api.routes.post's { limit }), else MAX_BODY
       { const m = /^\/api\/p\/([a-z0-9.-]+)\/(.*)$/.exec(path);
-        if (m) { const r = await plugins.route(m[1], req.method, m[2], req, res, () => body()); return r.file ? send(r.status, readFileSync(r.file.path), r.file.type) : send(r.status, r.body); } }
+        if (m) { const r = await plugins.route(m[1], req.method, m[2], req, res, (limit) => body(limit)); return r.file ? send(r.status, readFileSync(r.file.path), r.file.type) : send(r.status, r.body); } }
       if (req.method === 'GET' && path === '/api/projects') return send(200, { current: { root: project.root, name: basename(project.root), title: project.options.title || null, maps: project.listMaps().length }, recent: recentProjects(stateDir), home: insideHome(home, home) });
       if (req.method === 'GET' && path === '/api/browse') { try { return send(200, browse(home, url.searchParams.get('path') || home)); } catch (e) { return send(e.code === 400 ? 400 : 500, { error: e.message }); } }
       if (req.method === 'POST' && path === '/api/project') { const b = await body(); try { return send(200, await switchProject(b && b.root, { trust: !!b && b.trust === true })); } catch (e) { return send(e.code || 500, { error: e.message }); } }
@@ -240,8 +312,55 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
         return sendFile(file, 'image/png', null, 'no such picture');
       }
       if (req.method === 'POST' && path === '/api/match/settings') { const b = await body(); try { return send(200, matcher.saveSettings(b)); } catch (e) { return send(e.code === 400 ? 400 : 500, { error: e.message }); } }
-      if (req.method === 'POST' && path === '/api/review') { const job = await body(LIMITS.body); try { return send(200, createReview(project, job, { matcher })); } catch (e) { return send(e.code === 400 ? 400 : 500, { error: e.message }); } }
-      if (req.method === 'GET' && path === '/api/reviews') return send(200, { reviews: listReviews(project) });
+      if (req.method === 'POST' && path === '/api/review') {
+        const job = await body(LIMITS.body);
+        try {
+          const agent = await pickAgent(job && typeof job === 'object' ? job.agent : undefined), { id } = createReview(project, job, { matcher, agent: agent ?? 'none' });
+          if (!agent) return send(200, { id, runId: null });
+          try { return send(200, { id, runId: (await startJob(agent, id, briefFor(project, id))).runId }); }
+          catch (e) { rmSync(join(project.reviewsDir, id), { recursive: true, force: true }); throw e; }   // not started: the job is not left waiting for nobody
+        } catch (e) { return send([400, 409].includes(e.code) ? e.code : 500, { error: e.message }); }
+      }
+      // a run.json from before a restart whose pid is still alive: the user says the agent is gone. run.json is removed and the job failed; nothing is killed (the pid may have been reused)
+      if (req.method === 'POST' && path === '/api/review/clear-run') {
+        const b = (await body()) || {}, dir = jobDirOf(b.id);
+        try {
+          if (!dir) throw Object.assign(new Error('not a job id'), { code: 400 });
+          if (!existsSync(join(dir, 'job.json'))) throw Object.assign(new Error(`no such job: ${b.id}`), { code: 404 });
+          if (agents.running().some((r) => resolve(r.jobDir) === resolve(dir))) throw Object.assign(new Error('an agent of this workbench is working on this job: stop it instead'), { code: 409 });
+          if (!existsSync(join(dir, 'run.json'))) return send(200, { ok: true, cleared: false });
+          rmSync(join(dir, 'run.json'), { force: true }); failUnfinished(dir, stoppedSummary({ reason: 'restart' }));
+          return send(200, { ok: true, cleared: true });
+        } catch (e) { return send([400, 404, 409].includes(e.code) ? e.code : 500, { error: e.message }); }
+      }
+      if (req.method === 'POST' && path === '/api/review/answer') {
+        const b = (await body()) || {}, id = b.id, dir = jobDirOf(id);
+        try {
+          if (!dir) throw Object.assign(new Error('not a job id'), { code: 400 });
+          if (typeof b.answer !== 'string' || !b.answer.trim() || b.answer.length > LIMITS.note) throw Object.assign(new Error(`answer: text of 1 to ${LIMITS.note} characters`), { code: 400 });
+          if (!existsSync(join(dir, 'job.json'))) throw Object.assign(new Error(`no such job: ${id}`), { code: 404 });
+          const prev = existsSync(join(dir, 'status.json')) ? readFileSync(join(dir, 'status.json'), 'utf8') : null;
+          let status = null; try { status = JSON.parse(prev); } catch { /* none, or unreadable */ }
+          if (!status || typeof status !== 'object' || Array.isArray(status) || status.state !== 'needs-input') throw Object.assign(new Error('This job is not waiting for an answer.'), { code: 409 });
+          if (agents.running().some((r) => resolve(r.jobDir) === resolve(dir))) throw Object.assign(new Error('an agent is already working on this job'), { code: 409 });
+          const brief = `${briefFor(project, id)}
+
+The user answered your question: ${b.answer}. Carry on from the files.`;   // before anything is written: a job with an unknown workflow is a 400
+          const ran = (() => { try { return JSON.parse(readFileSync(join(dir, 'job.json'), 'utf8')).agent; } catch { return null; } })();
+          let agent = null;   // the one picked, else the one that ran it while it is still ready, else the default
+          if (b.agent !== undefined && b.agent !== null) agent = await pickAgent(b.agent);
+          else { try { agent = await pickAgent(typeof ran === 'string' && ran !== 'none' ? ran : undefined); } catch { agent = await pickAgent(undefined); } }
+          if (!agent) throw Object.assign(new Error('an answer needs an agent to carry it on'), { code: 400 });
+          delete status.question;
+          // the job folder is the agent's: nothing is written through a link it left there
+          writeSafely(join(dir, 'answer.json'), `${JSON.stringify({ answer: b.answer, at: new Date().toISOString() }, null, 2)}
+`);
+          writeStatus(dir, { changedFiles: [], summary: '', ...status, state: 'working', updatedAt: new Date().toISOString() });
+          try { return send(200, { id, runId: (await startJob(agent, id, brief)).runId }); }
+          catch (e) { rmSync(join(dir, 'answer.json'), { force: true }); writeSafely(join(dir, 'status.json'), prev); throw e; }
+        } catch (e) { return send([400, 404, 409].includes(e.code) ? e.code : 500, { error: e.message }); }
+      }
+      if (req.method === 'GET' && path === '/api/reviews') return send(200, { reviews: listReviews(project, { staleRun: (dir) => agents.staleRun(dir) }) });
 
       // everything below is about one map, named in the query: a plain folder name under the maps folder, or the default
       const name = project.knownMap(url.searchParams.get('map') ?? fallback());
@@ -300,8 +419,10 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
   Object.defineProperty(server, 'project', { get: () => project });
   server.switchProject = switchProject;
   Object.defineProperty(server, 'plugins', { get: () => plugins });
-  server.events = events; server.ready = ready;
+  server.events = events; server.ready = ready; server.agents = agents;
   const closeServer = server.close.bind(server);
-  server.close = (cb) => { matcher.stop(); requests.stop(); events.close(); plugins.close().finally(() => closeServer(cb)); return server; };
+  // closing stops every run first (an agent never outlives the workbench), and lets go of the agents' exit listeners
+  // (an `agents` a host passes in may lack stopAll or an unsubscribe: closing still finishes)
+  server.close = (cb) => { matcher.stop(); requests.stop(); Promise.resolve().then(() => agents.stopAll?.()).catch(() => {}).finally(() => { for (const off of offExit) if (typeof off === 'function') off(); events.close(); plugins.close().finally(() => closeServer(cb)); }); return server; };
   return server;
 }

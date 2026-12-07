@@ -1,6 +1,7 @@
 // 3D model generation: a draft's approved views go to ComfyUI on this computer (the asset3d workflow from the user's
 // checkout of comfy-ui-model-workflows), the result is finished in Blender (scale, pivot, compressed textures) and
-// saved as models/<slug>/<slug>.glb with <slug>.refs/ beside it, which is what the model viewer shows.
+// saved as models/<slug>/<slug>.glb with <slug>.refs/ beside it, which is what the model viewer shows. When models/<slug>/
+// holds a Forma build (<slug>.forma), it is saved as models/<slug>-comfy/<slug>-comfy.glb with its own .refs/ instead.
 //   status   { ultrashape = true, cleanup = false }  ->  { ready, checks: [{ id, ok, text, help }], queue, setup }
 //   checkViews { draft }            ->  { checked, pairs, consistency, warnings, notes, seconds }
 //   generate { draft, length, faces = 60000, ultrashape = true, cleanup = false, quads = 12000, pivot = 'centre', wait = false, replace = false }
@@ -132,7 +133,9 @@ export function activate(api) {
     const kept = api.project.options?.models;
     if (kept === false || (typeof kept === 'string' && !['', '.', 'models'].includes(kept.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, ''))))
       throw new Error(`models: this project keeps its models in ${kept === false ? 'no folder' : kept}; the model step writes to models/`);
-    const model = `models/${slug}/${slug}.glb`, refs = `models/${slug}/${slug}.refs`;
+    // models/<slug>/ holding a Forma build (<slug>.forma there) is that build's: this model goes beside it, in models/<slug>-comfy/
+    const name = f.exists(`models/${slug}/${slug}.forma`) ? `${slug}-comfy` : slug;
+    const model = `models/${name}/${name}.glb`, refs = `models/${name}/${name}.refs`;
     if (f.exists(model) && input.replace !== true) throw new Error(`${model} is already there: say replace to make it again`);
     for (const v of ['concept', ...views]) if (!f.exists(v === 'concept' ? `${dir}/concept.png` : `${dir}/views/${v}.png`)) throw new Error(`draft: its ${v} image is missing: approve the views again`);
 

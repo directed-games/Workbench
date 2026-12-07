@@ -25,13 +25,13 @@ my-plugin/
   "id": "studio.terrain-tools",            // lower case, reverse-domain style; namespaces everything the plugin adds
   "name": "Terrain tools",
   "version": "1.2.0",                       // x.y.z
-  "engines": { "nfgames": "^1.0.0" },       // the plugin API it needs (this editor: 1.1.0); otherwise it stays off
+  "engines": { "nfgames": "^1.0.0" },       // the plugin API it needs (this editor: 1.4.0); otherwise it stays off
   "server": "server.mjs",                   // optional, a path inside the folder
   "web": "web/index.js",                    // optional
   "touches": {                              // shown when the user is asked to trust it
     "files": ["maps/**", "art/terrain/**"], //   project-relative globs it may read and write through api.files
     "commands": ["blender"],                //   programs its jobs may run
-    "network": false
+    "network": false                        //   true: it may download through api.downloads
   },
   "contributes": {                          // what it adds (the workbench reads these without running the plugin)
     "tools": [{ "id": "terrain", "title": "Terrain", "icon": "⛰" }],
@@ -41,6 +41,11 @@ my-plugin/
   "activation": ["onTool:terrain", "onCommand:smooth", "onRoute"]
 }
 ```
+
+**API versions.** 1.2.x (`api.agents`, per-action grants, the provider's `{ by, jobDir }`, `nfWorkbench.on`) and
+1.3.0 (`api.downloads`) were made on two branches at once, so neither has the other's additions. 1.4.0 is the first
+with both: a plugin that uses both asks for `^1.4.0`. (1.3.0 also had `api.agent`, an inbox for build jobs; it went
+with the code-built model method and is not in 1.4.0.)
 
 Extension points: `tools`, `editors`, `panels`, `inspectors`, `commands`, `statusItems`, `workflows`, `services`, and
 `settings`. Activation events: `onStartup`, `onProject` (each time a project opens), `onRoute` (a request to its
@@ -65,13 +70,56 @@ export function deactivate() {}   // optional
 | `project` | `{ root, name, options }` of the open project |
 | `files.read(rel)`, `.write(rel, data)`, `.exists(rel)`, `.list(rel)`, `.remove(rel)` | project files, **only** those matching `touches.files` and really in the project (a link that leads out of it is refused). `remove` takes a file, or a folder with what is in it; nothing there is not an error (since 1.1.0) |
 | `jobs.run(label, steps)` | one job (the editor runs one at a time); a step is `{ label, run: async (log) => … }` or `{ label, command: [program, …args] }` with the program in `touches.commands`. Returns `{ job, done }` |
-| `routes.get(path, fn)`, `.post(path, fn)` | served at `/api/p/<id><path>`; `fn({ query, body })` returns JSON. To refuse, throw an error whose `code` is 400 to 499: the page gets that status and `{ error }` (and `needsConfirm: true` when the error has it). Any other throw counts as the plugin failing and turns it off |
+| `routes.get(path, fn)`, `.post(path, fn, { limit })` | served at `/api/p/<id><path>`; `fn({ query, body })` returns JSON. A POST's JSON body is at most 2 MB, or `limit` bytes when the route gives one (since 1.2.2; a whole number up to 64 MB); a larger body is refused with 413 before `fn` runs. To refuse, throw an error whose `code` is 400 to 499: the page gets that status and `{ error }` (and `needsConfirm: true` when the error has it). Any other throw counts as the plugin failing and turns it off |
 | `routes.file(rel)` | for a route to return: the project file itself, sent as an image (`.png`, `.jpg`, `.webp`), JSON or text, anything else as bytes to save; a missing file is a 404 (since 1.1.0) |
+| `downloads.github(repo, { ref, into, check })`, `.release(repo, { tag, asset, into, unpack, sha256, check })`, `.dir(into)` | since 1.3.0, for a plugin whose `touches.network` is `true`: a repository's branch from GitHub (its .tar.gz, no git), or one file of a release (`unpack`: `zip`, `none` for a single program, or `dmg`, a Mac disk image, which also needs `hdiutil` in `touches.commands`), checked against `sha256` when given. It is unpacked beside `<storage>/<into>` (`into` a plain folder name, else 400), handed to `check(folder)`, which may throw to keep what was there, and then takes that folder's place. Returns `{ dir, … }`. Only plain files and folders are written |
+| `agents.list()`, `.defaultAgent()`, `.launch(options)`, `.stop(runId)`, `.running()`, `.touch(runId)`, `.staleRun(jobDir)`, `.onExit(fn)` | since 1.2.0: start a coding agent headless on a job folder of the reviews folder; see [Agents](#agents) below |
 | `events.emit(name, data)` | to the page's live stream, as `<id>/<name>` |
 | `hooks.on(name, fn)` | `check` (warnings for Problems: `[{ kind, text, sel, at }]`), `validate` (errors that stop a save) |
 | `settings.get(key)`, `.set(key, value)` | its settings, with the manifest's defaults |
 | `storage` | a private folder for its own files |
 | `log(…)`, `onDispose(fn)` | write to the editor's log; run something when the plugin unloads |
+
+### Agents
+
+`api.agents` starts the user's coding agent (Claude Code, Codex, Gemini CLI or one they added) headless on a job
+folder. Every run belongs to the workbench: it shows in the Agent tab, the user can stop it, and closing the editor
+stops it.
+
+- **`launch(options)`** → `Promise<{ runId, pid }>`. Options:
+  - `jobDir` (required): the run's job folder. It must be inside the project's reviews folder (400 otherwise). Its
+    `brief.md`, `agent.log` (the raw output), `run.json` (while it runs) and any tools file are written there, never
+    through a link. One run per job folder at a time (409); a folder whose `run.json` names a live process from before a
+    restart is also 409 until the user clears it in the viewer.
+  - `agent`: an agent id; absent or `null` for the default when it is ready, else the first ready one. 400 when the id
+    is unknown or not tested, and `No agent is ready: open Agents to connect one.` when none is ready.
+  - `workdir`: the folder the agent works in (default: `jobDir`).
+  - `addDirs`: more folders it may write (`--add-dir`), as absolute paths. The job folder is not added for you.
+  - `brief`: the instructions, given on its standard input (or as `{brief}` for a custom agent).
+  - `grants`: what the run may use without the user being asked first: a service (`"<plugin>/<service>"`, every action)
+    or one action of it (`"<plugin>/<service>#<action>"`, since 1.2.1). Anything but a list of strings is 400. The spend
+    guard still applies.
+  - `mcpServers`: `{ name: { command, args, env } }`, the MCP servers it gets.
+  - `label`: what the Agent tab calls it (default: the plugin id).
+  - `idleMs`: how long it may be silent before it is stopped (default 20 minutes). Output, a change to the job's
+    `status.json` or `requests` folder, or `touch(runId)` counts as activity.
+- **`stop(runId)`** → `true` when the run was live: its process tree is killed and the run ends with reason `stopped`.
+- **`running()`** → this plugin's own live runs: `[{ runId, agent, jobDir, pid, startedAt, label }]`.
+- **`touch(runId)`** → `true` when the run is live: marks it as active, for a run that waits on the workbench (in a
+  request, say) and prints nothing meanwhile.
+- **`staleRun(jobDir)`** → since 1.2.3: `{ pid }` of a live agent in `jobDir` that is not one of this plugin's runs (a
+  `run.json` from before a restart naming a live process, or a run of another load of the plugin), else `null`. A
+  `run.json` whose process is gone is not one: a job left `working` with neither this nor a run of its own lost its agent.
+  `launch` refuses a file it cannot write in the job folder (a folder where `brief.md` goes, say) with a 409 in plain
+  words, since 1.2.3.
+- **`onExit(fn)`** → `{ dispose }`: `fn({ runId, agent, jobDir, code, reason, lastLines, idleMs })` after any run ends
+  (not only this plugin's). `reason` is `exit` (it ended by itself; `code` is its exit code), `stopped`, `idle`, or
+  `closed` (the editor closed); `lastLines` are its last 40 readable lines. Undone when the plugin unloads.
+- **`list()`**, **`defaultAgent()`**: the agents the Agents screen shows, and the default's id.
+
+When a run ends in a folder with a `job.json` whose job is still `working` (or has no `status.json`), the server marks
+the job `failed`, with a plain summary of why, **before** plugin `onExit` listeners run. `stopAll()`, which stops every
+run when the editor closes, is the server's own and is not given to plugins.
 
 Everything a plugin registers is undone when it unloads, so it can be turned off or reloaded without restarting the
 editor. A plugin whose `activate`, route or hook throws is turned off alone (the Plugins list says why); the rest of
@@ -114,6 +162,17 @@ export function activate(api) {
 
 Everything registered is undone when the plugin is turned off or reloaded.
 
+**Pages in frames.** A page the workbench shows in a frame (the map editor, the model viewer, a page a plugin serves)
+has no `api`; it reaches the workbench through `window.top.nfWorkbench` (the same origin), and should check that it is
+there (`window.top.nfWorkbench?.run`), since the page may also be opened alone:
+
+| `window.top.nfWorkbench.` | What it is |
+|---|---|
+| `setProblems(source, list, goTo)` | the page's entries in the Problems panel: `[{ kind, text, error? }]`; `goTo(index)` shows one; an empty list clears |
+| `openView(view, query)` | shows a core view (`'map'`, `'viewer'`), with a query (`{ model }`) |
+| `run(id, …args)` | runs a workbench command, any plugin's as `<plugin>/<command>` (`'nfgames.forma-workflow/open-build', { id }`) |
+| `on(name, fn)` | since 1.2.2: hears a workbench event (`'plugins/changed'`, `'<plugin>/<name>'`…), as `api.events.on` does; returns `{ dispose }` |
+
 **The UI kit.** Use the shared parts so every tool looks and behaves alike: `import { h, toast, dialog, confirmDialog }
 from '/shell/ui.js'`, and the elements `<nf-button variant="primary|danger|ghost">`, `<nf-field label>`,
 `<nf-number label value step min max>`, `<nf-select label>` (`options = [{ value, label }]`), `<nf-tag tone>`,
@@ -146,8 +205,13 @@ server part:
 ```js
 // server.mjs
 export function activate(api) {
-  api.services.provide('image', 'generate', async ({ prompt }, { secret }) => {
+  api.services.provide('image', 'generate', async ({ prompt }, { secret, by, jobDir }) => {
     // secret('HF_TOKEN') reads this service's own key from the vault; nothing else can be read
+    // by: 'you' (the page or the Services screen), 'agent' (a request file) or the calling plugin's id; jobDir (since 1.2.1):
+    // for an agent, the job folder its request was written in, else null. A service that acts on a job should act on that one.
+    // progress(text) (since 1.2.3): for an agent, rewrites its request's { waiting: text } answer; one that runs for minutes
+    // should call it at least every minute, as the agent's wait counts from the newest. An error with retry: true (busy,
+    // not ready yet) is answered { ok: false, error, retry: true }, so the agent waits and asks again instead of stopping.
     return { images: ['…'], cost: 0.04 };   // `cost` (dollars), when known, is what the spend guard records
   });
 }
@@ -194,5 +258,5 @@ nfgames plugin trust acme.terrain-tools             # approve one (shows what it
 
 A plugin is **trusted code**: once allowed, it runs with your rights, like a VS Code extension or a Blender add-on.
 `touches` is shown when you are asked, and the editor holds a plugin to it **through its API** (`api.files` refuses
-undeclared paths, `api.jobs` undeclared programs), which stops mistakes; it cannot stop a plugin that deliberately
+undeclared paths, `api.jobs` undeclared programs, `api.downloads` a plugin that did not declare the network), which stops mistakes; it cannot stop a plugin that deliberately
 reaches around the API. Install plugins you trust.

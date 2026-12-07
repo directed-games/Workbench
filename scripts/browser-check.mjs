@@ -5,6 +5,8 @@
 //   node scripts/browser-check.mjs                          a copy of examples/sample in a temporary folder, its own server
 //   node scripts/browser-check.mjs --screenshot docs/editor.png      also pictures of the sample map, before any edit
 //                                                           (docs/editor.png from above, docs/editor-3d.png in 3D)
+//   node scripts/browser-check.mjs --shots <folder>                 also pictures of New model's step 3 and of a Build tab
+//                                                           (step3.png, step3-needs.png, build-tab.png, full.png), from the fixture in scripts/fixtures/
 //   node scripts/browser-check.mjs --url http://127.0.0.1:8794/ --project examples/sample
 //                                                           a server already running (npm start -- --port 8794) on that project
 //
@@ -19,10 +21,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadProject } from '../src/project.mjs';
 import { createEditor } from '../src/server.mjs';
 import { fakeCommand } from '../test/helpers.mjs';
+import { writeFormaFixture } from './fixtures/forma-build.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2), value = (flag) => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
-const shot = value('--screenshot'), external = value('--url');
+const shot = value('--screenshot'), external = value('--url'), shots = value('--shots');
 const fail = (text) => { console.error(`browser check: FAILED: ${text}`); process.exitCode = 1; };
 
 async function playwright() {
@@ -35,12 +38,18 @@ async function playwright() {
 const CHROMES = [process.env.CHROME, 'C:/Program Files/Google/Chrome/Application/chrome.exe', '/usr/bin/google-chrome', '/usr/bin/chromium', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
 const statusOf = (port, headers, method = 'GET', path = '/api/state') => new Promise((done, no) => { const r = request({ host: '127.0.0.1', port, path, method, headers }, (res) => { res.resume(); done(res.statusCode); }); r.on('error', no); r.end(method === 'POST' ? '{}' : undefined); });
 
-let root, temp = null, server = null, url;
+let root, temp = null, server = null, url, fixture = null;
 if (external) { root = resolve(value('--project') || join(REPO, 'examples', 'sample')); url = external; }
 else {
   temp = mkdtempSync(join(tmpdir(), 'nfgames-map-editor-check-'));
   cpSync(join(REPO, 'examples', 'sample'), temp, { recursive: true, filter: (src) => !/[\\/](out|\.review|\.nfgames)([\\/]|$)|\.prev\.json$/.test(src.slice(join(REPO, 'examples', 'sample').length)) });
   root = temp;
+  // Build in Forma: a draft with approved views and a build with two cycles; the engines are looked for in an empty folder, so
+  // nothing real runs and step 3 says what is missing
+  fixture = writeFormaFixture(root);
+  process.env.FORMA_SETUP_FILE = join(`${temp}-state`, 'no-setup', 'FOR-AGENTS.md');   // step 3 as it is before the setup instructions are installed, whatever this checkout has
+  mkdirSync(join(`${temp}-state`, 'no-engines'), { recursive: true });
+  writeFileSync(join(`${temp}-state`, 'plugin-settings.json'), JSON.stringify({ 'nfgames.forma-workflow': { workflowDir: join(`${temp}-state`, 'no-engines') } }));
   const port = Number(value('--port') || 18890);
   // its own state folder: the check must not read, or depend on, the settings of whoever runs it
   server = createEditor(await loadProject({ root }), { port, defaultMap: 'plaza', stateDir: `${temp}-state` });
@@ -62,7 +71,7 @@ try {
   await page.waitForTimeout(400);
   const state = await page.evaluate(() => ({ pieces: window.__map.plan.pieces.length, errors: window.__map.problems.errors.length, problems: window.__map.problems.problems.length, palette: document.querySelectorAll('#palette button').length, layers: document.querySelectorAll('#layers input').length, actions: document.querySelectorAll('#actions button').length }));
   console.log(`loaded: ${state.pieces} pieces, ${state.palette} palette buttons, ${state.layers} layers, ${state.actions} actions, ${state.errors} schema errors, ${state.problems} warnings`);
-  if (state.errors || state.problems) fail('the sample map should load with no errors and no warnings');
+  if (state.errors || state.problems) fail(`the sample map should load with no errors and no warnings: ${await page.evaluate(() => JSON.stringify(window.__map.problems.problems.slice(0, 3)))}`);
 
   if (shot) {
     await page.evaluate(() => window.__map.select(['piece:tower']));
@@ -344,6 +353,7 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
     const wb = await context.newPage();
     wb.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errors.push(`new model: ${m.text()}`); });
     wb.on('pageerror', (e) => errors.push(`new model: ${e}`));
+    wb.on('response', (r) => { if (r.status() >= 400) errors.push(`new model: ${r.status()} ${new URL(r.url()).pathname}`); });
     try {
       await wb.goto(new URL('?view=viewer', url).href);
       const side = (q) => wb.locator('#sideBody .lent').locator(q);
@@ -386,8 +396,10 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
       for (let i = 0; i < 4; i++) { await wb.locator('.mm-view').nth(i).locator('.mm-pick').first().click(); await wb.waitForFunction((n) => document.querySelectorAll('.mm-view .mm-pic.on').length === n, i + 1); }
       await wb.locator('.mm-btn', { hasText: 'Approve views' }).click();
       // step 3 says what it needs: here no workflows folder is set, so it names that and Generate model stays off
-      await wb.waitForSelector('.mm-needs .mm-need.bad', { timeout: 20000 });
-      if (!/workflows folder/i.test(await wb.locator('.mm-needs').textContent())) fail('New model: step 3 names the workflows folder as missing');
+      // (the ComfyUI card is step 3's second: Build in Forma, first, has its own needs)
+      const comfy = wb.locator('.mm-card').nth(1);
+      await comfy.locator('.mm-needs .mm-need.bad').first().waitFor({ timeout: 20000 });
+      if (!/workflows folder/i.test(await comfy.locator('.mm-needs').textContent())) fail('New model: step 3 names the workflows folder as missing');
       await wb.locator('.mm [data-key="length"]').fill('0.4');
       if (!(await wb.locator('.mm-go').isDisabled())) fail('New model: Generate model is off until everything it needs is there');
       // the views check sits under the views: off when Blender is missing, else pressing it ends in an answer (a warning, a note or "agree") and never in a generated model
@@ -410,46 +422,18 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
       await side('#drafts button.model').first().click();
       await wb.waitForSelector('.mm-step.on');
       if (!/Model/.test(await wb.locator('.mm-step.on').textContent())) fail('New model: an approved draft reopens on its Model step');
-      // step 3, the other way to make it: built in code by your agent. What the editor can fetch has a Get it button
-      // (not pressed here: it downloads from GitHub), ComfyUI's controls go, and with no agent watching Send stays off
-      const lantern = () => JSON.parse(readFileSync(join(kept, 'draft.json'), 'utf8'));
-      await wb.waitForSelector('.mm-needs .mm-need.bad', { timeout: 20000 });
-      if ((await wb.locator('.mm-need.bad .mm-get').count()) !== 1) fail('New model: the missing workflows folder has a Get it button');
+      // step 3's ComfyUI card (the second: Build in Forma, the first, has its own needs list): what the editor can fetch has
+      // a Get it button (not pressed here: it downloads from GitHub), and there is no other way to choose
+      const other = wb.locator('.mm-card').nth(1);
+      await other.locator('.mm-needs .mm-need.bad').first().waitFor({ timeout: 20000 });
+      if ((await other.locator('.mm-need.bad .mm-get').count()) !== 1) fail('New model: the missing workflows folder has a Get it button');
+      if (await wb.locator('.mm-maker').count()) fail('New model: step 3 offers Build in Forma and ComfyUI only');
       // the clean-up's program too: where AutoRemesher is missing, its line has the same button
       await wb.locator('.mm [data-key="cleanup"]').check();
-      await wb.waitForSelector('.mm-need:has-text("AutoRemesher")', { timeout: 20000 });
-      if ((await wb.locator('.mm-need.bad:has-text("AutoRemesher")').count()) && !(await wb.locator('.mm-need.bad:has-text("AutoRemesher") .mm-get').count())) fail('New model: a missing AutoRemesher has a Get it button');
+      await other.locator('.mm-need:has-text("AutoRemesher")').first().waitFor({ timeout: 20000 });
+      if ((await other.locator('.mm-need.bad:has-text("AutoRemesher")').count()) && !(await other.locator('.mm-need.bad:has-text("AutoRemesher") .mm-get').count())) fail('New model: a missing AutoRemesher has a Get it button');
       await wb.locator('.mm [data-key="cleanup"]').uncheck();
-      await wb.waitForFunction(() => !/AutoRemesher/.test(document.querySelector('.mm-needs ul')?.textContent || ''), null, { timeout: 20000 });
-      await wb.locator('.mm-maker input[value="code"]').check();
-      await wb.waitForFunction(() => /img2threejs/.test(document.querySelector('.mm-needs ul')?.textContent || '') && !document.querySelector('.mm [data-key="faces"]'), null, { timeout: 20000 });
-      const codeNeeds = await wb.locator('.mm-needs li.mm-need').count(), sendOff = await wb.locator('.mm-go').isDisabled();
-      await wb.locator('.mm [data-key="length"]').fill('0.4');
-      console.log(`new model, built in code: ${codeNeeds} things needed; Send to your agent is ${sendOff && await wb.locator('.mm-go').isDisabled() ? 'off' : 'ON'} with no agent watching; kept as ${lantern().maker}`);
-      if (codeNeeds !== 3 || (await wb.locator('.mm-need.bad .mm-get').count()) !== 1) fail('New model: built in code needs three things, and the missing img2threejs has a Get it button');
-      if (!/Send to your agent/.test(await wb.locator('.mm-go').textContent()) || !(await wb.locator('.mm-go').isDisabled())) fail('New model: Send to your agent is off while something it needs is missing');
-      if (!/80k to 180k tokens/.test(await wb.locator('.mm-cost').textContent())) fail('New model: built in code says what it costs');
-      if (lantern().maker !== 'code') fail('New model: the way the model is made is kept with the draft');
-      // a build job that ended while the tab was closed (written here by hand, as a session and the editor would leave it)
-      // is settled when the draft is opened: the model is recorded, the draft is free, and the editor's score is shown
-      const jobId = '20260101-0000-check-lantern', jobDir = join(root, '.review', jobId), glb = 'models/check-lantern/check-lantern.glb';
-      mkdirSync(jobDir, { recursive: true });
-      writeFileSync(join(jobDir, 'job.json'), JSON.stringify({ id: jobId, createdAt: new Date().toISOString(), kind: 'build', by: 'nfgames.code-model', title: 'New model: Check lantern', note: '', workflow: { id: 'code', label: 'Built in code' }, references: [], pins: [], match: null, build: { draft: 'check-lantern', length: 0.4 } }));
-      writeFileSync(join(jobDir, 'status.json'), JSON.stringify({ state: 'done', summary: 'built', updatedAt: new Date().toISOString(), changedFiles: [glb], step: '',
-        build: { model: glb, length: 0.4, shape: { longest: 0.4, origin: [0.5, 0.5, 0.5], triangles: 4212, pieces: 9 }, score: { mean: 0.81, views: { front: 0.86, back: 0.84 } }, scoreError: null, warnings: ['the model\'s front is not toward +Z (the scorer turned it 90°)'] } }));
-      const recorded = await wb.evaluate(async (job) => (await fetch('/api/p/nfgames.model-maker/draft/build', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ slug: 'check-lantern', job, length: 0.4 }) })).status, jobId);
-      if (recorded !== 200) fail(`New model: a build job is recorded with its draft, the editor answered ${recorded}`);
-      await wb.reload();
-      await wb.locator('#nfnav .view[data-view="viewer"]').click();
-      await wb.waitForFunction(() => document.querySelector('#sideBody .lent')?.shadowRoot?.querySelector('#drafts button.model'), null, { timeout: 15000 });
-      await side('#drafts button.model').first().click();
-      await wb.waitForSelector('.mm-score', { timeout: 20000 });
-      const scoreLine = await wb.locator('.mm-score').textContent(), savedLine = await wb.locator('.mm-made p').first().textContent();
-      console.log(`new model, built in code: "${savedLine}" "${scoreLine}"`);
-      if (scoreLine !== 'Score 0.81 (front 0.86, back 0.84)' || !/4,212 triangles, 9 pieces/.test(savedLine)) fail('New model: a finished build shows its mesh and the editor\'s score');
-      if ((await wb.locator('.mm-made a', { hasText: 'Open in Models' }).count()) !== 1 || !(await wb.locator('.mm-bad', { hasText: 'not toward +Z' }).count())) fail('New model: a finished build opens in Models, and its warnings are shown');
-      if (lantern().build !== undefined || lantern().model?.path !== glb) fail('New model: a finished build is recorded as the draft\'s model, and the draft is free again');
-      rmSync(jobDir, { recursive: true, force: true });
+      await wb.waitForFunction(() => !/AutoRemesher/.test(document.querySelectorAll('.mm-card')[1]?.querySelector('.mm-needs ul')?.textContent || ''), null, { timeout: 20000 });
       // a second draft from the user's own pictures alone, taken as a set in step 1: each goes where its file name says,
       // nothing is generated, and with a side missing it stops in Views, where the last one is added on its row
       const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'), named = (name) => ({ name, mimeType: 'image/png', buffer: png });
@@ -499,7 +483,159 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
       if (set.d.status !== 'ready' || set.d.views.list.join() !== 'front,back,left,right,three-quarter,top' || set.rounds.length !== 7 || !set.rounds.every((r) => r.own === true)) fail('New model: a whole set of your own pictures is ready at once, with its extra views listed');
       if (!isPng(join(set.dir, 'concept.png')) || !set.d.views.list.every((v) => isPng(join(set.dir, 'views', `${v}.png`)))) fail('New model: a set keeps concept.png and a file for each of its views');
     } catch (e) { fail(`New model: ${e.message}`); }
-    await wb.close(); restorePath(); rmSync(bin, { recursive: true, force: true });
+    await wb.close(); restorePath(); rmSync(bin, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });   // Windows: a fake that is still exiting holds its .exe a moment
+  }
+
+  // New model's step 3 on a draft with approved views: Build in Forma first, Generate with ComfyUI second; the Build button
+  // is off and says why. Then a Build tab on the fixture's build: its two cycles, the references beside the renders, the
+  // script's change, keyboard, and the whole picture on Enter.
+  if (fixture) {
+    const wb = await context.newPage();
+    wb.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errors.push(`build in forma: ${m.text()}`); });
+    wb.on('pageerror', (e) => errors.push(`build in forma: ${e}`));
+    wb.on('response', (r) => { if (r.status() >= 400) errors.push(`build in forma: ${r.status()} ${new URL(r.url()).pathname}`); });
+    try {
+      // the agent list is held back at first: Set up with my agent stays off while it loads
+      let letAgents; const agentsHeld = new Promise((r) => { letAgents = r; });
+      await wb.route('**/api/agents', async (r) => { await agentsHeld; await r.continue().catch(() => {}); });   // handled already once unrouted: fine
+      await wb.goto(new URL('?view=home', url).href);
+      await wb.waitForFunction(() => window.__workbench && window.__workbench.plugins.length, null, { timeout: 15000 });
+      await wb.evaluate((f) => window.__workbench.commands.execute('nfgames.model-maker/new-model', { slug: f.slug, name: f.name }), fixture);
+      await wb.waitForFunction(() => /not built/.test(document.querySelector('.mm-card')?.textContent || '') && !document.querySelector('.mm-card .mm-wait') && document.querySelector('.mm-card .mm-setup'), null, { timeout: 30000 });
+      const loading = { off: await wb.locator('.mm-card .mm-setup').first().isDisabled(), why: await wb.locator('.mm-card .mm-setup').first().getAttribute('title') };
+      if (!loading.off || !/Looking for your agents/.test(loading.why || '')) fail(`step 3: Set up with my agent is off while the agent list loads (${JSON.stringify(loading)})`);
+      letAgents(); await wb.unroute('**/api/agents');
+      await wb.waitForSelector('.mm-card .mm-card-title', { timeout: 20000 });
+      const cards = await wb.locator('.mm-card .mm-card-title').allTextContents();
+      console.log(`step 3: cards ${cards.join(', ')}`);
+      if (cards.join('|') !== 'Build in Forma|Generate with ComfyUI') fail(`step 3: Build in Forma comes first and Generate with ComfyUI second (${cards.join(', ')})`);
+      await wb.waitForFunction(() => /not built/.test(document.querySelector('.mm-card')?.textContent || '') && /forma-ref/.test(document.querySelector('.mm-card')?.textContent || '') && !document.querySelector('.mm-card .mm-wait'), null, { timeout: 30000 });
+      const card = wb.locator('.mm-card').first();
+      // a build of this model waits: the card is that build, and the form is behind "New build anyway"
+      if (!/A build of this model is waiting for you/.test(await card.locator('.mm-made').textContent())) fail('step 3: a live build of this model is said first');
+      if (await card.locator('#fw-kind').isVisible()) fail('step 3: the form is folded away while a build of this model is open');
+      await card.locator('.mm-another > summary').click();
+      if (!(await card.locator('.mm-build').isDisabled())) fail('step 3: Build is off while the engines are missing');
+      const why = await card.locator('.mm-why').textContent();
+      console.log(`step 3: Build is off: ${why}`);
+      if (!/^Not ready: [0-9]+ engines are missing \(see What this step needs\) · no agent is ready · .*already being built/.test(why)) fail(`step 3: every reason Build is off, once each, in plain words (${why})`);
+      // each missing engine once: its name and where it was looked for, from the model-workflow folder (the whole path in the title)
+      const where = await card.locator('.mm-needs .mm-need.bad .mm-where').evaluateAll((es) => es.map((e) => [e.textContent, e.title]));
+      // BoneDry and hullyeah are listed too, as not needed for a build (a !, not a ✕)
+      const optional = await card.locator('.mm-needs .mm-need.unknown').evaluateAll((es) => es.map((e) => e.textContent));
+      if (optional.filter((t) => /needed for rig and finish, not for a build/.test(t)).length !== 2) fail(`step 3: BoneDry and hullyeah are listed as not needed for a build: ${JSON.stringify(optional)}`);
+      if (where.length !== 4 || where.some(([t, full]) => !full.endsWith(t.replace(/\//g, full.includes('\\') ? '\\' : '/')) || /Set up the engines/.test(t))) fail(`step 3: a missing engine shows where it was looked for, short, with the whole path in its title: ${JSON.stringify(where)}`);
+      if ((await card.locator('.mm-needs').first().textContent()).split('Set up with my agent').length > 3) fail('step 3: how to set up is said once, not on every row');
+      const setup = card.locator('.mm-setup');
+      if (!(await setup.isDisabled()) || !/Setup instructions are not installed yet\./.test(await card.locator('.mm-setup-why').textContent())) fail('step 3: Set up with my agent is off, and says why, while FOR-AGENTS.md is missing');
+      if (!(await card.locator('.mm-btn', { hasText: 'Copy setup instructions' }).isDisabled())) fail('step 3: Copy setup instructions is off while there are none');
+      if ((await card.locator('#fw-kind').inputValue()) !== 'vehicle') fail('step 3: What it is is guessed from the description (a skiff is a vehicle)');
+      for (const id of ['fw-kind', 'fw-length', 'fw-moves', 'fw-notes', 'fw-cycles', 'fw-checkpoints', 'fw-agent']) if (!(await wb.locator(`label[for="${id}"]`).count())) fail(`step 3: ${id} has a label`);
+      const named = await wb.locator('.mm-grid .mm-pic-label').allTextContents();
+      if (named[0] !== 'concept' || named.length < 5) fail(`step 3: the reference pictures are named (${named})`);
+      await card.locator('#fw-length').fill('4.2'); await wb.locator('.mm h2').click();
+      await card.locator('.mm-another > summary').click();   // folded again, for the picture
+      // the pictures: the bottom panel is put away while they are taken (back after the comparison)
+      const toggleBottom = () => wb.evaluate(() => window.__workbench.commands.execute('core/toggle-bottom'));
+      if (shots) {
+        mkdirSync(resolve(shots), { recursive: true }); await toggleBottom(); await wb.waitForTimeout(500); await wb.screenshot({ path: join(resolve(shots), 'step3.png') }); console.log(`screenshot: ${join(shots, 'step3.png')}`);
+        await card.locator('.mm-another > summary').click(); await card.locator('.mm-needs').first().evaluate((e) => e.scrollIntoView({ block: 'start' })); await wb.waitForTimeout(300);
+        await wb.screenshot({ path: join(resolve(shots), 'step3-needs.png') }); console.log(`screenshot: ${join(shots, 'step3-needs.png')}`); await card.locator('.mm-another > summary').click();
+      }
+
+      await wb.evaluate((f) => window.__workbench.commands.execute('nfgames.forma-workflow/open-build', { id: f.id, name: f.name }), fixture);
+      await wb.waitForFunction(() => document.querySelectorAll('.fw-cycle').length === 2 && document.querySelector('.fw-line.add'), null, { timeout: 20000 });
+      const tab = await wb.evaluate(() => ({ title: [...document.querySelectorAll('.doc-tab')].map((t) => t.textContent).find((t) => /^Build:/.test(t)), state: document.querySelector('.fw-state').textContent,
+        top: document.querySelector('.fw-top').textContent, question: document.querySelector('.fw-question')?.textContent, first: document.querySelector('.fw-cycle.on b').textContent,
+        seg: [...document.querySelectorAll('.fw-detail .fw-seg-b')].map((b) => b.textContent), on: document.querySelector('.fw-detail .fw-seg-b.on')?.textContent,
+        pair: document.querySelectorAll('.fw-single .fw-pair img').length, adds: document.querySelectorAll('.fw-line.add').length, dels: document.querySelectorAll('.fw-line.del').length,
+        list: Math.round(document.querySelector('.fw-list').getBoundingClientRect().width), output: document.querySelector('.fw-top button[aria-label^="Open the agent"]').disabled }));
+      console.log(`build tab: ${JSON.stringify(tab)}`);
+      if (!/^Build: Check skiff/.test(tab.title || '')) fail('the Build tab is titled Build: <name>');
+      if (tab.state !== 'Waiting for you' || !/Cycle 2 of 15/.test(tab.top) || !/Stage: parts/.test(tab.top) || !/Mean 0\.848/.test(tab.top) || !/Max cycles/.test(tab.top)) fail('the Build tab says the state in words, the stage, the cycle of the max cycles and the mean');
+      if (!tab.output) fail('Agent output is off when no agent is running');
+      const bg = await wb.evaluate(() => document.querySelector('.fw-cycle-detail .fw-background')?.textContent || '');
+      if (!/^The backgrounds are not plain \(shading or a floor\)/.test(bg)) fail(`a cycle scored against references on shading or a floor says so (${bg})`);
+      if (!/Checkpoint after blockout/.test(tab.question || '') || !/Add cycles/.test(await wb.locator('.fw-ask').textContent())) fail('a waiting build shows its question, with Add cycles');
+      const cue = () => wb.evaluate(() => { const q = document.querySelector('.fw-question'); return { short: q.closest('.fw-ask').classList.contains('short'), title: q.title, text: q.textContent, mark: getComputedStyle(q, '::before').content }; });
+      const opened = await cue();
+      if (opened.short || opened.title !== opened.text || !/▾/.test(opened.mark)) fail(`the open question carries its whole text as its title and a ▾ (${JSON.stringify(opened)})`);
+      if (tab.first !== 'Cycle 2' || !tab.adds || !tab.dels) fail('the newest cycle is shown first, with the script\'s change');
+      if (tab.seg.join() !== 'front,back,left,right,hero,sheet,All' || tab.on !== 'front') fail(`the view selector offers the views there are and All, the first view chosen: ${tab.seg} (${tab.on})`);
+      if (tab.pair !== 2) fail('one view shows the reference and the render side by side');
+      if (tab.list > 210) fail(`the cycle list is a narrow column (${tab.list} px)`);
+      await wb.waitForFunction(() => [...document.querySelectorAll('.fw-detail img, .fw-list img')].every((i) => i.complete && i.naturalWidth > 0), null, { timeout: 20000 });
+      const sized = await wb.evaluate(() => [...document.querySelectorAll('.fw-detail .fw-pic img, .fw-list img')].map((i) => [i.naturalWidth, Math.round(i.getBoundingClientRect().width)]));
+      if (!sized.length || sized.some(([n, w]) => w > n + 1)) fail(`renders are never scaled up: ${JSON.stringify(sized)}`);
+      for (const b of await wb.locator('.fw-top button, .fw-ask button, .fw-detail button').all()) if (!((await b.getAttribute('aria-label')) || (await b.textContent()).trim())) fail('every button of the Build tab has a label');
+      // → and ← step through the views while the cycle has the focus; All shows every view
+      await wb.locator('.fw-detail').focus(); await wb.keyboard.press('ArrowRight');
+      if ((await wb.locator('.fw-detail .fw-seg-b.on').textContent()) !== 'back') fail('→ shows the next view');
+      const folded = await cue();   // read once the user goes on to the views: one line, the whole question in its title, and a ▸ to say there is more
+      if (!folded.short || folded.title !== opened.text || !/▸/.test(folded.mark)) fail(`the read question is one line with its whole text as its title and a ▸ (${JSON.stringify(folded)})`);
+      await wb.keyboard.press('ArrowLeft'); await wb.keyboard.press('ArrowLeft');
+      if ((await wb.locator('.fw-detail .fw-seg-b.on').textContent()) !== 'All' || (await wb.locator('.fw-all .fw-view').count()) !== 6) fail('← from the first view goes round to All, which shows every view');
+      await wb.locator('.fw-detail .fw-seg-b', { hasText: 'front' }).click();
+      if (shots) { await wb.waitForTimeout(600); await wb.screenshot({ path: join(resolve(shots), 'build-tab.png') }); console.log(`screenshot: ${join(shots, 'build-tab.png')}`); }
+      // the full-size comparison: side by side first (both at their own size), then Flip (Space shows the other), Esc out
+      await wb.locator('.fw-single .nf-btn', { hasText: 'Compare at full size' }).click();
+      await wb.waitForFunction(() => [...document.querySelectorAll('.fw-full img')].length === 2 && [...document.querySelectorAll('.fw-full img')].every((i) => i.complete && i.naturalWidth > 0), null, { timeout: 5000 });
+      const side = await wb.evaluate(() => ({ mode: document.querySelector('.fw-full .fw-seg-b.on')?.textContent, imgs: [...document.querySelectorAll('.fw-full img')].map((i) => [i.naturalWidth, Math.round(i.getBoundingClientRect().width)]) }));
+      if (side.mode !== 'Side by side' || side.imgs.some(([n, w]) => n !== w)) fail(`the full-size comparison opens side by side, both at their own size: ${JSON.stringify(side)}`);
+      if (shots) { await wb.screenshot({ path: join(resolve(shots), 'full.png') }); console.log(`screenshot: ${join(shots, 'full.png')}`); }
+      await wb.locator('.fw-full .fw-seg-b', { hasText: 'Flip' }).click();
+      const flip = async () => wb.evaluate(() => [...document.querySelectorAll('.fw-full img')].map((i) => i.alt).join());
+      const before = await flip(); await wb.keyboard.press(' '); const after = await flip();
+      if (!/reference/.test(after) || before === after || (await wb.locator('.fw-full img').count()) !== 1) fail(`Flip shows one picture and Space shows the other (${before} -> ${after})`);
+      await wb.locator('.fw-full .fw-seg-b', { hasText: 'Slider' }).click();
+      if ((await wb.locator('.fw-full .fw-wipe img').count()) !== 2) fail('Slider lays the reference over the render');
+      await wb.keyboard.press('Escape');
+      if (await wb.locator('.fw-full').count()) fail('Esc closes the comparison');
+      if (shots) await toggleBottom();
+      // the list: ↓ selects the cycle before; it folds away and stays folded
+      await wb.locator('.fw-list').focus(); await wb.keyboard.press('ArrowDown');
+      if ((await wb.locator('.fw-cycle.on b').textContent()) !== 'Cycle 1') fail('↓ in the cycle list selects the cycle before');
+      if (!/first cycle/.test(await wb.locator('.fw-diff').textContent())) fail('the first cycle\'s script is shown whole, as new');
+      await wb.keyboard.press('Enter');
+      await wb.waitForSelector('.fw-full img', { timeout: 5000 }); await wb.keyboard.press('Escape');
+      await wb.locator('.fw-fold').click();
+      if (await wb.locator('.fw-list').isVisible()) fail('the cycle list folds away');
+      const kept = await wb.evaluate(() => Object.keys(localStorage).some((k) => k.startsWith('fw-list-folded:')));
+      if (!kept) fail('a folded cycle list is remembered');
+      await wb.locator('.fw-fold').click();
+      if (!(await wb.locator('.fw-list').isVisible())) fail('the cycle list comes back');
+      // the approve button says what it does: cycles added → Add cycles and go on
+      const goText = () => wb.locator('.fw-ask .nf-btn.primary').textContent();
+      if ((await goText()) !== 'Approve and go on') fail(`with cycles left, the button reads Approve and go on (${await goText()})`);
+      await wb.locator('.fw-ask input[type=number]').fill('3'); await wb.locator('.fw-ask input[type=number]').dispatchEvent('input');
+      if ((await goText()) !== 'Add cycles and go on') fail(`with cycles added, the button reads Add cycles and go on (${await goText()})`);
+      await wb.locator('.fw-ask input[type=number]').fill(''); await wb.locator('.fw-ask input[type=number]').dispatchEvent('input');
+      // a build ended with cycles left (stopped here) offers Resume, and Max cycles stays open for it
+      const stopped = await wb.evaluate(async (f) => (await fetch('/api/p/nfgames.forma-workflow/build/stop', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: f.id }) })).status, fixture);
+      await wb.evaluate((f) => window.__workbench.commands.execute('nfgames.forma-workflow/open-build', { id: f.id, name: f.name }), fixture);
+      await wb.waitForFunction(() => document.querySelector('.fw-state')?.textContent === 'Failed' || !!document.querySelector('.fw-resume'), null, { timeout: 10000 }).catch(() => {});
+      const resumable = await wb.evaluate(() => ({ resume: !!document.querySelector('.fw-resume'), max: document.querySelector('.fw-top input.fw-max')?.disabled, starting: /Starting the agent/.test(document.querySelector('.fw-top').textContent), top: document.querySelector('.fw-top').textContent }));
+      console.log(`build tab, stopped (${stopped}): ${JSON.stringify(resumable)}`);
+      if (stopped !== 200 || !resumable.resume || resumable.max !== false || resumable.starting) fail('a build stopped with cycles left shows Resume, Max cycles open and no "Starting the agent…"');
+    } catch (e) { fail(`Build in Forma: ${e.message}`); }
+    await wb.close();
+  }
+
+  // the Agents screen (🤖): one card per agent and the form to add another; the top bar says whether an agent is ready
+  {
+    const wb = await context.newPage();
+    wb.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errors.push(`agents: ${m.text()}`); });
+    wb.on('pageerror', (e) => errors.push(`agents: ${e}`));
+    try {
+      await wb.goto(new URL('?view=home', url).href);
+      await wb.locator('#activityCore button[title="Agents"]').click();
+      await wb.waitForFunction(() => /Add another agent/.test(document.querySelector('.doc-page')?.textContent || ''), null, { timeout: 45000 });   // a slow CLI takes seconds to report its version
+      const cards = await wb.locator('.doc-page .plugin-row').count(), bar = await wb.locator('#agent').textContent();
+      console.log(`agents: ${cards} cards on the screen; top bar: ${bar}`);
+      if (cards < 4) fail('the Agents screen should show a card for each agent and the form to add another');
+      if (!/Agent|No agent/.test(bar)) fail('the top bar should say whether an agent is ready');
+    } catch (e) { fail(`Agents screen: ${e.message}`); }
+    await wb.close();
   }
 
   if (errors.length) fail(`console errors:\n  ${errors.join('\n  ')}`); else console.log('console: no errors or warnings');

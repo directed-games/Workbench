@@ -1,0 +1,32 @@
+{
+  "id": "nfgames.forma-workflow",
+  "name": "Build in Forma",
+  "version": "1.0.0",
+  "engines": { "nfgames": "^1.2.3" },
+  "server": "server.mjs",
+  "web": "web/index.js",
+  "touches": { "files": ["models/**", "<the reviews folder, a project setting: .review by default>/**", ".nfgames/drafts/**", ".nfgames/builds/**"], "commands": ["forma", "forma-ref", "jolteon", "python", "python3", "py"] },
+  "contributes": {
+    "settings": {
+      "workflowDir": { "type": "string", "default": "", "title": "The model-workflow folder (empty: found beside the workbench)" },
+      "python": { "type": "string", "default": "", "title": "Python program (empty: found on the PATH)" },
+      "cycles": { "type": "number", "default": 15, "title": "Build cycles (1 to 60)" },
+      "checkpoints": { "type": "boolean", "default": true, "title": "Stop at checkpoints for a look" }
+    },
+    "services": [{
+      "id": "forma",
+      "title": "Forma workflow",
+      "summary": "Builds a model in Forma from reference images, cycle by cycle, with an agent",
+      "provider": "Forma on your computer",
+      "actions": [
+        { "id": "status", "title": "Check the engines", "cost": { "estimate": 0 } },
+        { "id": "cycle", "title": "Run a build cycle", "cost": { "estimate": 0 } },
+        { "id": "finish", "title": "Finish a build", "cost": { "estimate": 0 } },
+        { "id": "measure", "title": "Measure a model against its references", "cost": { "estimate": 0 } }
+      ]
+    }],
+    "editors": [{ "id": "build", "title": "Build" }],
+    "commands": [{ "id": "open-build", "title": "Open a build (Build in Forma)" }]
+  },
+  "activation": ["onService:forma", "onRoute", "onEditor:build", "onCommand:open-build"]
+}

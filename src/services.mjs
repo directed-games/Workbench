@@ -43,8 +43,10 @@ export function createServices({ listPlugins, activate, providers, vault, spend,
     return find(key);
   }
   function setBudget(key, amount) { find(key); spend.setBudget(key, amount); return find(key); }
-  /** Runs an action: { ok, result }, or { needsConfirm, reason, estimate } when the spend guard wants the user's yes. */
-  async function call(key, action, input = {}, { confirmed = false, by = 'you' } = {}) {
+  /** Runs an action: { ok, result }, or { needsConfirm, reason, estimate } when the spend guard wants the user's yes.
+   *  The provider gets (input, { secret, by, jobDir, progress }): `by` is 'you', 'agent' or a plugin id; `jobDir` is the job folder an agent's request was written in (null for any other caller);
+   *  `progress(text)` tells an agent's request how it is getting on (its { waiting } answer; does nothing for any other caller). */
+  async function call(key, action, input = {}, { confirmed = false, by = 'you', jobDir = null, progress = null } = {}) {
     const s = find(key), a = s.actions.find((x) => x.id === action) || fail(404, `${s.title} has no action ${action}`);
     if (!s.connected) fail(409, `${s.title} is not connected: ${s.needs.filter((n) => !n.ok).map((n) => n.help || n.name || n.command).join('; ')}`);
     const estimate = a.cost?.estimate || 0, verdict = spend.check(key, estimate);
@@ -53,7 +55,8 @@ export function createServices({ listPlugins, activate, providers, vault, spend,
     const fn = providers.get(`${key}/${action}`) || fail(500, `${s.plugin} does not provide ${action}`);
     events.emit('services/started', { key, action, title: `${s.title}: ${a.title}`, by });
     try {
-      const result = await fn(input && typeof input === 'object' ? input : {}, { secret: (name) => vault.get(keyName(s.plugin, s.id, name)) });
+      const result = await fn(input && typeof input === 'object' ? input : {}, { secret: (name) => vault.get(keyName(s.plugin, s.id, name)), by, jobDir: by === 'agent' && typeof jobDir === 'string' ? jobDir : null,
+        progress: (text) => { if (typeof progress === 'function') progress(text); } });
       spend.record(key, typeof result?.cost === 'number' ? result.cost : estimate);
       events.emit('services/done', { key, action, title: `${s.title}: ${a.title}`, by, ok: true });
       events.emit('services/changed', { key });

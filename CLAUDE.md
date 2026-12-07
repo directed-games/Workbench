@@ -1,8 +1,8 @@
 # NFGames Map Editor: notes for Claude
 
 A map editor in the browser with a 3D model pipeline beside it: reference images, a generated model, a scorer that
-measures the model against its references, and review jobs in which a Claude Code session improves a model. The
-README describes every feature; this file says how to work here and what is waiting to be done.
+measures the model against its references, and review jobs in which an agent (Claude Code, Codex, Gemini or one the user adds) improves a model; the workbench starts it. The README describes
+every feature; this file says how to work here and what is waiting to be done.
 
 ## Working here
 
@@ -24,14 +24,23 @@ README describes every feature; this file says how to work here and what is wait
 | The command line a session uses | `bin/match.mjs` (`score`, `outline`, `start`, `round`, `status`, `finish`) |
 | A loop's rounds and when it stops | `src/matchloop.mjs`, `decide` and `drift` in `src/match.mjs` |
 | Review jobs and their workflows | `src/reviews.mjs`, `skills/model-review/SKILL.md` |
+| Agents: finding, testing, starting and stopping them | `src/agents.mjs` (adapters; only codex is `confined`), the Agents screen in `src/shell/workbench.js`, launch and answer in `src/server.mjs` |
 | The ComfyUI workflow and the Blender scripts | the other repository, `comfy-ui-model-workflows` (its `pipeline.json` names them) |
+| Build in Forma: the build, its cycles and checkpoints | `plugins/forma-workflow/` (`server.mjs` routes and the `forma` service, `build.mjs` the build and brief, `cycle.mjs` one cycle, `engines.mjs` finding the engines, `web/` the Build tab); the card in step ③ is `plugins/model-maker/web/build-card.js` |
+| What a build agent runs and reads | `bin/forma-cycle.mjs` (`round`, `wait`, `finish`), `skills/forma-build/SKILL.md` (appended to every brief) |
+| Setting up the engines | `FOR-AGENTS.md` (public text: no private names or paths), given to the default agent by `POST /setup` |
 
 Rules that hold across it:
 
+- Tests that need an agent use `fakeCommand` stand-ins (`test/helpers.mjs`); never call a real agent CLI from a test.
 - A session never judges its own result. Every score comes from `bin/match.mjs`.
 - A GPU run never starts without the user pressing a button.
 - Any change to `src/match/score.py` changes the scorer's hash, so cached scores and kept view checks are made
   again once. That is intended.
+- Build in Forma: the workbench runs every cycle, never the agent, and scores it against its own copy of the
+  references in `.nfgames/builds/<id>/`; the job folder is the agent's and is only ever a copy. The engines (`forma`,
+  `hullyeah`, `bonedry`, `jolteon`) live beside the Workbench folder and are never edited from here. Tests never run a
+  real engine (stand-ins from `fakeCommand`), and the setup test reads `FORMA_SETUP_FILE`, never the real `FOR-AGENTS.md`.
 
 ## Handoff, 2026-11-26: test this on the PC
 

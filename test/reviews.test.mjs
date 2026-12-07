@@ -6,7 +6,6 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { loadProject } from '../src/project.mjs';
 import { createReview, listReviews, newJobs, imageFromDataUrl, normaliseWorkflows, slug, jobId, DEFAULT_WORKFLOWS } from '../src/reviews.mjs';
-import { sendJob } from '../src/inbox.mjs';
 import { sampleCopy, makeGlb, dataBytes, PNG_1PX, JPEG_SIG } from './helpers.mjs';
 
 const pin = (extra = {}) => ({ note: 'nose too blunt', position: [1, 2, 3], normal: [0, 1, 0], mesh: 'hull', material: 'paint', uv: [0.5, 0.25], camera: { position: [10, 5, 10], target: [0, 0, 0], fov: 50 }, screenshot: JPEG_SIG, refs: [PNG_1PX], ...extra });
@@ -95,8 +94,23 @@ describe('review jobs', () => {
     const done = list.find((j) => j.id === a);
     assert.equal(done.state, 'done'); assert.equal(done.summary, 'fixed the nose'); assert.deepEqual(done.changedFiles, ['build/x.py']); assert.equal(done.modelChanged, false);
     assert.equal(list.find((j) => j.id === '2026-11-22T041233-light-cruiser').state, 'queued');
+    // a job the workbench started an agent on is "starting" until the agent writes status.json; one left for a watching session is "queued"
+    const { id: c } = createReview(project, { model: MODEL, workflow: 'auto', note: 'c' }, { now: new Date('2026-11-21T00:00:00Z'), agent: 'claude' });
+    const { id: d } = createReview(project, { model: MODEL, workflow: 'auto', note: 'd' }, { now: new Date('2026-11-20T00:00:00Z'), agent: 'none' });
+    assert.equal(listReviews(project).find((j) => j.id === c).state, 'starting'); assert.equal(listReviews(project).find((j) => j.id === d).state, 'queued');
+    for (const id of [c, d]) rmSync(join(inbox, id), { recursive: true });
     const later = new Date(Date.now() + 60000); utimesSync(join(copy.root, 'models', MODEL), later, later);
     assert.equal(listReviews(project).find((j) => j.id === a).modelChanged, true);
+  });
+  it('builds and setup runs are not review jobs: the list leaves them out', () => {
+    const before = listReviews(project).map((j) => j.id), made = [['2026-12-07T000000-a-build', 'forma-build'], ['2026-12-07T000001-setup', 'setup']];
+    for (const [id, kind] of made) {
+      mkdirSync(join(inbox, id), { recursive: true });
+      writeFileSync(join(inbox, id, 'job.json'), JSON.stringify({ id, kind, createdAt: '2026-12-07T00:00:00.000Z' }));
+      writeFileSync(join(inbox, id, 'status.json'), JSON.stringify({ state: 'working' }));
+    }
+    try { assert.ok(before.length > 0); assert.deepEqual(listReviews(project).map((j) => j.id), before); assert.deepEqual(listReviews(project, { limit: 1 }).map((j) => j.id), before.slice(0, 1)); }
+    finally { for (const [id] of made) rmSync(join(inbox, id), { recursive: true, force: true }); }
   });
   it('the watcher sees each waiting job once, oldest first, never a .tmp one', () => {
     const seen = new Set();
@@ -106,19 +120,6 @@ describe('review jobs', () => {
     assert.deepEqual(newJobs(inbox, seen), []);
     const { id } = createReview(project, { model: MODEL, workflow: 'auto', note: 'c' }, { now: new Date('2026-11-25T00:00:00Z') });
     assert.deepEqual(newJobs(inbox, seen), [id]);
-  });
-  it('lists a build job beside a review job: its kind, title and step, and no model or pins', () => {
-    const { id: review } = createReview(project, { model: MODEL, workflow: 'auto', note: 'r' }, { now: new Date('2026-11-25T00:00:00Z') });
-    const { id: build } = sendJob(project, { kind: 'build', by: 'acme.maker', title: 'New model: Crate', name: 'crate', workflow: { id: 'code', label: 'Built in code', instructions: () => 'build it' }, data: { draft: 'crate' }, files: {} }, { now: new Date('2026-11-26T00:00:00Z') });
-    let list = listReviews(project), b = list.find((j) => j.id === build), r = list.find((j) => j.id === review);
-    assert.deepEqual({ kind: b.kind, title: b.title, model: b.model, pins: b.pins, state: b.state, step: b.step, build: b.build, workflow: b.workflow, modelChanged: b.modelChanged },
-      { kind: 'build', title: 'New model: Crate', model: null, pins: 0, state: 'queued', step: '', build: null, workflow: 'Built in code', modelChanged: false });
-    assert.deepEqual({ kind: r.kind, title: r.title, model: r.model, state: r.state }, { kind: 'review', title: '', model: `models/${MODEL}`, state: 'queued' });
-    writeFileSync(join(inbox, build, 'status.json'), JSON.stringify({ state: 'working', step: 'pass 3 of 8: form' }));
-    assert.equal(listReviews(project).find((j) => j.id === build).step, 'pass 3 of 8: form');
-    writeFileSync(join(inbox, build, 'status.json'), JSON.stringify({ state: 'done', summary: 'built', build: { model: 'models/crate/crate.glb', length: 1.2, score: { mean: 0.81, views: { front: 0.86 } } } }));
-    b = listReviews(project).find((j) => j.id === build);
-    assert.deepEqual([b.state, b.build.model, b.build.score.mean], ['done', 'models/crate/crate.glb', 0.81]);
   });
   it('workflows: the defaults, a default by its id, a project\'s own', () => {
     assert.deepEqual(normaliseWorkflows(undefined, copy.root).map((w) => [w.id, w.enabled]), [['auto', true], ['blender', true], ['angelo', true], ['measured', true], ['comfyui', false]]);

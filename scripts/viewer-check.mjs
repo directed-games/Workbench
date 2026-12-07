@@ -4,14 +4,16 @@
 //   node scripts/viewer-check.mjs
 //
 // Needs playwright-core (npm i --no-save playwright-core) and three.js installed in vendor/.
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadProject } from '../src/project.mjs';
 import { createEditor } from '../src/server.mjs';
 import { vendorState } from '../src/vendor.mjs';
+import { createReview } from '../src/reviews.mjs';
 import { makeAnimatedGlb, makeFbx, makeGlb } from '../test/helpers.mjs';
+import { writeFormaFixture } from './fixtures/forma-build.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const fail = (text) => { console.error(`viewer check: FAILED: ${text}`); process.exitCode = 1; };
@@ -110,6 +112,52 @@ try {
   console.log(`mesh.fbx: ${fbx.stats.format}, ${fbx.stats.tris} tris, mats=${fbx.mats.map((m) => m.name).join(', ')}`);
   if (fbx.stats.format !== 'FBX' || fbx.stats.tris !== 1 || !fbx.mats.some((m) => m.name === 'FbxClay')) fail(`FBX failed to load cleanly: ${JSON.stringify(fbx)}`);
   if (!/\.glb/.test(fbx.matchNote)) fail(`FBX match note should say .glb only, got: ${fbx.matchNote}`);
+
+  // 6. The job list: a job the workbench started an agent on reads "starting"; an agent from before a restart shows its
+  //    message and a Clear button, which marks the job failed; a question shows the answer box with its own agent picker
+  const job = (agent, note) => createReview(server.project, { model: 'models/static.glb', workflow: 'auto', note }, { agent }).id;
+  const starting = job('claude', 'starting'), stale = job('claude', 'stale'), asking = job('claude', 'asking'), dir = (id) => join(server.project.reviewsDir, id);
+  writeFileSync(join(dir(stale), 'status.json'), JSON.stringify({ state: 'working', summary: '', changedFiles: [] }));
+  writeFileSync(join(dir(stale), 'run.json'), JSON.stringify({ runId: 'old', agent: 'claude', pid: process.pid, startedAt: 1 }));
+  writeFileSync(join(dir(asking), 'status.json'), JSON.stringify({ state: 'needs-input', question: 'Which nose?', summary: '', changedFiles: [] }));
+  const card = (id) => `#jobs .job[title="${id}"]`;
+  await page.waitForSelector(`${card(stale)} .stale-run button`, { timeout: 8000 });
+  const seen = await page.evaluate(([s, st, a]) => ({ starting: document.querySelector(`#jobs .job[title="${s}"] .state`).textContent, stale: document.querySelector(`#jobs .job[title="${st}"] .stale-run`).textContent,
+    picker: [...document.querySelectorAll(`#jobs .job[title="${a}"] select.answer-agent option`)].map((o) => o.textContent) }), [starting, stale, asking]);
+  console.log(`jobs: starting reads "${seen.starting}"; stale run: "${seen.stale}"; answer picker: ${JSON.stringify(seen.picker)}`);
+  if (seen.starting !== 'starting') fail(`a job with an agent and no status.json should read "starting", got "${seen.starting}"`);
+  if (!seen.stale.includes(`An agent from before the restart may still be running on this job (pid ${process.pid}). Clear it first.`)) fail(`stale run message missing: ${seen.stale}`);
+  // the job's agent (claude, not ready here) is named, says it is not ready, and carries the unconfined warning
+  const ranIt = "The agent that ran it (claude (not ready)) — can write outside the model's folder";
+  const pickerOk = await page.waitForFunction(([a, want]) => document.querySelector(`#jobs .job[title="${a}"] select.answer-agent option`)?.textContent === want, [asking, ranIt], { timeout: 8000 }).then(() => true, () => false);
+  if (!pickerOk) fail(`the answer box's picker should start with ${JSON.stringify(ranIt)}, got ${JSON.stringify(seen.picker)}`);
+  await page.click(`${card(stale)} .stale-run button`);
+  await page.waitForFunction((id) => { const c = document.querySelector(`#jobs .job[title="${id}"]`); return c && !c.querySelector('.stale-run') && c.querySelector('.state').textContent === 'failed'; }, stale, { timeout: 8000 });
+  if (existsSync(join(dir(stale), 'run.json'))) fail('Clear should remove run.json');
+  console.log('jobs: Clear removed the stale run and the job reads "failed"');
+
+  // a model whose folder a Forma build holds, while the build waits: the banner says pins go to the build, and Send puts
+  // them in the build's pins.json, unread, instead of starting a review job
+  const forma = writeFormaFixture(temp);
+  await page.goto(new URL(`viewer?alone&model=models/${forma.slug}/${forma.slug}.glb`, url).href);
+  await page.waitForFunction(() => window.__viewer && window.__viewer.ready && /check-skiff.glb$/.test(window.__viewer.modelPath || ''), null, { timeout: 20000 });
+  await page.waitForFunction(() => !document.getElementById('buildBanner').hidden, null, { timeout: 8000 });
+  const banner = await page.evaluate(() => ({ text: document.getElementById('buildBanner').textContent, send: document.getElementById('send').textContent, workflow: document.getElementById('workflow').hidden }));
+  console.log(`build: banner "${banner.text}"; send reads "${banner.send}"`);
+  if (!/^Building: pins go to the build/.test(banner.text) || banner.send !== 'Send to the build' || !banner.workflow) fail('a model being built shows "Building: pins go to the build", and Send sends to the build');
+  await page.fill('#note', 'the bow is too blunt');
+  await page.click('#send');
+  await page.waitForFunction(() => /sent to the build/.test(document.getElementById('sendState').textContent), null, { timeout: 8000 });
+  const kept = JSON.parse(readFileSync(join(temp, '.review', forma.id, 'pins.json'), 'utf8'));
+  if (!kept.some((p) => p.note === 'the bow is too blunt' && p.read === false)) fail(`the note went to the build's pins.json, unread: ${JSON.stringify(kept)}`);
+  else console.log('build: Send put the note in the pins.json of the build, unread');
+  if (/changed since/.test(banner.text)) fail('the model file the last cycle made is not said to have changed');
+  // the .glb rewritten by something other than a cycle: the banner says so (the build compares its SHA-256 with the last cycle's)
+  writeFileSync(join(temp, 'models', forma.slug, `${forma.slug}.glb`), Buffer.concat([readFileSync(join(temp, 'models', forma.slug, `${forma.slug}.glb`)), Buffer.from('    ')]));
+  await page.waitForFunction(() => /The model file changed since cycle 2\./.test(document.getElementById('buildBanner').textContent), null, { timeout: 10000 }).catch(() => {});
+  const changed = await page.evaluate(() => document.getElementById('buildBanner').textContent);
+  if (!/The model file changed since cycle 2\./.test(changed)) fail(`a .glb that is not what the last cycle made shows "The model file changed since cycle 2." (${changed})`);
+  else console.log(`build: banner "${changed}"`);
 
   if (errors.length) fail(`console errors:\n  ${errors.join('\n  ')}`); else console.log('console: no errors or warnings');
   await context.close();

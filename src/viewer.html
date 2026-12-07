@@ -28,6 +28,9 @@ textarea { width: 100%; resize: vertical; min-height: 48px; } select { width: 10
 h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 14px 0 6px; }
 #filter { width: 100%; margin-bottom: 8px; } #newModel { width: 100%; margin-bottom: 8px; }
 .draft-step { color: var(--dim); font-size: 11px; margin-left: 6px; }
+/* a model being built in Forma: its pins go to the build */
+.build-banner { margin: 10px 0 0; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 6px; color: var(--text); display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.build-banner b { color: var(--accent); } .build-banner .grow { flex: 1; } .build-banner .build-changed { color: var(--bad); font-weight: 600; }
 .model { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 3px 6px; border-radius: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .model:hover { background: #252a35; } .model.current { background: #33291c; color: var(--accent); }
 .pin { border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin: 8px 0; }
@@ -42,7 +45,7 @@ h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: v
 .job { border-top: 1px solid var(--line); padding: 6px 0; }
 .state { font-size: 11px; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--line); }
 .state.done { color: var(--ok); border-color: var(--ok); } .state.failed, .state.unknown { color: var(--bad); border-color: var(--bad); }
-.state.working, .state.needs-input { color: var(--accent); border-color: var(--accent); }
+.state.working, .state.needs-input, .state.starting { color: var(--accent); border-color: var(--accent); }
 #overlay { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; color: var(--dim); text-align: center; padding: 20px; }
 #overlay > div { pointer-events: auto; max-width: 440px; } #overlay h2 { font-size: 14px; color: var(--text); text-transform: none; letter-spacing: 0; }
 #toolbar { position: absolute; top: 10px; left: 10px; display: flex; gap: 6px; flex-wrap: wrap; max-width: calc(100% - 20px); z-index: 2; } #toolbar select { width: auto; }
@@ -171,11 +174,13 @@ h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: v
       <p><button id="improve" class="primary" disabled title="Sends a job that rebuilds the model, re-measures and repeats until the target, with the workflow chosen below">Improve to target</button> <span id="improveState" class="dim"></span></p>
     </div>
   </div>
+  <div id="buildBanner" class="build-banner" role="status" hidden></div>
   <h2>Pins</h2><div id="pins" class="dim">Open a model, then use 📍 Pin (P).</div>
   <h2>Note</h2><textarea id="note" placeholder="What is wrong overall (optional)"></textarea>
-  <h2>Workflow</h2><select id="workflow"></select>
+  <h2 id="workflowHead">Workflow</h2><select id="workflow"></select>
   <p id="warn" class="bad"></p>
-  <p><button class="primary" id="send" disabled>Send to Claude</button> <span id="sendState" class="dim"></span></p>
+  <p id="agentRow"><label>Agent <select id="agentPick" title="The agent the workbench starts on the job"></select></label> <span id="agentNote" class="dim"></span></p>
+  <p><button class="primary" id="send" disabled>Send to agent</button> <span id="sendState" class="dim"></span></p>
   <h2 id="jobsHead">Jobs</h2><div id="jobs" class="dim">none yet</div>
 </aside>
 <div id="zoom"><img alt="reference image"></div>
@@ -891,7 +896,7 @@ async function openModel(m, { keepCamera = false } = {}) {
   draft = kept || { note: '', workflow: $('workflow').value, pins: [] };
   $('note').value = draft.note || '';
   if (draft.workflow && [...$('workflow').options].some((o) => o.value === draft.workflow && !o.disabled)) $('workflow').value = draft.workflow;
-  rebuildMarkers(); drawPins(); updateSend(); loadRefs(m.path); loadMatch(m.path);
+  rebuildMarkers(); drawPins(); drawBuild(); updateSend(); loadRefs(m.path); loadMatch(m.path);
   const baseStatus = baseStatusText();
   say(maskOnlyMeshes > 0 && !preferredShading ? `${baseStatus} · loading project materials…` : baseStatus);
   const { resolved } = await resolveModelMaterials(model, token);
@@ -1175,35 +1180,98 @@ for (const id of ['mTarget', 'mRounds', 'mPlateau', 'mScore']) $(id).oninput = (
 $('improve').onclick = () => send({ match: true });
 
 // ---- send, and the jobs
+// the agents a job can go to: the ready ones, the default first, then a session the user started themselves. An agent
+// whose writes are not held to the model's folder says so in its name, wherever it can be picked.
+let agentList = [], allAgents = [];   // the ready agents (default first), and every agent (for one that ran a job and is not ready now)
+const agentOption = (a) => el('option', { value: a.id, textContent: `${a.label || a.id}${a.confined ? '' : " — can write outside the model's folder"}` });
+async function loadAgents() {
+  try { allAgents = (await api('/api/agents')).agents; agentList = allAgents.filter((a) => a.ready).sort((a, b) => b.isDefault - a.isDefault); } catch { /* keep the list as it was */ }
+  const pick = $('agentPick'), was = pick.value;
+  pick.replaceChildren(...agentList.map(agentOption), el('option', { value: 'none', textContent: 'A session I started myself' }));
+  if ([...pick.options].some((o) => o.value === was)) pick.value = was;
+  $('agentNote').textContent = agentList.length ? '' : 'No agent is ready: open Agents to connect one.';
+}
 function updateSend() { $('send').disabled = !model || (!draft.pins.length && !draft.note.trim()); }
+
+// ---- a model being built in Forma: while its build is working or waiting, its pins and note go to the build (Build in
+// Forma's pins route), not to a new review job. The builds are asked for with the jobs; none when the plugin is off.
+let builds = [];
+const projectPath = (p) => (!info || !info.models || info.models === '.' ? p : `${info.models}/${p}`);   // the viewer's paths are from its models root
+const liveBuild = () => { if (!modelPath) return null; const dir = projectPath(modelPath).split('/').slice(0, -1).join('/'); return builds.find((b) => (b.state === 'working' || b.state === 'needs-input') && b.dir === dir) || null; };
+// the newest build of this model, when its .glb is no longer what its last cycle made (the plugin compares their SHA-256)
+const changedBuild = () => { if (!modelPath) return null; const dir = projectPath(modelPath).split('/').slice(0, -1).join('/'), b = builds.find((x) => x.dir === dir); return b && Number.isInteger(b.changed) ? b : null; };
+// Build in Forma off or not installed (a 404): asked again only once the workbench's plugins change
+let buildsOff = false;
+try { window.top.nfWorkbench?.on?.('plugins/changed', () => { buildsOff = false; loadBuilds(); }); } catch { /* not in the workbench */ }
+async function loadBuilds() {
+  if (buildsOff) return;
+  try { const r = await fetch('/api/p/nfgames.forma-workflow/builds'); if (r.status === 404) buildsOff = true; builds = r.ok ? await r.json() : []; if (!Array.isArray(builds)) builds = []; } catch { builds = []; }
+  drawBuild();
+}
+let shownBuild;
+function drawBuild() {
+  const b = liveBuild(), c = changedBuild(), key = b || c ? `${b?.id}|${b?.state}|${c?.id}|${c?.changed}` : null;
+  if (key === shownBuild) return;
+  shownBuild = key;
+  const banner = $('buildBanner'); banner.hidden = !b && !c;
+  $('workflowHead').hidden = $('workflow').hidden = $('agentRow').hidden = !!b;
+  $('send').textContent = b ? 'Send to the build' : 'Send to agent';
+  $('send').title = b ? 'Your pins and note go to the build: the agent reads them at its next cycle' : '';
+  if (!b && !c) { banner.replaceChildren(); return; }
+  const which = b || c, open = el('button', { textContent: 'Open its build', title: 'The cycles of the build, beside the references' });
+  open.onclick = () => { try { window.top.nfWorkbench.run('nfgames.forma-workflow/open-build', { id: which.id, name: which.name }); } catch { say('open the workbench to see the build', 'bad'); } };
+  // what is shown is not what the build's last cycle made: said in so many words, so a checkpoint is never judged on it
+  const changed = c ? el('span', { className: 'build-changed', textContent: `The model file changed since cycle ${c.changed}.` }) : null;
+  if (b) banner.replaceChildren(el('b', { textContent: 'Building: pins go to the build' }), el('span', { className: 'dim', textContent: `${b.name} · ${b.state === 'needs-input' ? 'waiting for you' : 'working'} · cycle ${b.cycles} of ${b.max}` }), ...(changed ? [changed] : []), el('span', { className: 'grow' }), open);
+  else banner.replaceChildren(el('b', { textContent: `Built in Forma: ${c.name}` }), changed, el('span', { className: 'grow' }), open);
+}
+async function sendToBuild(b) {
+  const btn = $('send'), said = $('sendState'); btn.disabled = true; said.textContent = 'sending…';
+  const body = { id: b.id, note: draft.note, pins: draft.pins.map((p) => ({ note: p.note, position: p.position, normal: p.normal, mesh: p.mesh, material: p.material, uv: p.uv, camera: p.camera, screenshot: p.screenshot, refs: p.refs })) };
+  const size = JSON.stringify(body).length;
+  if (size > 23.5 * MB) { said.textContent = `too big (${(size / MB).toFixed(1)} MB of 24): remove some reference images`; btn.disabled = false; return; }
+  try {
+    const r = await post('/api/p/nfgames.forma-workflow/build/pins', body);
+    await clearDraft(modelPath);
+    draft = { note: '', workflow: draft.workflow, pins: [] }; $('note').value = '';
+    rebuildMarkers(); drawPins(); updateSend();
+    said.textContent = `sent to the build: ${r.added.length} pin${r.added.length === 1 ? '' : 's'} for its next cycle`;
+  } catch (e) { said.textContent = ''; say(`not sent (your pins are kept): ${e.message}`, 'bad'); btn.disabled = false; updateSend(); loadBuilds(); }
+}
 async function send({ match = false } = {}) {
+  if (!match && liveBuild()) return sendToBuild(liveBuild());
   const btn = $(match ? 'improve' : 'send'), said = $(match ? 'improveState' : 'sendState'); btn.disabled = true; said.textContent = 'sending…';
-  const job = { model: modelPath, note: draft.note, workflow: $('workflow').value, overview: screenshot(), ...(match ? { match: loopSettings() } : {}),
+  const job = { model: modelPath, note: draft.note, workflow: $('workflow').value, overview: screenshot(), agent: $('agentPick').value || 'none', ...(match ? { match: loopSettings() } : {}),
     pins: draft.pins.map((p) => ({ note: p.note, position: p.position, normal: p.normal, mesh: p.mesh, material: p.material, uv: p.uv, camera: p.camera, screenshot: p.screenshot, refs: p.refs })) };
   const size = JSON.stringify(job).length;
   if (size > 23.5 * MB) { said.textContent = `too big (${(size / MB).toFixed(1)} MB of 24): remove some reference images`; btn.disabled = false; return; }
   try {
-    const { id } = await post('/api/review', job);
+    const { id, runId } = await post('/api/review', job);
     sent.set(id, { model: modelPath, positions: draft.pins.map((p) => p.position) });
     await clearDraft(modelPath);
     draft = { note: '', workflow: job.workflow, pins: [] }; $('note').value = '';
     rebuildMarkers(); drawPins(); updateSend();
-    said.textContent = `sent: ${id}`; pollJobs(); drawMatch();
+    said.textContent = runId ? `sent: ${id}, the agent has started` : `sent: ${id}`; pollJobs(); drawMatch();
   } catch (e) { said.textContent = ''; say(`not sent (your pins are kept): ${e.message}`, 'bad'); btn.disabled = false; updateSend(); drawMatch(); }
 }
 async function pollJobs() {
   clearTimeout(pollTimer);
   try {
     const { reviews } = await api('/api/reviews');
-    drawJobs(reviews);
+    drawJobs(reviews); loadBuilds();
     for (const j of reviews) if (sent.has(j.id) && (j.state === 'done' || j.state === 'failed')) { sent.delete(j.id); if (T) rebuildMarkers(); }
   } catch { /* the editor may be restarting: the next poll tries again */ }
   pollTimer = setTimeout(pollJobs, 3000);
 }
 const STOPS = { 'target-reached': 'Target reached', 'out-of-rounds': 'Out of rounds', plateau: 'Stopped: no longer improving', 'held-back': 'Held back by inconsistent references' };
+// the page redraws the jobs every few seconds: not while the user is typing an answer in one, or picking its agent
+const typingAnswer = () => document.activeElement && document.activeElement.closest && document.activeElement.closest('#jobs textarea, #jobs select');
+const answers = new Map(), answerAgents = new Map();   // per job: the answer typed so far, and an agent picked for it (none picked: the one that ran the job)
+const staleText = (pid) => `An agent from before the restart may still be running on this job (pid ${pid}). Clear it first.`;
 function drawJobs(reviews) {
-  const queued = reviews.filter((j) => j.state === 'queued'), oldest = queued.length ? Math.min(...queued.map((j) => Date.parse(j.createdAt))) : null;
-  $('warn').textContent = oldest && Date.now() - oldest > 120000 ? 'No Claude session seems to be watching. In your terminal, say "watch the review inbox". Jobs stay queued until then.' : '';
+  if (typingAnswer()) return;
+  const queued = reviews.filter((j) => j.state === 'queued' && j.agent === 'none'), oldest = queued.length ? Math.min(...queued.map((j) => Date.parse(j.createdAt))) : null;
+  $('warn').textContent = oldest && Date.now() - oldest > 120000 ? 'No session seems to be watching. In your terminal, say "watch the review inbox". Jobs stay queued until then.' : '';
   const box = $('jobs');
   if (!reviews.length) { box.className = 'dim'; box.textContent = 'none yet'; return; }
   box.className = '';
@@ -1216,6 +1284,23 @@ function drawJobs(reviews) {
     }
     if (j.summary) kids.push(el('div', { textContent: j.summary }));
     if (j.question) kids.push(el('div', { className: 'bad', textContent: `Question: ${j.question}` }));
+    // an agent from before a restart may still be working on it: nothing starts on the job until the user clears it (nothing is killed)
+    if (j.staleRun) {
+      const clear = el('button', { textContent: 'Clear', title: 'The agent is gone: forget it and mark the job failed (nothing is stopped)' });
+      clear.onclick = async () => { clear.disabled = true; try { await post('/api/review/clear-run', { id: j.id }); pollJobs(); } catch (e) { say(`not cleared: ${e.message}`, 'bad'); clear.disabled = false; } };
+      kids.push(el('div', { className: 'bad stale-run' }, staleText(j.staleRun.pid), ' ', clear));
+    }
+    if (j.state === 'needs-input') {
+      const ans = el('textarea', { placeholder: 'Your answer', value: answers.get(j.id) || '', oninput: () => answers.set(j.id, ans.value) }), btn = el('button', { textContent: 'Answer', className: 'primary' });
+      // the agent carrying the answer on: the one that ran the job, unless another is picked here
+      // the agent that ran it: the job's, or the default one when the job names none; one that is not ready says so
+      const ranId = j.agent || (allAgents.find((a) => a.isDefault) || {}).id || null, ran = allAgents.find((a) => a.id === ranId), ready = agentList.some((a) => a.id === ranId);
+      const who = el('select', { className: 'answer-agent', title: 'The agent that carries your answer on', onchange: () => { if (who.value) answerAgents.set(j.id, who.value); else answerAgents.delete(j.id); } },
+        el('option', { value: '', textContent: `The agent that ran it${ranId ? ` (${ready ? ran.label || ran.id : `${ranId} (not ready)`})` : ''}${ran && !ran.confined ? " — can write outside the model's folder" : ''}` }), ...agentList.filter((a) => a.id !== ranId).map(agentOption));
+      if ([...who.options].some((o) => o.value === answerAgents.get(j.id))) who.value = answerAgents.get(j.id);
+      btn.onclick = async () => { if (!ans.value.trim()) return; btn.disabled = true; try { await post('/api/review/answer', { id: j.id, answer: ans.value, ...(who.value ? { agent: who.value } : {}) }); answers.delete(j.id); answerAgents.delete(j.id); pollJobs(); } catch (e) { say(`not sent: ${e.message}`, 'bad'); btn.disabled = false; } };
+      kids.push(el('div', {}, ans, who, btn));
+    }
     if (j.state === 'done' && j.modelChanged && j.model === modelPath) kids.push(el('button', { textContent: 'Reload model', onclick: async () => { await listModels(); const m = models.find((x) => x.path === j.model); if (m) { await openModel(m, { keepCamera: true }); } } }));
     return el('div', { className: 'job', title: j.id }, ...kids);
   }));
@@ -1241,7 +1326,7 @@ const want = new URLSearchParams(location.search).get('model'), ends = want ? mo
 const first = want && (models.find((x) => x.path === want) || models.find((x) => x.path === `${info.modelsFolder}/${want}`) || (ends.length === 1 ? ends[0] : null));
 if (want && !first) say(`no such model: ${want}${ends.length > 1 ? ` (${ends.length} models end with it)` : ''}. Pick one on the left.`, 'bad');
 if (first && T) await openModel(first);
-pollJobs();
+loadAgents(); window.addEventListener('focus', loadAgents); pollJobs();
 window.__viewer = {
   get ready() { return !!T; },
   get modelPath() { return modelPath; },

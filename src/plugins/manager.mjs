@@ -17,9 +17,11 @@ const readJson = (f, fallback) => { try { return JSON.parse(readFileSync(f, 'utf
 class FileAnswer { constructor(path, type) { this.path = path; this.type = type; } }
 // what a browser shows but does not run; anything else is sent as bytes to save
 const FILE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.json': 'application/json', '.txt': 'text/plain; charset=utf-8' };
+/** The largest body a plugin's POST route may ask for with { limit } (the server's default is smaller). */
+export const MAX_ROUTE_BODY = 64 * 1024 * 1024;
 const writeJson = (f, v) => { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, `${JSON.stringify(v, null, 2)}\n`); };
 
-export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir, project, jobs, events, providers = new Map(), services = null, agent = null, port = 0, fetchImpl = fetch, log = () => {} }) {
+export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir, project, jobs, events, providers = new Map(), agents = null, services = null, port = 0, fetchImpl = fetch, log = () => {} }) {
   let plugins = [];
   const live = new Map(), failures = new Map();
   const disabledFile = join(stateDir, 'plugins-disabled.json'), settingsFile = join(stateDir, 'plugin-settings.json');
@@ -50,7 +52,6 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
     const own = (fn) => { rec.disposers.push(fn); return { dispose: fn }; };
     const globs = p.manifest.touches?.files || [], programs = p.manifest.touches?.commands || [];
     const outside = (rel) => new Error(`${p.id}: ${rel} is outside the project`);
-    const inbox = () => { if (p.manifest.touches?.agent !== true) throw new Error(`${p.id} did not declare agent in touches`); if (!agent) throw new Error('the agent\'s inbox is not available'); return agent; };
     /** Throws unless `at`, or the nearest thing above it that exists, really is in the project (links followed). */
     const reallyInside = (at, rel) => {
       const root = realpathSync(project.root);
@@ -98,20 +99,16 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
       },
       routes: {
         get: (path, fn) => { rec.routes.set(`GET ${path}`, fn); return own(() => rec.routes.delete(`GET ${path}`)); },
-        post: (path, fn) => { rec.routes.set(`POST ${path}`, fn); return own(() => rec.routes.delete(`POST ${path}`)); },
+        // { limit }: the most bytes this route's JSON body may have (the server's default when not given), up to MAX_ROUTE_BODY
+        post: (path, fn, { limit } = {}) => {
+          if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > MAX_ROUTE_BODY)) throw new Error(`${p.id}: a route's limit is a whole number of bytes from 1 to ${MAX_ROUTE_BODY}`);
+          rec.routes.set(`POST ${path}`, fn); if (limit !== undefined) rec.limits.set(`POST ${path}`, limit);
+          return own(() => { rec.routes.delete(`POST ${path}`); rec.limits.delete(`POST ${path}`); });
+        },
         /** For a route to return: the project file `rel` itself, sent with its type (an image, JSON, text; else as bytes). */
         file: (rel) => new FileAnswer(inProject(rel), FILE_TYPES[extname(String(rel)).toLowerCase()] || 'application/octet-stream'),
       },
       events: { emit: (name, data) => events.emit(`${p.id}/${name}`, data) },
-      /** The agent's inbox (src/inbox.mjs), for a plugin whose manifest says touches.agent: who is watching, a job sent,
-       *  this plugin's own jobs, one withdrawn before a session took it, one stopped after. */
-      agent: {
-        status: () => inbox().status(),
-        send: (job) => inbox().send({ ...job, by: p.id }),
-        jobs: () => inbox().jobs(p.id),
-        withdraw: (id) => inbox().withdraw(id, p.id),
-        stop: (id, why) => inbox().stop(id, p.id, why),
-      },
       services: {
         provide: (service, action, fn) => {
           const k = `${p.id}/${service}/${action}`;
@@ -140,6 +137,25 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
           if (!svc) return false;
           const found = svc.list().find((s) => s.key === `${p.id}/${service}`);
           return !!(found && found.connected);
+        },
+      },
+      agents: agents && {
+        list: () => agents.list(), defaultAgent: () => agents.defaultAgent(), stop: (runId) => agents.stop(runId),
+        onExit: (fn) => own(agents.onExit(fn)),   // undone when the plugin is unloaded; returns { dispose }
+        running: () => agents.running().filter((r) => rec.runs.has(r.runId)),   // this plugin's own live runs
+        touch: (runId) => agents.touch(runId),   // marks a run as active (it is waiting on the workbench), so the idle limit does not stop it
+        // { pid } of a live agent in `jobDir` that is not one of this plugin's runs (one from before a restart, named in its
+        // run.json, or a run launched before this plugin was loaded again), else null; a run.json whose process is gone is not one
+        staleRun: (jobDir) => { const key = (d) => { const r = resolve(String(d)); return process.platform === 'win32' ? r.toLowerCase() : r; };
+          const other = agents.running().find((r) => !rec.runs.has(r.runId) && key(r.jobDir) === key(jobDir));
+          return other ? { pid: other.pid } : (agents.staleRun?.(jobDir) ?? null); },
+        // a run may only work in a job folder of the project's reviews folder (resolved; the boundary is a path separator)
+        launch: async (opts = {}) => {
+          const norm = (x) => { const r = resolve(String(x)); return process.platform === 'win32' ? r.toLowerCase() : r; }, top = norm(project.reviewsDir), dir = typeof opts.jobDir === 'string' && opts.jobDir ? norm(opts.jobDir) : null;
+          if (!dir || !(dir.startsWith(top.endsWith(sep) ? top : top + sep))) throw Object.assign(new Error(`${p.id}: a job folder must be inside the reviews folder`), { code: 400 });
+          const started = await agents.launch({ ...opts, label: opts.label || p.id }); rec.runs.add(started.runId);
+          const off = agents.onExit(({ runId }) => { if (runId === started.runId) { rec.runs.delete(runId); off(); } });
+          return started;
         },
       },
       server: { port },
@@ -183,7 +199,7 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
     const p = find(id);
     if (!usable(p)) throw Object.assign(new Error(`${id} cannot be activated (${p ? stateOf(p) : 'unknown'})`), { code: 409 });
     if (live.has(id)) return live.get(id);
-    const rec = { disposers: [], routes: new Map(), hooks: new Map(), deactivate: null };
+    const rec = { disposers: [], routes: new Map(), limits: new Map(), hooks: new Map(), deactivate: null, runs: new Set() };   // runs: the ids of the agent runs it launched, while they live; limits: a POST route's body limit, when it set one
     live.set(id, rec);
     if (p.manifest.server) {
       try {
@@ -209,14 +225,15 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
   async function fire(...names) {
     for (const p of plugins) if (usable(p) && !live.has(p.id) && (p.manifest.activation || []).some((e) => names.includes(e))) { try { await activate(p.id); } catch { /* recorded as failed */ } }
   }
-  /** /api/p/<id>/<rest>: activates the plugin if needed ("onRoute") and calls its handler with { query, body }. */
+  /** /api/p/<id>/<rest>: activates the plugin if needed ("onRoute") and calls its handler with { query, body }. `body(limit)`
+   *  reads the request's JSON: with the route's own limit when it set one, else the server's default. */
   async function route(id, method, rest, req, res, body) {
     const p = find(id);
     if (!usable(p)) return { status: 404, body: { error: 'no such plugin, or it is not on' } };
     try { await activate(id); } catch (e) { return { status: 500, body: { error: e.message } }; }
     const fn = live.get(id)?.routes.get(`${method} /${rest}`);
     if (!fn) return { status: 404, body: { error: 'not here' } };
-    const query = Object.fromEntries(new URL(req.url, 'http://x').searchParams), payload = method === 'POST' ? await body() : undefined;
+    const query = Object.fromEntries(new URL(req.url, 'http://x').searchParams), payload = method === 'POST' ? await body(live.get(id)?.limits.get(`${method} /${rest}`)) : undefined;
     try {
       const answer = await fn({ query, body: payload });
       if (answer instanceof FileAnswer) { let isFile = false; try { isFile = statSync(answer.path).isFile(); } catch { /* not there */ } return isFile ? { status: 200, file: { path: answer.path, type: answer.type } } : { status: 404, body: { error: 'not here' } }; }
@@ -243,6 +260,8 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
   function trust(id) { const p = find(id); if (!p || !p.manifest) throw Object.assign(new Error('no such plugin'), { code: 404 }); trustPlugin(stateDir, p); failures.delete(id); events.emit('plugins/changed', { id, state: stateOf(p) }); }
   async function reload(id) { await deactivate(id); failures.delete(id); refresh(); return activate(id); }
   async function close() { for (const id of [...live.keys()]) await deactivate(id); }
+  /** The live agent runs the loaded plugins launched: [{ plugin, runId }]. */
+  const liveRuns = () => { const now = new Set(agents ? agents.running().map((r) => r.runId) : []); return [...live].flatMap(([plugin, rec]) => [...rec.runs].filter((runId) => now.has(runId)).map((runId) => ({ plugin, runId }))); };
   /** The file for /p/<id>/<rest>: inside the plugin's own folder (real paths compared), no hidden parts, only for a usable plugin. */
   function asset(id, rest) {
     const p = find(id);
@@ -273,5 +292,5 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
     return getSettings(id);
   }
   refresh();
-  return { refresh, list, activate, deactivate, fire, route, runHook, setEnabled, trust, reload, close, asset, getSettings, setSetting, get plugins() { return plugins; } };
+  return { refresh, list, activate, deactivate, fire, route, runHook, setEnabled, trust, reload, close, liveRuns, asset, getSettings, setSetting, get plugins() { return plugins; } };
 }

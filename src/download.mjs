@@ -4,7 +4,7 @@
 // and only under that folder. The one program ever started is macOS's own hdiutil, to open a disk image.
 import { gunzipSync, inflateRawSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { mkdirSync, writeFileSync, rmSync, renameSync, readdirSync, cpSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
@@ -117,7 +117,7 @@ export function unzip(buffer, dir, { limit = 1000 * MB } = {}) {
  *  AppImage is); or 'dmg', a Mac disk image, whose apps are copied out (hdiutil attaches it read-only where nothing
  *  shows it, and it is always let go of). `check(folder)` and a failure are as for fetchRepo. */
 export async function fetchRelease({ repo, tag, asset, dir, unpack = 'zip', sha256 = null, fetchImpl = fetch, limit = 200 * MB, now = Date.now(), check = null, platform = process.platform,
-  run = (program, args) => execFileSync(program, args, { stdio: 'pipe', timeout: 120000 }) }) {
+  run = (program, args) => new Promise((done, no) => { execFile(program, args, { timeout: 120000 }, (e, out, err) => (e ? no(Object.assign(e, { stderr: err })) : done(out))); }) }) {
   const word = '[A-Za-z0-9][A-Za-z0-9_.-]*', plain = (v) => typeof v === 'string' && new RegExp(`^${word}$`).test(v) && !v.includes('..');
   if (typeof repo !== 'string' || !new RegExp(`^${word}/${word}$`).test(repo) || repo.includes('..')) refuse('repository: owner/repository on GitHub');
   if (!plain(tag)) refuse('tag: the name of a release');
@@ -139,13 +139,13 @@ export async function fetchRelease({ repo, tag, asset, dir, unpack = 'zip', sha2
       mkdirSync(mount, { recursive: true }); mkdirSync(tmp, { recursive: true }); writeFileSync(image, bytes);
       let attached = false;
       try {
-        try { run('/usr/bin/hdiutil', ['attach', '-nobrowse', '-readonly', '-noautoopen', '-noverify', '-mountpoint', mount, image]); attached = true; }
+        try { await run('/usr/bin/hdiutil', ['attach', '-nobrowse', '-readonly', '-noautoopen', '-noverify', '-mountpoint', mount, image]); attached = true; }
         catch (e) { throw new Error(`${asset} could not be opened: ${String(e.stderr || e.message).trim().split('\n').pop()}`); }
         const apps = readdirSync(mount, { withFileTypes: true }).filter((e) => e.isDirectory() && e.name.endsWith('.app'));
         if (!apps.length) throw new Error(`${asset} was not installed: there is no app in it`);
         for (const app of apps) cpSync(join(mount, app.name), join(tmp, app.name), { recursive: true, verbatimSymlinks: true });
         files = apps.length;
-      } finally { if (attached) { try { run('/usr/bin/hdiutil', ['detach', mount, '-force']); } catch { /* it is let go of when the computer restarts */ } } }
+      } finally { if (attached) { try { await run('/usr/bin/hdiutil', ['detach', mount, '-force']); } catch { /* it is let go of when the computer restarts */ } } }
     }
     writeFileSync(join(tmp, '.download.json'), `${JSON.stringify({ repo, tag, asset, sha256: got, at: new Date(now).toISOString() }, null, 2)}\n`);
     if (check) await check(tmp);

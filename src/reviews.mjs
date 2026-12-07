@@ -4,10 +4,10 @@
 // renamed into place, so a watcher never sees half of one.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { IMAGE_SIGNATURES as SIGNATURES, modelRefs } from './models.mjs';
 import { VIEWS, createMatcher, normaliseLoop } from './match.mjs';
-import { STOP_REASONS, roundOf } from './matchloop.mjs';
+import { STOP_REASONS, roundOf, writeStatus } from './matchloop.mjs';
 
 export const LIMITS = { body: 24 * 1024 * 1024, image: 6 * 1024 * 1024, pins: 40, refs: 4, note: 20000, name: 200 };
 export const STATES = ['working', 'needs-input', 'done', 'failed'];
@@ -81,6 +81,30 @@ const vec = (v, n) => Array.isArray(v) && v.length === n && v.every((x) => typeo
 const text = (v, max, what) => { if (v === undefined || v === null) return ''; if (typeof v !== 'string' || v.length > max) bad(`${what}: text of at most ${max} characters`); return v; };
 const label = (v, what) => (v === undefined || v === null || v === '' ? null : text(v, LIMITS.name, what));
 
+/** The viewer's pins, checked (at most LIMITS.pins; each a point, a normal, a camera, a screenshot and up to LIMITS.refs
+ *  reference images, all images by their bytes): { pins, files }. Pins are numbered from `from` + 1, and `files` are the
+ *  [name, bytes] to write beside them (pin-<n>.<ext>, pin-<n>-ref-<j>.<ext>). Throws (code 400) on a bad pin. */
+export function checkPins(pins, { from = 0 } = {}) {
+  if (!Array.isArray(pins)) bad('pins: a list');
+  if (pins.length > LIMITS.pins) bad(`at most ${LIMITS.pins} pins`);
+  const files = [];
+  const clean = pins.map((p, i) => {
+    const n = from + i + 1, w = `pin ${n}`;
+    if (!p || typeof p !== 'object') bad(`${w}: not a pin`);
+    if (!vec(p.position, 3) || !vec(p.normal, 3)) bad(`${w}: position and normal are three numbers each`);
+    if (p.uv !== null && p.uv !== undefined && !vec(p.uv, 2)) bad(`${w}: uv is two numbers`);
+    const cam = p.camera;
+    if (!cam || !vec(cam.position, 3) || !vec(cam.target, 3) || typeof cam.fov !== 'number' || !Number.isFinite(cam.fov)) bad(`${w}: camera needs position, target and fov`);
+    const shot = imageFromDataUrl(p.screenshot, `${w} screenshot`);
+    files.push([`pin-${n}.${shot.ext}`, shot.bytes]);
+    const refs = p.refs === undefined ? [] : Array.isArray(p.refs) ? p.refs : bad(`${w}: refs is a list`);
+    if (refs.length > LIMITS.refs) bad(`${w}: at most ${LIMITS.refs} reference images`);
+    const refNames = refs.map((r, j) => { const img = imageFromDataUrl(r, `${w} reference ${j + 1}`), name = `pin-${n}-ref-${j + 1}.${img.ext}`; files.push([name, img.bytes]); return name; });
+    return { n, note: text(p.note, LIMITS.note, `${w} note`), position: p.position, normal: p.normal, mesh: label(p.mesh, `${w} mesh`), material: label(p.material, `${w} material`), uv: p.uv ?? null, camera: { position: cam.position, target: cam.target, fov: cam.fov }, screenshot: `pin-${n}.${shot.ext}`, refs: refNames };
+  });
+  return { pins: clean, files };
+}
+
 /** A folder-safe name for a model file: "Light Cruiser_v2.glb" → "light-cruiser-v2". */
 export const slug = (file) => basename(String(file)).replace(/\.(glb|fbx)$/i, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'model';
 
@@ -91,7 +115,7 @@ export function jobId(reviewsDir, model, now = new Date()) {
 }
 
 /** Checks a job from the page and writes it under project.reviewsDir. Returns { id }. Throws (code 400) on a bad job. */
-export function createReview(project, job, { now = new Date(), matcher = null } = {}) {
+export function createReview(project, job, { now = new Date(), matcher = null, agent = null } = {}) {
   if (!job || typeof job !== 'object') bad('not a job');
   if (!project.assetsDir) bad('this project has no models folder (the config\'s "models")');
   const asset = project.resolveAsset(job.model);
@@ -113,21 +137,7 @@ export function createReview(project, job, { now = new Date(), matcher = null } 
     if (!scored) bad('measure the model against its references first (Match, Measure): a loop starts from its current scores');
   }
 
-  const files = [];
-  const cleanPins = pins.map((p, i) => {
-    const n = i + 1, w = `pin ${n}`;
-    if (!p || typeof p !== 'object') bad(`${w}: not a pin`);
-    if (!vec(p.position, 3) || !vec(p.normal, 3)) bad(`${w}: position and normal are three numbers each`);
-    if (p.uv !== null && p.uv !== undefined && !vec(p.uv, 2)) bad(`${w}: uv is two numbers`);
-    const cam = p.camera;
-    if (!cam || !vec(cam.position, 3) || !vec(cam.target, 3) || typeof cam.fov !== 'number' || !Number.isFinite(cam.fov)) bad(`${w}: camera needs position, target and fov`);
-    const shot = imageFromDataUrl(p.screenshot, `${w} screenshot`);
-    files.push([`pin-${n}.${shot.ext}`, shot.bytes]);
-    const refs = p.refs === undefined ? [] : Array.isArray(p.refs) ? p.refs : bad(`${w}: refs is a list`);
-    if (refs.length > LIMITS.refs) bad(`${w}: at most ${LIMITS.refs} reference images`);
-    const refNames = refs.map((r, j) => { const img = imageFromDataUrl(r, `${w} reference ${j + 1}`), name = `pin-${n}-ref-${j + 1}.${img.ext}`; files.push([name, img.bytes]); return name; });
-    return { n, note: text(p.note, LIMITS.note, `${w} note`), position: p.position, normal: p.normal, mesh: label(p.mesh, `${w} mesh`), material: label(p.material, `${w} material`), uv: p.uv ?? null, camera: { position: cam.position, target: cam.target, fov: cam.fov }, screenshot: `pin-${n}.${shot.ext}`, refs: refNames };
-  });
+  const { pins: cleanPins, files } = checkPins(pins);
   let match = null;
   if (loop) {
     const overlays = {};
@@ -147,7 +157,7 @@ export function createReview(project, job, { now = new Date(), matcher = null } 
   mkdirSync(project.reviewsDir, { recursive: true });
   const id = jobId(project.reviewsDir, modelPath, now), dir = join(project.reviewsDir, id), tmp = `${dir}.tmp`;
   const record = {
-    id, createdAt: now.toISOString(),
+    id, createdAt: now.toISOString(), agent,   // the agent id the workbench starts on it, 'none' when a session the user started will pick it up (null: written by a caller that starts nothing)
     model: { path: modelPath, file: project.rel(modelFile), sha256: createHash('sha256').update(readFileSync(modelFile)).digest('hex'), size: st.size, mtime: Math.round(st.mtimeMs) },
     note, workflow: { id: workflow.id, label: workflow.label, instructions }, references, overview, pins: cleanPins, match,
   };
@@ -164,17 +174,21 @@ export function createReview(project, job, { now = new Date(), matcher = null } 
 const readJsonOr = (file, fallback) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return fallback; } };
 
 /** The finished job folders (no .tmp ones), newest first. */
-export const jobDirs = (reviewsDir) => (existsSync(reviewsDir)
+const jobDirs = (reviewsDir) => (existsSync(reviewsDir)
   ? readdirSync(reviewsDir, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.endsWith('.tmp') && !e.name.startsWith('.') && existsSync(join(reviewsDir, e.name, 'job.json'))).map((e) => e.name).sort().reverse()
   : []);
 
-/** The jobs for the page, newest first: what was asked, and how far a session has got. */
-export function listReviews(project, { limit = 50 } = {}) {
-  return jobDirs(project.reviewsDir).slice(0, limit).map((id) => {
+/** Jobs that live in the reviews folder but are not review jobs: a Forma build and an engine setup run have their own pages. */
+const NOT_REVIEWS = ['forma-build', 'setup'];
+/** The jobs for the page, newest first: what was asked, and how far a session has got. `staleRun(dir)` names an agent from before a restart ({ pid }), or null. */
+export function listReviews(project, { limit = 50, staleRun = () => null } = {}) {
+  const isReview = (id) => !NOT_REVIEWS.includes(readJsonOr(join(project.reviewsDir, id, 'job.json'), null)?.kind);
+  return jobDirs(project.reviewsDir).filter(isReview).slice(0, limit).map((id) => {
     const dir = join(project.reviewsDir, id), job = readJsonOr(join(dir, 'job.json'), null);
     if (!job) return { id, state: 'unknown', summary: 'job.json cannot be read', pins: 0, changedFiles: [], modelChanged: false };
     const hasStatus = existsSync(join(dir, 'status.json')), status = hasStatus ? readJsonOr(join(dir, 'status.json'), null) : null;
-    const state = !hasStatus ? 'queued' : status && STATES.includes(status.state) ? status.state : 'unknown';
+    // no status.json yet: "starting" when the workbench started an agent on it, "queued" while it waits for a watching session
+    const state = !hasStatus ? (typeof job.agent === 'string' && job.agent !== 'none' ? 'starting' : 'queued') : status && STATES.includes(status.state) ? status.state : 'unknown';
     const asset = project.resolveAsset(job.model && job.model.path), file = asset && asset.file;   // a job from before names its model from the models folder
     let modelChanged = false;
     if (file) { try { const s = statSync(file); modelChanged = Math.round(s.mtimeMs) !== job.model.mtime || s.size !== job.model.size; } catch { /* model gone */ } }
@@ -186,14 +200,12 @@ export function listReviews(project, { limit = 50 } = {}) {
       round: num(r.round), mean: r.mean, means: r.means && typeof r.means === 'object' ? r.means : null, scores: r.scores && typeof r.scores === 'object' ? r.scores : {},
       changed: Array.isArray(r.changed) ? r.changed.filter((f) => typeof f === 'string').slice(0, 20) : [], note: typeof r.note === 'string' ? r.note : '', flagged: Array.isArray(r.flagged) ? r.flagged : [],
       unchanged: r.unchanged === true, seconds: num(r.seconds), cost: num(r.cost), drift: Array.isArray(r.drift) ? r.drift.filter((t) => typeof t === 'string').slice(0, 10) : [] })) : [];
-    // a job a plugin sent (inbox.mjs) has a kind and a title, and no model; its session says which step it is on
     return {
-      id, createdAt: job.createdAt, kind: typeof job.kind === 'string' ? job.kind : 'review', title: typeof job.title === 'string' ? job.title : '',
-      model: (asset ? asset.path : job.model && job.model.path) || null, note: job.note, workflow: job.workflow && job.workflow.label, pins: (job.pins || []).length,
-      step: str('step'), build: status && status.build && typeof status.build === 'object' ? status.build : null,
-      state, summary: str('summary'), question: str('question'), updatedAt: str('updatedAt') || null,
+      id, createdAt: job.createdAt, model: asset ? asset.path : job.model && job.model.path, note: job.note, workflow: job.workflow && job.workflow.label, pins: (job.pins || []).length,
+      agent: typeof job.agent === 'string' ? job.agent : null, state, summary: str('summary'), question: str('question'), updatedAt: str('updatedAt') || null,
       match: loop, rounds, stopReason: STOP_REASONS.includes(str('stopReason')) ? str('stopReason') : '', stopDetail: str('stopDetail'),
       changedFiles: status && Array.isArray(status.changedFiles) ? status.changedFiles.filter((f) => typeof f === 'string') : [], modelChanged,
+      ...(() => { const s = staleRun(dir); return s ? { staleRun: { pid: s.pid } } : {}; })(),
     };
   });
 }
@@ -204,7 +216,61 @@ export function newJobs(reviewsDir, seen) {
   for (const id of jobDirs(reviewsDir).reverse()) {
     if (seen.has(id)) continue;
     seen.add(id);
+    const job = readJsonOr(join(reviewsDir, id, 'job.json'), null);
+    if (job && typeof job.agent === 'string' && job.agent !== 'none') continue;   // the workbench started an agent on it
     if (!existsSync(join(reviewsDir, id, 'status.json'))) out.push(id);
+  }
+  return out;
+}
+
+/** What an agent the workbench starts is told: the job's folder, the workflow's words, the model-review skill and how to report. The workflow's words come from this project's own config, by the id job.json names; every other field of job.json (a folder an agent can write to) is data and is not repeated here. 400 when the id is unknown. */
+export function briefFor(project, id) {
+  const dir = join(project.reviewsDir, id), job = JSON.parse(readFileSync(join(dir, 'job.json'), 'utf8'));
+  const workflow = project.reviewWorkflows.find((w) => job.workflow && w.id === job.workflow.id);
+  if (!workflow) bad('this job names a workflow the project does not have');
+  const root = project.ctx.editorRoot, skill = readFileSync(join(root, 'skills', 'model-review', 'SKILL.md'), 'utf8');
+  const loop = job.match && typeof job.match === 'object' && !Array.isArray(job.match) ? { ...normaliseLoop(job.match), views: VIEWS.filter((v) => Array.isArray(job.match.views) && job.match.views.includes(v)), cli: `node "${join(root, 'bin', 'match.mjs')}"` } : null;
+  const words = [workflow.instructions, workflow.instructionsFile && existsSync(workflow.instructionsFile) ? readFileSync(workflow.instructionsFile, 'utf8') : '', loop ? loopText(loop, id, project.root, workflow.id) : ''].filter(Boolean).join('\n\n');
+  return [`You are handling the workbench job in ${dir}. Read job.json there first.`, words, skill,
+    `The editor's scripts are in ${root}: run them by that path (node "${join(root, 'bin', 'match.mjs')}"), you cannot write there.`,
+    'Report by writing status.json in the job folder as the skill says. The workbench started you; when the job is done, failed or needs the user, write status.json and exit.'].filter(Boolean).join('\n\n');
+}
+
+/** A run ended (or its process is gone): a job still `working`, or with no status.json, becomes `failed` with `summary`; its other fields stay. Returns whether it changed. */
+export function failUnfinished(dir, summary, now = new Date()) {
+  const status = readJsonOr(join(dir, 'status.json'), null);
+  if (status && status.state !== 'working') return false;
+  writeStatus(dir, { ...(status || { changedFiles: [] }), state: 'failed', summary, updatedAt: now.toISOString() });
+  return true;
+}
+const span = (ms) => (ms >= 60000 ? `${Math.round(ms / 60000)} minute${Math.round(ms / 60000) === 1 ? '' : 's'}` : `${Math.round(ms / 1000)} seconds`);
+/** Why a run ended, in plain words. */
+const WHY = { idle: ({ idleMs = 20 * 60 * 1000 }) => `it stopped responding for ${span(idleMs)}`, stopped: () => 'you stopped it', exit: ({ code }) => `it exited${code === null || code === undefined ? '' : ` (code ${code})`}`,
+  restart: () => 'the workbench restarted while it ran', closed: () => 'the workbench was closed while it ran' };
+/** A failed job's summary: why the agent stopped, then its last readable lines (the last 10, or the last 2,000 characters of them, whichever is shorter). */
+export function stoppedSummary({ reason, code = null, lastLines = [], idleMs } = {}) {
+  const why = (Object.hasOwn(WHY, reason) ? WHY[reason] : () => String(reason))({ code, idleMs }), lines = lastLines.slice(-10).join('\n');
+  return `The agent stopped before finishing: ${why}.${lines ? `\nIts last lines:\n${lines.length > 2000 ? lines.slice(-2000) : lines}` : ''}`;
+}
+
+/** Whether `dir` is a folder inside `parent` (resolved; case-insensitive on win32). */
+export function isInside(dir, parent) {
+  const f = (p) => { const r = resolve(p); return process.platform === 'win32' ? r.toLowerCase() : r; }, d = f(dir), p = f(parent);
+  return d !== p && d.startsWith(p.endsWith(sep) ? p : p + sep);
+}
+
+const alive = (pid) => { if (!Number.isInteger(pid) || pid <= 0) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+/** On start: a job folder whose run.json names a process that is gone had its agent die with the workbench. The stale run.json is removed; an unfinished job is failed. Returns the ids failed.
+ *  A run.json whose process is alive is left alone, and that process is not killed (its pid may have been reused): the page shows it as staleRun, and the user clears it. */
+export function reconcileRuns(reviewsDir, now = new Date()) {
+  const out = [];
+  for (const id of jobDirs(reviewsDir)) {
+    const dir = join(reviewsDir, id), file = join(dir, 'run.json');
+    if (!existsSync(file)) continue;
+    const run = readJsonOr(file, null);
+    if (run && alive(run.pid)) continue;
+    rmSync(file, { force: true });
+    if (failUnfinished(dir, stoppedSummary({ reason: 'restart' }), now)) out.push(id);
   }
   return out;
 }

@@ -1,8 +1,9 @@
 // The match loop's side of a review job: the editor's own scorer measures every round, and writes the rounds into the job's
 // status.json. The session that handles the job never judges its own result: it runs `bin/match.mjs round`, which scores the
 // model as it is now, records the round and says whether to go on (match.mjs `decide`).
-import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { writeSafely } from './requests.mjs';
 import { VIEWS, decide, drift } from './match.mjs';
 
 const bad = (text, code = 400) => { throw Object.assign(new Error(text), { code }); };
@@ -19,11 +20,8 @@ export function openJob(project, id) {
   try { status = JSON.parse(readFileSync(join(dir, 'status.json'), 'utf8')); } catch { /* none yet */ }
   return { dir, job, status };
 }
-/** status.json is written to a temporary file and renamed, so the page never reads half of it. */
-export function writeStatus(dir, status) {
-  const file = join(dir, 'status.json'), tmp = `${file}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(status, null, 2)}\n`); renameSync(tmp, file);
-}
+/** status.json is written to a new temporary file (random name, exclusive) and renamed, so the page never reads half of it and nothing is written through a link an agent left in its job folder. */
+export function writeStatus(dir, status) { writeSafely(join(dir, 'status.json'), `${JSON.stringify(status, null, 2)}\n`); }
 const now = () => new Date().toISOString();
 const requireLoop = (job) => { if (!job.match || !job.match.baseline) bad('this job has no match loop (it was sent without a target)'); return job.match; };
 

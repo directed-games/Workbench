@@ -1,7 +1,6 @@
 // The New model screen: ① Concept (describe it, generate candidates, pick one), ② Views (one image per side, made
-// from the approved concept), ③ Model (what the step needs, and the 3D model made from the approved views).
-// The model is made one of two ways, chosen per draft (Made by): by the model service, ComfyUI and Blender on this
-// computer; or built in code by the user's agent with img2threejs, as a build job sent to its inbox and followed here.
+// from the approved concept), ③ Model, two ways from the approved views: Build in Forma first (an agent builds it cycle by
+// cycle, build-card.js), then Generate with ComfyUI (the model service: ComfyUI and Blender on this computer).
 // What a way lacks and the editor can fetch has a Get it button beside it: nobody is sent to Settings for it.
 // The concept and the views can also be the user's own pictures, with nothing generated: a whole set at once in
 // step ① (Use your own images: say what each one shows, and it goes on to the step the set reaches), or one view's
@@ -11,9 +10,10 @@ import { h, toast, confirmDialog } from '/shell/ui.js';
 import { shrink, toPng } from './shrink.js';
 import { openLarge } from './large.js';
 import { notesPanel } from './notes.js';
+import { createBuildCard } from './build-card.js';
 import { ROLES, guessRole, planOwn } from './own-set.js';
 
-const SERVICE = 'nfgames.codex-image/image', MODEL = 'nfgames.comfy-model/model', CODE = 'nfgames.code-model/model', OPEN = ['queued', 'working', 'needs-input'], BLENDER = 'https://www.blender.org/download/', AUTOREMESHER = 'https://github.com/huxingyi/autoremesher/releases', ALL_VIEWS = ['front', 'back', 'left', 'right', 'three-quarter', 'top', 'bottom'];
+const SERVICE = 'nfgames.codex-image/image', MODEL = 'nfgames.comfy-model/model', BLENDER = 'https://www.blender.org/download/', AUTOREMESHER = 'https://github.com/huxingyi/autoremesher/releases', ALL_VIEWS = ['front', 'back', 'left', 'right', 'three-quarter', 'top', 'bottom'];
 const STEPS = [['concept', '① Concept'], ['views', '② Views'], ['model', '③ Model']];
 const post = (body) => ({ method: 'POST', body: JSON.stringify(body) });
 
@@ -22,11 +22,11 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
   let draft = null, prompts = {}, step = 'concept', connected = true, gone = false;
   const form = { name: '', description: '', style: '', count: 4, prompt: {}, viewCount: {}, length: '', faces: 60000, ultrashape: true, cleanup: false, quads: 12000 };   // what is typed, kept across redraws
   let made = { views: [], missing: [] };   // what a model would be made from now, as the server sees the draft
-  let needs = null, checking = false, quietly = false, modelRun = { state: 'idle' }, elsewhere = null, viewsCheck = null;   // step 3: what it needs; this tab's run; a run this tab did not start; the views check ({ state, result, error })
+  let needs = null, checking = false, modelRun = { state: 'idle' }, elsewhere = null, viewsCheck = null;   // step 3: what it needs; this tab's run; a run this tab did not start; the views check ({ state, result, error })
   const running = new Set(), notes = {};   // steps generating in this tab; what went wrong, per step
   let closeLarge = null;   // the large view, while one is open
+  let forma = null;        // step 3's Build in Forma card, made when the step is first shown
   let installing = null, installNote = null;   // step 3's Get it: what is being downloaded now; what went wrong with the last ({ what, text })
-  let reviews = null, built, buildNote = null, buildBusy = false, settling = false;   // the build job: what the inbox says; the last built model's status (undefined: not looked for yet); how the last job ended; a send or a stop under way
   let ownSet = null;   // step 1's own pictures, while its list is open: { items: [{ src, name, role, file | ref }], busy, error }
 
   // ---- talking to the server
@@ -54,7 +54,6 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
   const revise = (where, image, sent) => { const going = run(where, () => call('/draft/revise', { step: where, image, ...sent })); if (closeLarge) closeLarge(); return going; };
   async function run(where, start) {
     if (running.has(where)) return;
-    if (where !== 'concept' && !(await freeViews().catch(() => true))) return;
     running.add(where); delete notes[where]; draw();
     try {
       // the editor is busy (a map's Apply, another generation): say so, and start nothing
@@ -102,7 +101,7 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
   /** The user's own picture as a view's image: a round of one, picked. Nothing is generated. */
   async function useOwn(where, file) {
     if (!file) return;
-    try { delete notes[where]; if (await freeViews()) await call('/draft/own', { step: where, data: await toPng(file) }); } catch (e) { notes[where] = e.message; }
+    try { delete notes[where]; await call('/draft/own', { step: where, data: await toPng(file) }); } catch (e) { notes[where] = e.message; }
     draw();
   }
   // ---- the user's own pictures as a set (step 1)
@@ -170,101 +169,23 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
   }
   // ---- step 3: the model
   /** Asks the model service what it has and what it lacks. It never throws: a service that is off is one more thing missing. */
-  async function checkModel({ quiet = false } = {}) {
-    if (checking || quietly) return;
-    if (quiet) quietly = true; else { checking = true; draw(); }
-    const m = maker(); let got;
-    try { got = await api.services.call(svc(), 'status', m === 'code' ? {} : { ultrashape: form.ultrashape, cleanup: form.cleanup }); }
-    catch (e) { got = { ready: false, queue: null, setup: null, checks: [{ id: 'service', ok: false, text: `The model service did not answer: ${e.message}`, help: `See Plugins: "${m === 'code' ? '3D model built in code (img2threejs)' : '3D model generation (ComfyUI)'}" must be on.` }] }; }
-    checking = false; quietly = false;
+  async function checkModel() {
+    if (checking) return;
+    checking = true; draw();
+    let got;
+    try { got = await api.services.call(MODEL, 'status', { ultrashape: form.ultrashape, cleanup: form.cleanup }); }
+    catch (e) { got = { ready: false, queue: null, setup: null, checks: [{ id: 'service', ok: false, text: `The model service did not answer: ${e.message}`, help: 'See Plugins: "3D model generation (ComfyUI)" must be on.' }] }; }
+    checking = false;
     if (gone) return;
-    if (m !== maker()) { needs = null; return checkModel(); }   // the way was changed while this was asked
-    const same = quiet && JSON.stringify(got) === JSON.stringify(needs);
-    needs = got; if (!same) draw();
+    needs = got; draw();
   }
-  /** How this draft's model is made, and that way's service. */
-  const maker = () => (draft && draft.maker === 'code' ? 'code' : 'comfy'), svc = () => (maker() === 'code' ? CODE : MODEL);
-  async function setMakerTo(m) {
-    if (m === maker()) return;
-    try { await call('/draft/maker', { maker: m }); } catch (e) { toast(e.message, 'error'); }
-    needs = null; installNote = null; draw();
-  }
-  /** Get it: the way's service downloads what it lacks and names it in its own setting, then says what it needs now. */
+  /** Get it: the model service downloads what it lacks and names it in its own setting, then says what it needs now. */
   async function install(what) {
     if (installing) return;
     installing = what; installNote = null; draw();
-    const m = maker();
-    try { const got = await api.services.call(svc(), 'install', { what, ultrashape: form.ultrashape, cleanup: form.cleanup }); if (m === maker()) needs = got; }
+    try { needs = await api.services.call(MODEL, 'install', { what, ultrashape: form.ultrashape, cleanup: form.cleanup }); }
     catch (e) { installNote = { what, text: e.message }; }
     installing = null; if (!gone) draw();
-  }
-  // ---- step 3, built in code: the job in the agent's inbox
-  const jobOf = () => (draft && draft.build && reviews ? reviews.find((r) => r.id === draft.build.job) || null : null);
-  async function readReviews() { try { reviews = (await (await fetch('/api/reviews')).json()).reviews || []; } catch { /* next time */ } }
-  /** What the inbox says of this draft's job, and the end of one that is over: a done job's model is recorded with the
-   *  draft, and either way the draft is free again. With no job, the last model the agent built for it is looked up once. */
-  async function followBuild() {
-    if (gone || !draft || settling) return;
-    settling = true;
-    try {
-      const before = JSON.stringify([jobOf(), built, buildNote, draft.build]);
-      await readReviews();
-      if (!reviews || gone) return;
-      if (!draft.build) { const path = `models/${draft.slug}/${draft.slug}.glb`, last = draft.model && draft.model.path === path ? reviews.find((r) => r.kind === 'build' && r.state === 'done' && r.build && r.build.model === path) : null; built = last ? last.build : null; }
-      else {
-        const job = jobOf();
-        if (!job || !(OPEN.includes(job.state) || job.state === 'unknown')) {   // a status that cannot be read just now is asked again
-          if (job && job.state === 'done' && job.build && typeof job.build.model === 'string') {
-            try { await call('/draft/model', { path: job.build.model, length: draft.build.length }); built = job.build; buildNote = null; } catch (e) { buildNote = e.message; }
-          } else buildNote = !job ? 'The job is no longer in the inbox.' : `The build failed${job.summary ? `: ${job.summary}` : '.'}`;
-          await call('/draft/build', { job: null });
-        }
-      }
-      if (!gone && JSON.stringify([jobOf(), built, buildNote, draft.build]) !== before) draw();
-    } catch (e) { buildNote = e.message; if (!gone) draw(); } finally { settling = false; }
-  }
-  async function sendBuild() {
-    const length = Number(form.length);
-    if (!(length > 0) || buildBusy) return;
-    buildBusy = true; buildNote = null; draw();
-    try {
-      await checkModel();
-      if (!needs || !needs.ready) return;
-      const input = { draft: draft.slug, length }, again = () => confirmDialog('Make the model again?', `models/${draft.slug}/${draft.slug}.glb is replaced by the new one.`, 'Replace it');
-      if (draft.model) { if (!(await again())) return; input.replace = true; }
-      let result;
-      try { result = await api.services.call(CODE, 'build', input); }
-      catch (e) {
-        if (!/is already there/.test(e.message) || input.replace) throw e;   // a model from before this draft knew of one
-        if (!(await again())) return;
-        result = await api.services.call(CODE, 'build', { ...input, replace: true });
-      }
-      await call('/draft/build', { job: result.job, length }); built = null;
-      await readReviews();
-    } catch (e) { buildNote = e.message; } finally { buildBusy = false; if (!gone) draw(); }
-  }
-  /** Withdraw (nobody has taken it: it is removed) or Give up (a session has it: it is marked failed, and told to stop when it next reports). */
-  async function endBuild(how) {
-    if (buildBusy || !draft.build) return;
-    buildBusy = true; draw();
-    try {
-      await api.services.call(CODE, how, how === 'giveUp' ? { job: draft.build.job, why: 'given up' } : { job: draft.build.job });
-      await call('/draft/build', { job: null });
-      buildNote = how === 'giveUp' ? 'Given up: the session is told to stop when it next reports.' : 'Withdrawn: nothing was built.';
-    } catch (e) { buildNote = e.message; await readReviews(); } finally { buildBusy = false; if (!gone) draw(); }
-  }
-  /** Before a view is changed: a build made from the views as they are is stopped first, when the user says so. False: leave the view alone. */
-  async function freeViews() {
-    if (!draft || !draft.build) return true;
-    await readReviews();
-    const job = jobOf();
-    if (job && OPEN.includes(job.state)) {
-      if (!(await confirmDialog('Change the view?', 'Your agent is building from these views. Changing one stops that build.', 'Change the view'))) return false;
-      try { await api.services.call(CODE, job.state === 'queued' ? 'withdraw' : 'giveUp', job.state === 'queued' ? { job: job.id } : { job: job.id, why: 'the views were changed' }); } catch { /* it ended meanwhile */ }
-      buildNote = 'The build was stopped: the views were changed.';
-    }
-    await call('/draft/build', { job: null });
-    return true;
   }
   /** Compares the approved views with each other (Blender on the CPU, seconds). It only warns: generating never waits on it. */
   async function checkViews() {
@@ -310,7 +231,8 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
       try { result = await api.services.call(MODEL, 'generate', input); }
       catch (e) {
         if (!/is already there/.test(e.message) || input.replace) throw e;   // a model from before this draft knew of one
-        if (!(await confirmDialog('Make the model again?', `models/${slug}/${slug}.glb is replaced by the new one.`, 'Replace it'))) { modelRun = { state: 'idle' }; return; }
+        const there = (/(\S+\.glb) is already there/.exec(e.message) || [])[1] || `models/${slug}/${slug}.glb`;   // beside a Forma build it is models/<slug>-comfy/
+        if (!(await confirmDialog('Make the model again?', `${there} is replaced by the new one.`, 'Replace it'))) { modelRun = { state: 'idle' }; return; }
         result = await api.services.call(MODEL, 'generate', { ...input, replace: true });
       }
       if (gone) return;
@@ -336,7 +258,8 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
       extra: (image, { stage, img }) => (image.pickable ? notesPanel({ stage, img, disabled: !connected ? 'Image generation is not connected.' : running.size ? 'Wait for the round that is being generated.' : '', onSend: (sent) => { revise(image.step, image.path, sent); } }) : null) });
   }
   /** An image tile: a click opens it large, among `group` (or alone). `pick`, when it can be picked, is the corner control. */
-  const pic = (path, { on = false, pick = null, title = '', group = null } = {}) => h('div', { className: `mm-pic${on ? ' on' : ''}` },
+  const pic = (path, { on = false, pick = null, title = '', group = null, label = '' } = {}) => h('div', { className: `mm-pic${on ? ' on' : ''}` },   // label: a name shown on it
+    label ? h('span', { className: 'mm-pic-label', textContent: label }) : null,
     h('button', { className: 'mm-open', type: 'button', title: title || 'Look closer', onclick: () => large(group || [{ path, src: src(path), caption: title }], path) }, h('img', { src: src(path), alt: title || 'generated image', loading: 'lazy' })),
     pick ? h('button', { className: `mm-pick${on ? ' on' : ''}`, type: 'button', textContent: on ? '✓ Picked' : 'Pick', title: on ? 'This is the pick' : 'Pick this one', onclick: pick }) : null);
   const whyNot = () => (connected ? null : h('p', { className: 'mm-bad' }, 'Image generation is not connected. ', btn('Open Services', () => api.commands.execute('core/services'))));
@@ -406,13 +329,13 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
         btn(running.has(view) ? 'Generating…' : mine(view).length ? 'Generate again' : 'Generate', () => generate(view, form.prompt[view] ?? prompts[view], form.viewCount[view] || 2), { disabled: !connected || anyRunning }),
         ...ownButton(view, anyRunning)),
       field.key(h('textarea', { value: form.prompt[view] ?? prompts[view] ?? '', oninput: (e) => { form.prompt[view] = e.target.value; }, onchange: () => saveFields({ views: { list: v.list, prompts: { [view]: form.prompt[view] } } }).then(draw) }), `prompt:${view}`),
-      ...rounds(view, mine(view), v.picks[view], async (image) => { if (await freeViews()) await call('/draft/pick', { step: view, image }); }, others(view)));
+      ...rounds(view, mine(view), v.picks[view], (image) => call('/draft/pick', { step: view, image }), others(view)));
     return [h('div', { className: 'mm-views' },
       h('div', {}, h('label', { textContent: 'Approved concept' }), pic(draft.concept.approved, { title: 'The approved concept' }), h('p', { className: 'mm-note', textContent: 'Every view is made from this image.' })),
       h('div', {},
         h('label', { textContent: 'Views to make' }),
         h('div', { className: 'mm-checks' }, ...ALL_VIEWS.map((x) => h('label', {}, h('input', { type: 'checkbox', checked: v.list.includes(x), disabled: anyRunning || (v.list.length === 1 && v.list[0] === x),
-          onchange: act('views', async () => { if (await freeViews()) await call('/draft/save', { views: { list: ALL_VIEWS.filter((y) => (y === x ? !v.list.includes(x) : v.list.includes(y))), prompts: {} } }); }) }), ` ${x}`))),
+          onchange: act('views', () => call('/draft/save', { views: { list: ALL_VIEWS.filter((y) => (y === x ? !v.list.includes(x) : v.list.includes(y))), prompts: {} } })) }), ` ${x}`))),
         h('div', { className: 'mm-row', style: 'margin:12px 0' }, btn(anyRunning ? 'Generating…' : 'Generate views', generateViews, { cls: 'primary', disabled: !connected || anyRunning || !unmade.length, title: unmade.length ? `Makes ${unmade.join(', ')}, one after another` : 'Every view has images: generate one again from its row' }),
           h('span', { className: 'grow' }), v.approved ? h('span', { className: 'mm-note', textContent: 'These views are approved.' }) : null,
           btn(v.approved ? 'Go to Model →' : 'Approve views', act('views', async () => { if (!v.approved) await call('/draft/approve', { step: 'views' }); viewsCheck = null; step = 'model'; }), { cls: 'primary', disabled: v.list.some((x) => !v.picks[x]) })),
@@ -437,49 +360,25 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
     const rows = needs.checks.map(row);
     if (needs.checks.every((c) => c.ok === true)) return h('div', { className: 'mm-needs' }, head, h('details', {}, h('summary', { className: 'mm-need ok', textContent: '✓ Everything this step needs is there.' }), h('ul', {}, ...rows)));
     return h('div', { className: 'mm-needs' }, head,
-      h('p', { className: 'mm-note', textContent: maker() === 'code' ? 'The model is built by your agent: it rebuilds the object as Three.js code with img2threejs and hands back a model, which the editor checks, saves and scores. No graphics card is used.'
-        : 'The model is made on this computer: ComfyUI with the asset3d workflow and its model files, then Blender. None of it comes with the editor.' }),
+      h('p', { className: 'mm-note', textContent: 'The model is made on this computer: ComfyUI with the asset3d workflow and its model files, then Blender. None of it comes with the editor.' }),
       h('ul', {}, ...rows));
   }
   function model() {
     const v = draft.views, all = [['concept', draft.concept.approved], ...v.list.map((x) => [x, v.picks[x]])], unused = v.list.filter((x) => !made.views.includes(x));
-    const code = maker() === 'code', job = jobOf(), open = !!draft.build;
-    const busy = running.has('model') || !!elsewhere, can = !!needs && needs.ready && !made.missing.length && !busy && !checking && !(code && (open || buildBusy));
-    const r = code ? null : modelRun.result, after = r && r.report && r.report.after, mesh = r && r.report && r.report.mesh;
-    // why Send is off, for its title: the first thing in the way
-    const why = !code ? '' : !needs || checking ? 'Checking what this step needs…' : made.missing.length ? `Missing views: ${made.missing.join(', ')}` : open ? 'This draft has a build job that is not over.' : !needs.ready ? (needs.checks.find((c) => c.ok === false) || {}).text || 'Something this step needs is missing.' : '';
+    if (!forma) { forma = createBuildCard({ api, form, draft: () => draft, redraw: () => draw() }); queueMicrotask(forma.start); }
+    const busy = running.has('model') || !!elsewhere, can = !!needs && needs.ready && !made.missing.length && !busy && !checking;
+    const r = modelRun.result, after = r && r.report && r.report.after, mesh = r && r.report && r.report.mesh;
     const lengthField = [h('span', { className: 'mm-note', textContent: 'Longest side (metres)' }), field.key(h('input', { type: 'number', min: 0, step: 'any', placeholder: '1.2', value: form.length, style: 'width:90px', oninput: (e) => { form.length = e.target.value; const b = el.querySelector('.mm-go'); if (b) b.disabled = !can || !(Number(form.length) > 0); } }), 'length')];
-    const fixed = (n) => (typeof n === 'number' && Number.isFinite(n) ? n.toFixed(2) : '?'), mins = open ? Math.max(0, Math.round((Date.now() - draft.build.at) / 60000)) : 0;
-    const stop = (text, how) => btn(text, () => endBuild(how), { disabled: buildBusy });
-    // the job, as the inbox has it
-    const following = !code ? [] : [
-      open && !reviews ? h('p', { className: 'mm-wait', textContent: 'Looking in the inbox…' }) : null,
-      open && job && job.state === 'queued' ? h('div', { className: 'mm-row mm-build' }, h('span', { className: 'mm-wait', textContent: 'Waiting for your agent' }), stop('Withdraw', 'withdraw'),
-        needs && needs.checks.some((c) => c.id === 'agent' && c.ok === false) ? h('span', { className: 'mm-note', textContent: 'No agent is watching yet: in your agent\'s terminal, say "watch the review inbox".' }) : null) : null,
-      open && job && job.state === 'working' ? h('div', { className: 'mm-row mm-build' }, h('span', { className: 'mm-wait', textContent: `Working: ${job.step || 'started'} (${mins} min)` }), stop('Give up', 'giveUp')) : null,
-      open && job && job.state === 'needs-input' ? h('div', { className: 'mm-row mm-build' }, h('span', { className: 'mm-bad', textContent: `Your agent asks: ${job.question || 'see its terminal'}` }), h('span', { className: 'mm-note', textContent: 'Answer in its terminal.' }), stop('Give up', 'giveUp')) : null,
-      buildNote ? h('p', { className: 'mm-bad mm-build-note', textContent: buildNote }) : null];
-    // the model the agent built: its mesh, and the editor's own score of it
-    const shape = code && built && built.shape, scored = code && built && !open ? [
-      built.score ? h('p', { className: 'mm-score', textContent: `Score ${fixed(built.score.mean)}${built.score.views && Object.keys(built.score.views).length ? ` (${Object.entries(built.score.views).map(([v, n]) => `${v} ${fixed(n)}`).join(', ')})` : ''}` })
-        : h('p', { className: 'mm-note mm-score', textContent: `Not scored: ${built.scoreError || 'the scorer gave no answer'}` }),
-      ...(Array.isArray(built.warnings) ? built.warnings : []).map((t) => h('p', { className: 'mm-bad', textContent: `✕ ${t}` }))] : [];
     return [h('h2', { textContent: draft.name }),
-      h('div', { className: 'mm-grid small' }, ...all.map(([title, path]) => pic(path, { title, group: all.map(([t, q]) => ({ path: q, src: src(q), caption: t })) }))),
+      h('div', { className: 'mm-grid small' }, ...all.map(([title, path]) => pic(path, { title, label: title, group: all.map(([t, q]) => ({ path: q, src: src(q), caption: t })) }))),
+      h('div', { className: 'mm-cards' }, forma.render(), h('section', { className: 'mm-card' },
+      h('div', { className: 'mm-row' }, h('h3', { className: 'mm-card-title', textContent: 'Generate with ComfyUI' })),
       made.missing.length ? h('p', { className: 'mm-bad', textContent: `A model needs the front, left, back and right views. Missing: ${made.missing.join(', ')}. Add ${made.missing.length > 1 ? 'them' : 'it'} in Views.` })
         : h('p', { className: 'mm-note', textContent: `The model is made from ${made.views.join(', ')}.${unused.length ? ` Not used: ${unused.join(', ')}${unused.some((x) => x === 'top' || x === 'bottom') ? ' (top and bottom are used only as a pair)' : ''}.` : ''}` }),
       h('div', { className: 'mm-row' }, btn(viewsCheck && viewsCheck.state === 'running' ? 'Checking the views…' : 'Check the views against each other', checkViews,
         { disabled: busy || checking || !needs || (viewsCheck && viewsCheck.state === 'running') || needs.checks.some((c) => c.id === 'blender' && c.ok === false), title: 'Compares opposite views with each other in Blender: seconds, no graphics card. It only warns.' })),
       viewsAnswer(),
-      h('div', { className: 'mm-row mm-maker' }, h('span', { className: 'mm-note', textContent: 'Made by' }),
-        ...[['comfy', 'ComfyUI, on the graphics card'], ['code', 'Built in code, by your agent']].map(([id, text]) => h('label', { className: 'mm-inline' },
-          h('input', { type: 'radio', name: `maker-${draft.slug}`, value: id, checked: maker() === id, disabled: busy || open || buildBusy, onchange: () => setMakerTo(id) }), ` ${text}`))),
       needsBox(),
-      ...(code ? [
-        h('div', { className: 'mm-row', style: 'margin-top:12px' }, ...lengthField, h('span', { className: 'grow' }),
-          btn(buildBusy ? 'Sending…' : draft.model ? 'Send to your agent again' : 'Send to your agent', () => sendBuild(), { cls: 'primary mm-go', disabled: !can || !(Number(form.length) > 0), title: why || 'The approved views go to your agent\'s inbox as a build job' })),
-        h('p', { className: 'mm-note mm-cost', textContent: 'Uses your agent: about 80k to 180k tokens for an object (img2threejs\'s own estimate).' }),
-        ...following] : [
       h('div', { className: 'mm-row', style: 'margin-top:12px' },
         ...lengthField,
         ...(form.cleanup
@@ -488,20 +387,18 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
         h('label', { className: 'mm-inline' }, field.key(h('input', { type: 'checkbox', checked: form.ultrashape, onchange: (e) => { form.ultrashape = e.target.checked; checkModel(); } }), 'ultrashape'), ' Refine with UltraShape'),
         h('label', { className: 'mm-inline', title: 'Remeshes the model into quads with AutoRemesher, unwraps it again and bakes its textures onto the new mesh' }, field.key(h('input', { type: 'checkbox', checked: form.cleanup, onchange: (e) => { form.cleanup = e.target.checked; checkModel(); } }), 'cleanup'), ' Clean up into quads'),
         h('span', { className: 'grow' }),
-        btn(running.has('model') ? 'Generating…' : draft.model ? 'Generate model again' : 'Generate model', () => generateModel(), { cls: 'primary mm-go', disabled: !can || !(Number(form.length) > 0), title: 'A few minutes on the graphics card' }))]),
+        btn(running.has('model') ? 'Generating…' : draft.model ? 'Generate model again' : 'Generate model', () => generateModel(), { cls: 'primary mm-go', disabled: !can || !(Number(form.length) > 0), title: 'A few minutes on the graphics card' })),
       modelRun.state === 'running' ? h('p', { className: 'mm-wait', textContent: `${modelRun.step}. A model takes a few minutes; Jobs shows its output.` }) : null,
       elsewhere && !running.has('model') ? h('p', { className: 'mm-wait', textContent: `${elsewhere}. This page shows the model when it is done.` }) : null,
       modelRun.state === 'failed' ? h('p', { className: 'mm-bad', textContent: modelRun.error }) : null,
       draft.model && modelRun.state !== 'running' ? h('div', { className: 'mm-made' },
         h('p', {}, `Saved as ${draft.model.path}, ${draft.model.length} m on its longest side`,
-          shape ? `: ${[Number.isFinite(shape.triangles) ? `${Number(shape.triangles).toLocaleString()} triangles` : '', Number.isFinite(shape.pieces) ? `${shape.pieces} piece${shape.pieces === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ')}.` :
           after ? `: ${r.report.cleanup && r.report.cleanup.quads ? `${Number(r.report.cleanup.quads).toLocaleString()} quads, ` : ''}${Number(after.triangles).toLocaleString()} triangles${after.mb ? `, ${after.mb} MB` : ''}${r.seconds ? `, made in ${r.seconds} s` : ''}${mesh ? `, ${mesh.pieces} piece${mesh.pieces === 1 ? '' : 's'}, ${mesh.openEdges} open edge${mesh.openEdges === 1 ? '' : 's'}` : ''}.` : '.'),
         ...(mesh ? [[mesh.floating, 'floating piece', 'parts that touch nothing'], [mesh.flippedFaces, 'flipped face', 'faces that point into the model'], [mesh.nonManifoldEdges, 'non-manifold edge', 'edges shared by more than two faces']]
           .filter(([n]) => n > 0).map(([n, what, why]) => h('p', { className: 'mm-bad', textContent: `✕ ${n} ${what}${n === 1 ? '' : 's'}: ${why}` })) : []),
         r && r.report && r.report.inspectError ? h('p', { className: 'mm-note', textContent: `The mesh was not inspected: ${r.report.inspectError}` }) : null,
         Object.assign(h('a', { className: 'mm-btn primary', textContent: 'Open in Models', href: `/viewer?model=${encodeURIComponent(draft.model.path)}`,
-          onclick: (e) => { if (window.nfWorkbench?.openView) { e.preventDefault(); window.nfWorkbench.openView('viewer', { model: draft.model.path }); } } }), { target: '_blank', rel: 'noopener' })) : null,
-      ...(draft.model ? scored : [])];
+          onclick: (e) => { if (window.nfWorkbench?.openView) { e.preventDefault(); window.nfWorkbench.openView('viewer', { model: draft.model.path }); } } }), { target: '_blank', rel: 'noopener' })) : null))];
   }
   function draw() {
     if (gone) return;
@@ -529,17 +426,6 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
       if (now !== elsewhere) { const ended = elsewhere && !now; elsewhere = now; if (ended) { try { await load(); } catch { /* next time */ } } draw(); }
     }
   }, 5000);
-  // the build job is read from the inbox every 3 seconds; and while only the agent is missing, what the step needs is
-  // asked again, so the page turns ready by itself when a session starts watching
-  let ticks = 0;
-  const follow = setInterval(() => {
-    if (gone || !draft) return;
-    ticks++;
-    if (draft.build) return followBuild();
-    if (step !== 'model' || maker() !== 'code') return;
-    if (built === undefined) followBuild();
-    else if (ticks % 2 === 0 && needs && !installing && !buildBusy && needs.checks.some((c) => c.id === 'agent' && c.ok === false)) checkModel({ quiet: true });
-  }, 3000);
   (async () => {
     el.replaceChildren(h('p', { className: 'nf-empty', textContent: 'Loading…' }));
     await checkService();
@@ -548,10 +434,9 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
       step = draft.status === 'ready' ? 'model' : draft.status === 'views' ? 'views' : 'concept';
     } else { try { form.style = (await api.fetch('/drafts')).style || ''; } catch { /* no style kept yet */ } }
     draw();
-    if (draft && draft.build) followBuild();   // a job that ended while the tab was closed is settled now
     if (then && then.refs) { for (const data of then.refs) await call('/draft/ref', { name: 'reference', data }).catch((e) => { notes.concept = e.message; }); draw(); }
     if (then && then.ownSet) { await sendOwn(then.ownSet).catch((e) => { notes[step === 'views' ? 'views' : 'concept'] = e.message; }); draw(); }
     if (then && then.generate) { form.count = then.count || form.count; generate('concept', conceptPrompt(), form.count); }
   })();
-  return () => { gone = true; closeOwn(); if (closeLarge) closeLarge(); clearInterval(watch); clearInterval(follow); for (const s of subs) s.dispose(); };
+  return () => { gone = true; closeOwn(); if (closeLarge) closeLarge(); if (forma) forma.dispose(); clearInterval(watch); for (const s of subs) s.dispose(); };
 }

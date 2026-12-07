@@ -35,7 +35,7 @@ export function activate(api) {
 
   it('lists plugins', async () => {
     const j = await (await ask('/api/plugins')).json();
-    assert.equal(j.api, '1.3.0'); assert.equal(j.plugins.find((p) => p.id === 'nfgames.hello').state, 'ready');
+    assert.equal(j.api, '1.4.0'); assert.equal(j.plugins.find((p) => p.id === 'nfgames.hello').state, 'ready');
   });
   it('serves a plugin\'s routes under its id, with the usual checks', async () => {
     assert.deepEqual(await (await ask('/api/p/nfgames.hello/hi')).json(), { hi: basename(copy.root) });
