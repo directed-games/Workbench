@@ -2,8 +2,9 @@
 // reference views lit, and keep all of it under models/<slug>/<slug>.cycles/<n>/. The workbench runs cycles, never the agent:
 // that is how the agent is kept from judging its own work.
 import { spawn } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, constants as fsc, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, isAbsolute, join, relative } from 'node:path';
 import { writeSafely } from '../../src/requests.mjs';
 
 export const STAGES = ['blockout', 'parts', 'detail', 'materials'];
@@ -14,18 +15,33 @@ const VIEWS = ['front', 'back', 'left', 'right', 'top', 'bottom'];
 const tail = (text, n) => String(text).replace(/\r/g, '').trimEnd().split('\n').slice(-n).join('\n');
 const plainFile = (f) => { try { const s = lstatSync(f); return s.isFile() && !s.isSymbolicLink(); } catch { return false; } };
 
-/** Runs a program (never through a shell, no input) and resolves { code, out, stdout } with `out` holding stdout and stderr in arrival order; a program that cannot start is code -1. Output also goes to `log`. */
-function capture(command, cwd, log) {
-  return new Promise((resolve) => {
-    const [file, ...args] = command; let out = '', stdout = '', settled = false;
-    const end = (code) => { if (!settled) { settled = true; resolve({ code, out, stdout }); } };
+/** Kills a child and everything it started: taskkill /T on win32, the process group elsewhere (children are started detached there). */
+function killTree(c) {
+  try { if (process.platform === 'win32') { if (c.pid) spawn('taskkill', ['/pid', String(c.pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' }).on('error', () => {}); } else process.kill(-c.pid, 'SIGKILL'); } catch { try { c.kill('SIGKILL'); } catch { /* gone already */ } }
+}
+const aborted = () => Object.assign(new Error('the cycle was stopped'), { name: 'AbortError' });
+
+/** Runs a program (never through a shell, no input) and resolves { code, out, stdout } with `out` holding stdout and stderr in arrival order; a program that cannot start is code -1. Output also goes to `log`. When `signal` aborts, the program's whole tree is killed and this throws an AbortError. */
+function capture(command, cwd, log, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(aborted());
+    const [file, ...args] = command; let out = '', stdout = '', settled = false, child;
+    const end = (code) => { if (settled) return; settled = true; signal?.removeEventListener('abort', onAbort); resolve({ code, out, stdout }); };
+    const onAbort = () => { if (settled) return; settled = true; if (child) killTree(child); reject(aborted()); };
     const take = (d) => { const t = String(d); log(t); out += t; if (out.length > KEEP_OUT) out = out.slice(-KEEP_OUT / 2); };
-    let child;
-    try { child = spawn(file, args, { cwd, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { take(`could not start ${file}: ${e.message}\n`); return end(-1); }
+    try { child = spawn(file, args, { cwd, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' }); } catch (e) { take(`could not start ${file}: ${e.message}\n`); return end(-1); }
+    signal?.addEventListener('abort', onAbort, { once: true });
     child.stdout.on('data', (d) => { stdout += d; take(d); }); child.stderr.on('data', take);
     child.on('error', (e) => { take(`could not start ${file}: ${e.message}\n`); end(-1); });
     child.on('close', (code) => end(code ?? -1));
   });
+}
+
+/** The script's bytes, read through one descriptor that was checked to be a regular file (no link followed where the platform can say so): what is built is what was checked. */
+function snapshot(file) {
+  if (!plainFile(file)) throw new Error(`${basename(file)} is not a regular file (a link?); refusing to build it`);
+  const fd = openSync(file, fsc.O_RDONLY | (fsc.O_NOFOLLOW || 0));
+  try { if (!fstatSync(fd).isFile()) throw new Error(`${basename(file)} is not a regular file; refusing to build it`); return readFileSync(fd); } finally { closeSync(fd); }
 }
 
 /** The missing and extra places forma-ref reports, as { view, kind, share, axes, lo, hi }: the 12 largest. */
@@ -35,60 +51,94 @@ function placesOf(views) {
   return all.sort((a, b) => b.share - a.share).slice(0, MAX_PLACES);
 }
 
+/** Every folder from the project down to `parts` is a real folder inside the project (no link or junction); missing ones are made when `make`. */
+function checkedDir(root, parts, make) {
+  const top = realpathSync(root); let p = root;
+  for (const part of parts) {
+    p = join(p, part);
+    let s = null; try { s = lstatSync(p); } catch { /* not there */ }
+    if (!s) { if (!make) return null; mkdirSync(p); continue; }
+    if (s.isSymbolicLink() || !s.isDirectory()) throw new Error(`${parts.slice(0, parts.indexOf(part) + 1).join('/')} is a link or not a folder; refusing to write there`);
+  }
+  const real = realpathSync(p), r = relative(top, real);
+  if (r.startsWith('..') || isAbsolute(r)) throw new Error('that folder leads outside the project; refusing to write there');
+  return p;
+}
+const filesOf = (d) => (existsSync(d) ? readdirSync(d, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name).sort() : []);
+
 /**
  * The steps of cycle `n` for api.jobs.run (so cycles share the one job slot): build, score, render, record. Each is a
  * `{ label, run(log) }`: a build that fails the strict check must be recorded, not end the job and lose the cycle, and
  * `command` steps cannot do that, so the build, the compare and the render spawn their program themselves and note the
- * outcome. A failed build skips the score and the render and keeps the old .glb. `onRecord(record)` gets the record
- * once it is written.
+ * outcome. A failed build skips the score and the render and keeps the old .glb.
+ *
+ * The agent can write in the model's folder, so nothing is judged from there: the script is snapshotted once, everything is
+ * built, scored and rendered in a private temporary folder, and only then moved into <slug>.cycles/<n>/ (made fresh) and over
+ * <slug>.glb, after every folder on the way is checked not to be a link. The record lists what this cycle made.
+ * `signal` stops it: the running program's tree is killed, nothing is recorded and the old .glb stays. `onRecord(record)` gets the record once it is written.
  */
-export function cycleSteps({ engines, root, model: { dir, slug }, n, stage, note = '' }, onRecord = () => {}) {
-  const rel = (...p) => [dir, ...p].join('/'), abs = (r) => join(root, ...r.split('/'));
-  const cycle = rel(`${slug}.cycles`, String(n)), started = Date.now();
-  const script = abs(rel(`${slug}.forma`)), glb = abs(rel(`${slug}.glb`)), tmp = abs(rel(`${slug}.tmp.glb`)), refs = abs(rel(`${slug}.refs`));
-  const st = { built: false, error: null, scores: {}, mean: null, places: [], renders: [], sheet: null, notes: [] };
+export function cycleSteps({ engines, root, model: { dir, slug }, n, stage, note = '', signal }, onRecord = () => {}) {
+  const parts = dir.split('/').filter(Boolean), cycle = [...parts, `${slug}.cycles`, String(n)].join('/'), started = Date.now();
+  const script = join(root, ...parts, `${slug}.forma`), refs = join(root, ...parts, `${slug}.refs`);
+  const st = { priv: null, built: false, error: null, scores: {}, mean: null, places: [], notes: [], renders: [], sheet: null, bytes: null };
   if (typeof note === 'string' && note) st.notes.push(note);
+  const cleanup = () => { if (st.priv) { try { rmSync(st.priv, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* the temporary folder is the system's to clear */ } st.priv = null; } };
+  const guard = (fn) => async (log) => { try { if (signal?.aborted) throw aborted(); await fn(log); if (signal?.aborted) throw aborted(); } catch (e) { cleanup(); throw e; } };
+  const P = (...p) => join(st.priv, ...p);
 
   return [
-    // the format comes from the --out extension (a .glb.tmp name is refused), so it builds to <slug>.tmp.glb and renames over <slug>.glb
-    { label: 'Build the script (strict)', run: async (log) => {
-      mkdirSync(abs(cycle), { recursive: true });
-      rmSync(tmp, { force: true });
-      const r = await capture([engines.forma, 'eval', '--scene', '--strict', '--out', tmp, script], root, log);
-      if (r.code === 0 && existsSync(tmp)) { renameSync(tmp, glb); st.built = true; return; }
-      rmSync(tmp, { force: true });
+    // the format comes from the --out extension, so the glb has its own name in the private folder
+    { label: 'Build the script (strict)', run: guard(async (log) => {
+      st.bytes = snapshot(script);
+      checkedDir(root, [...parts, `${slug}.cycles`], false);                                       // a refused folder is known before the long work
+      st.priv = mkdtempSync(join(tmpdir(), 'nfgames-cycle-'));
+      writeFileSync(P(`${slug}.forma`), st.bytes);
+      const r = await capture([engines.forma, 'eval', '--scene', '--strict', '--out', P(`${slug}.glb`), P(`${slug}.forma`)], root, log, signal);
+      if (r.code === 0 && existsSync(P(`${slug}.glb`))) { st.built = true; return; }
       st.error = tail(r.out, ERROR_LINES) || `forma exited ${r.code}`;
-    } },
-    { label: 'Score against the references', run: async (log) => {
+    }) },
+    { label: 'Score against the references', run: guard(async (log) => {
       if (!st.built) return log('skipped: the build failed\n');
       // forma-ref refuses a folder without a view (exit 2), so a folder with none is answered here
       const scoreable = existsSync(refs) && (existsSync(join(refs, 'refs.json')) || VIEWS.some((v) => existsSync(join(refs, `${v}.png`))));
       if (!scoreable) { st.notes.push(NO_REFS); return log(`${NO_REFS}\n`); }
-      const out = abs(`${cycle}/compare`);
-      const r = await capture([engines.formaRef, 'compare', refs, script, '--json', '--out', out], root, log);
+      const r = await capture([engines.formaRef, 'compare', refs, P(`${slug}.forma`), '--json', '--out', P('compare')], root, log, signal);
       let d = null; try { d = JSON.parse(r.stdout); } catch { /* the program's own words are in the log */ }
       if (r.code !== 0 || !d || !Array.isArray(d.views)) { st.notes.push(`scoring failed: ${tail(r.out, 5)}`); return; }
       for (const v of d.views) if (typeof v.iou === 'number') st.scores[v.name] = v.iou;
       st.mean = typeof d.mean_iou === 'number' ? d.mean_iou : null;
       st.places = placesOf(d.views);
-      if (existsSync(join(out, 'sheet.png'))) st.sheet = `${cycle}/compare/sheet.png`;
-    } },
-    { label: 'Render the reference views lit', run: async (log) => {
+    }) },
+    { label: 'Render the reference views lit', run: guard(async (log) => {
       if (!st.built) return log('skipped: the build failed\n');
-      const out = abs(`${cycle}/lit`);
-      const command = [engines.python, ...(engines.pythonArgs || []), engines.scripts.litReview, glb, out, '--views', 'refs', '--jolteon', engines.jolteon, ...(engines.jolteonGpu ? ['--gpu'] : [])];
-      const r = await capture(command, root, log);
+      const command = [engines.python, ...(engines.pythonArgs || []), engines.scripts.litReview, P(`${slug}.glb`), P('lit'), '--views', 'refs', '--jolteon', engines.jolteon, ...(engines.jolteonGpu ? ['--gpu'] : [])];
+      const r = await capture(command, root, log, signal);
       if (r.code !== 0) st.notes.push(`rendering failed: ${tail(r.out, 5)}`);
-      if (existsSync(out)) st.renders = readdirSync(out).filter((f) => /\.png$/i.test(f)).sort().map((f) => `${cycle}/lit/${f}`);   // a view that failed its check is reported, not saved: what is there is what was made
-    } },
-    { label: 'Record the cycle', run: (log) => {
-      const record = { n, stage, note: st.notes.join(' - '), built: st.built, error: st.error, scores: st.scores, mean: st.mean, places: st.places, renders: st.renders, sheet: st.sheet, script: null, seconds: Math.round((Date.now() - started) / 100) / 10, at: new Date().toISOString() };
-      mkdirSync(abs(cycle), { recursive: true });
-      if (plainFile(script)) { writeSafely(abs(`${cycle}/${slug}.forma`), readFileSync(script)); record.script = `${cycle}/${slug}.forma`; }   // the agent could swap it for a link between the two
-      writeSafely(abs(`${cycle}/cycle.json`), `${JSON.stringify(record, null, 2)}\n`);
-      log(`cycle ${n}: ${st.built ? `built, mean ${st.mean ?? 'not scored'}` : 'the build failed'}\n`);
-      onRecord(record);
-    } },
+    }) },
+    { label: 'Record the cycle', run: guard((log) => {
+      try {
+        const dest = checkedDir(root, [...parts, `${slug}.cycles`], true), at = join(dest, String(n));
+        let old = null; try { old = lstatSync(at); } catch { /* none yet */ }
+        if (old) { if (old.isSymbolicLink() || !old.isDirectory()) throw new Error(`${cycle} is a link or not a folder; refusing to write there`); rmSync(at, { recursive: true, force: true }); }
+        mkdirSync(at);
+        // only what this cycle made, from the private folder; a view that failed its check was not saved, so the list is what exists
+        const copy = (from, to) => writeSafely(to, readFileSync(from));
+        if (st.built && existsSync(P('compare', 'sheet.png'))) { mkdirSync(join(at, 'compare')); copy(P('compare', 'sheet.png'), join(at, 'compare', 'sheet.png')); st.sheet = `${cycle}/compare/sheet.png`; }
+        const pngs = filesOf(P('lit')).filter((f) => /\.png$/i.test(f));
+        if (pngs.length) mkdirSync(join(at, 'lit'));
+        for (const f of pngs) { copy(P('lit', f), join(at, 'lit', f)); st.renders.push(`${cycle}/lit/${f}`); }
+        writeSafely(join(at, `${slug}.forma`), st.bytes);
+        if (st.built) {
+          const to = join(root, ...parts, `${slug}.glb`);
+          try { if (lstatSync(to).isSymbolicLink()) throw new Error(`${slug}.glb is a link; refusing to replace it`); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+          copy(P(`${slug}.glb`), to);
+        }
+        const record = { n, stage, note: st.notes.join(' - '), built: st.built, error: st.error, scores: st.scores, mean: st.mean, places: st.places, renders: st.renders, sheet: st.sheet, script: `${cycle}/${slug}.forma`, seconds: Math.round((Date.now() - started) / 100) / 10, at: new Date().toISOString() };
+        writeSafely(join(at, 'cycle.json'), `${JSON.stringify(record, null, 2)}\n`);
+        log(`cycle ${n}: ${st.built ? `built, mean ${st.mean ?? 'not scored'}` : 'the build failed'}\n`);
+        cleanup(); onRecord(record);
+      } catch (e) { if (e.name === 'AbortError') throw e; throw new Error(`could not keep cycle ${n}: ${e.message}`); }
+    }) },
   ];
 }
 
@@ -108,7 +158,7 @@ export function decide({ cycles, max, checkpoints, final = false }) {
   if (checkpoints) {
     if (final) return { next: 'checkpoint', why: 'The build is finishing, so this is the time for a look.' };
     const last = cycles.at(-1)?.stage, before = cycles.at(-2)?.stage;
-    if (cycles.length > 1 && last !== before && (before === 'blockout' || before === 'detail')) return { next: 'checkpoint', why: `The build moved on from ${before} to ${last}, so this is the time for a look.` };
+    if (last !== before && (before === 'blockout' || before === 'detail')) return { next: 'checkpoint', why: `The build moved on from ${before} to ${last}, so this is the time for a look.` };
   }
   return { next: 'continue', why: `Nothing calls for a stop: ${cycles.length} of ${max} cycles are used.` };
 }

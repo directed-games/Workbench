@@ -4,7 +4,7 @@
 // lit_review.py writes <view>.png and sheet.png into the folder it is given.
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { STAGES, cycleSteps, decide, runCycle } from '../plugins/forma-workflow/cycle.mjs';
@@ -13,14 +13,17 @@ import { WINDOWS, fakeCommand } from './helpers.mjs';
 
 const X = WINDOWS ? '.exe' : '';
 const FORMA = `
+;(function () {
 const fs = require('fs'), path = require('path');
 const a = process.argv.slice(2), at = (f) => a[a.indexOf(f) + 1], file = a[a.length - 1];
 fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify(['forma', ...a]) + '\\n');
 const out = at('--out');
 if (!/\\.(glb|obj|stl)$/.test(out)) { process.stderr.write("ERR: scene export failed: operation failed: unsupported scene export extension '.tmp' (supported: .glb, .obj)\\n"); process.exit(1); }
 const src = fs.readFileSync(file, 'utf8');
+if (src.includes('SLOW')) { fs.writeFileSync(path.join(path.dirname(process.env.FAKE_LOG), 'slow.pid'), String(process.pid)); setInterval(() => {}, 1000); return; }
 if (src.includes('BAD')) { for (let i = 1; i <= 60; i++) process.stderr.write('line ' + i + '\\n'); process.stderr.write("ERR: invariant violation on 'hull': WT=no NM=2\\n"); process.exit(3); }
 fs.writeFileSync(out, 'GLB:' + src); process.stdout.write('OK [0.6ms] parts=1\\n');
+})();
 `;
 const FORMA_REF = `
 const fs = require('fs'), path = require('path');
@@ -65,13 +68,12 @@ describe('a forma build cycle', () => {
     assert.equal(r.places.length, 12); assert.equal(r.places[0].share, 0.3); assert.equal(r.places[0].view, 'top'); assert.equal(r.places[0].kind, 'missing');
     assert.ok(r.places.every((p, i, all) => i === 0 || all[i - 1].share >= p.share));
     assert.equal(readFileSync(join(root, m.dir, 'ship.glb'), 'utf8'), 'GLB:a = box(1,1,1)\n');          // replaced
-    assert.ok(!existsSync(join(root, m.dir, 'ship.tmp.glb')));
     assert.equal(r.script, `${c}/ship.forma`); assert.equal(readFileSync(join(root, r.script), 'utf8'), 'a = box(1,1,1)\n');
     assert.equal(r.sheet, `${c}/compare/sheet.png`); assert.ok(r.renders.includes(`${c}/lit/front.png`) && r.renders.includes(`${c}/lit/hero.png`));
     assert.ok(r.renders.every((p) => existsSync(join(root, p)))); assert.ok(r.seconds >= 0); assert.ok(!Number.isNaN(Date.parse(r.at)));
     assert.deepEqual(JSON.parse(readFileSync(join(root, c, 'cycle.json'), 'utf8')), r);
     const [f, ref, py] = calls();
-    assert.deepEqual(f.slice(0, 4), ['forma', 'eval', '--scene', '--strict']); assert.ok(f.includes(join(root, m.dir, 'ship.tmp.glb')));
+    assert.deepEqual(f.slice(0, 4), ['forma', 'eval', '--scene', '--strict']); assert.ok(f.some((x) => /ship.glb$/.test(x) && x.startsWith(tmpdir())) && !f.includes(join(root, m.dir, 'ship.forma')));   // built from a snapshot in a private folder
     assert.equal(ref[1], 'compare'); assert.ok(ref.includes('--json'));
     assert.deepEqual(py.slice(1, 2), [engines.scripts.litReview]); assert.ok(py.includes('--views') && py.includes('refs') && py.includes('C:/engines/jolteon.exe')); assert.ok(!py.includes('--gpu'));
   });
@@ -87,8 +89,7 @@ describe('a forma build cycle', () => {
     const r = await runCycle({ engines, root, model: m, n: 2, stage: 'parts', log: () => {} });
     assert.equal(r.built, false); assert.deepEqual(r.scores, {}); assert.equal(r.mean, null); assert.deepEqual(r.places, []); assert.deepEqual(r.renders, []);
     const lines = r.error.split('\n'); assert.equal(lines.length, 40); assert.match(lines.at(-1), /invariant violation on 'hull'/); assert.ok(!r.error.includes('line 1\n'));
-    assert.equal(readFileSync(join(root, m.dir, 'ship.glb'), 'utf8'), 'OLD'); assert.ok(!existsSync(join(root, m.dir, 'ship.tmp.glb')));
-    assert.equal(calls().length, 1);                                                                      // steps 2 and 3 never ran
+    assert.equal(readFileSync(join(root, m.dir, 'ship.glb'), 'utf8'), 'OLD'); assert.equal(calls().length, 1);                                                                      // steps 2 and 3 never ran
     const c = join(root, m.dir, 'ship.cycles', '2');
     assert.equal(JSON.parse(readFileSync(join(c, 'cycle.json'), 'utf8')).built, false); assert.equal(readFileSync(join(c, 'ship.forma'), 'utf8'), 'BAD\n');
   });
@@ -106,6 +107,42 @@ describe('a forma build cycle', () => {
     const r = await runCycle({ engines, root, model: m, n: 1, stage: 'blockout', log: () => {} });
     assert.equal(r.built, true); assert.equal(r.mean, 0.7); assert.ok(r.renders.length > 0);
     assert.ok(existsSync(join(root, 'models/my ship/ship.glb'))); assert.ok(existsSync(join(root, 'models/my ship/ship.cycles/1/cycle.json')));
+  });
+
+  it('files planted in the cycle folder are not renders or sheet', async () => {
+    const m = model(); rmSync(join(root, m.dir, 'ship.refs', 'front.png')); writeFileSync(join(root, m.dir, 'ship.refs', 'hero.png'), 'png');
+    mkdirSync(join(root, m.dir, 'ship.cycles/1/lit'), { recursive: true }); mkdirSync(join(root, m.dir, 'ship.cycles/1/compare'), { recursive: true });
+    writeFileSync(join(root, m.dir, 'ship.cycles/1/lit/fake.png'), 'x'); writeFileSync(join(root, m.dir, 'ship.cycles/1/compare/sheet.png'), 'x');
+    const r = await runCycle({ engines, root, model: m, n: 1, stage: 'blockout', log: () => {} });
+    assert.ok(!r.renders.some((p) => p.endsWith('fake.png'))); assert.ok(r.renders.length > 0); assert.equal(r.sheet, null);
+    assert.ok(!existsSync(join(root, m.dir, 'ship.cycles/1/lit/fake.png')));
+  });
+
+  it('a script that is a link is refused', async (t) => {
+    const m = model(); const real = join(top, 'elsewhere.forma'); writeFileSync(real, 'a = box(2,2,2)\n'); rmSync(join(root, m.dir, 'ship.forma'));
+    try { symlinkSync(real, join(root, m.dir, 'ship.forma')); } catch { return t.skip('links cannot be made here'); }
+    await assert.rejects(runCycle({ engines, root, model: m, n: 1, stage: 'blockout', log: () => {} }), /regular file/);
+    assert.equal(calls().length, 0); assert.ok(!existsSync(join(root, m.dir, 'ship.cycles/1/cycle.json')));
+  });
+
+  it('a cycles folder that is a link is refused and nothing is written through it', async () => {
+    const m = model(); const out = join(top, 'outside'); mkdirSync(out);
+    try { symlinkSync(out, join(root, m.dir, 'ship.cycles'), 'junction'); } catch { return; }
+    await assert.rejects(runCycle({ engines, root, model: m, n: 1, stage: 'blockout', log: () => {} }), /link/);
+    assert.deepEqual(readdirSync(out), []);
+  });
+
+  it('an abort kills the program and records nothing', async () => {
+    const m = model(); writeFileSync(join(root, m.dir, 'ship.glb'), 'OLD'); writeFileSync(join(root, m.dir, 'ship.forma'), 'SLOW\n');
+    const ac = new AbortController(), pidFile = join(top, 'slow.pid');
+    const run = runCycle({ engines, root, model: m, n: 1, stage: 'blockout', signal: ac.signal, log: () => {} });
+    const bad = run.then(() => null, (e) => e);
+    for (let i = 0; i < 100 && !existsSync(pidFile); i++) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(existsSync(pidFile)); const pid = Number(readFileSync(pidFile, 'utf8')); ac.abort();
+    assert.equal((await bad)?.name, 'AbortError');
+    let alive = true; for (let i = 0; i < 60 && alive; i++) { try { process.kill(pid, 0); await new Promise((r) => setTimeout(r, 50)); } catch { alive = false; } }
+    assert.equal(alive, false);
+    assert.equal(readFileSync(join(root, m.dir, 'ship.glb'), 'utf8'), 'OLD'); assert.ok(!existsSync(join(root, m.dir, 'ship.cycles')));
   });
 
   it('the same steps run as one job on the shared job slot', async () => {
