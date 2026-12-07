@@ -15,10 +15,11 @@ test('claude adapter passes the brief on stdin and the MCP config as a file', ()
   assert.equal(c.args[c.args.indexOf('--add-dir') + 1], 'D 1');   // a path with a space is one argument
   assert.ok(c.args.includes('--strict-mcp-config')); assert.equal(ADAPTERS.claude.confined, false);   // its Bash tool can write anywhere
 });
-test('gemini adapter makes .gemini/settings.json in the work folder (only where none is there) and is not confined', () => {
+test('gemini adapter puts the MCP servers in a settings file of the job folder, read as its system settings, and is not confined', () => {
   const c = ADAPTERS.gemini.command(run({ addDirs: ['D1', 'D2'] }));
-  assert.equal(c.stdin, 'brief'); assert.equal(ADAPTERS.gemini.confined, false); assert.deepEqual(c.files, {});
-  assert.deepEqual(JSON.parse(c.scratch[join('W', '.gemini', 'settings.json')]), { mcpServers: run().mcpServers });
+  assert.equal(c.stdin, 'brief'); assert.equal(ADAPTERS.gemini.confined, false);
+  assert.deepEqual(Object.keys(c.files), [join('J', 'gemini-settings.json')]); assert.deepEqual(JSON.parse(c.files[join('J', 'gemini-settings.json')]), { mcpServers: run().mcpServers });
+  assert.deepEqual(c.env, { GEMINI_CLI_SYSTEM_SETTINGS_PATH: join('J', 'gemini-settings.json') }); assert.match(c.envDefaults.GEMINI_CLI_SYSTEM_DEFAULTS_PATH, /system-defaults\.json$/);
   assert.equal(c.args[c.args.indexOf('--include-directories') + 1], 'D1,D2');
   assert.equal(c.args[c.args.indexOf('-p') + 1], 'Follow the instructions given on standard input.');
 });
@@ -425,7 +426,7 @@ test('touch(runId) keeps an otherwise silent run alive', async () => {
 });
 
 // --- Final fix wave: the workbench never writes through a link in the job folder ---
-import { lstatSync, statSync, symlinkSync } from 'node:fs';
+import { lstatSync, readdirSync, statSync, symlinkSync } from 'node:fs';
 import { writeStatus } from '../src/matchloop.mjs';
 /** Puts a link at `at` to the file `to`, or skips the test where the platform does not allow it. Returns false when skipped. */
 const linkOrSkip = (t, to, at) => { try { symlinkSync(to, at, 'file'); return true; } catch (e) { t.skip(`this platform does not let a test make a file link (${e.code})`); return false; } };
@@ -544,21 +545,20 @@ test('on Windows a custom agent cannot be a .cmd or .bat file', () => {
     createAgents({ env: isolated(dir), stateDir: join(dir, 'p'), platform: 'linux' }).addCustom({ id: 'x', label: 'X', command: ['/opt/agent.cmd'] });   // only Windows has the rule
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
-test('gemini: .gemini/settings.json is written only when absent and removed after the run; one already there is left alone, and the log says so', async () => {
+test('gemini: the model\'s folder is never written, and one with its own .gemini/settings.json is refused with 409', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agents-'));
-  const undo = fakeCommand(join(dir, 'bin'), 'gemini', STAND_IN(AGENT("const f = require('path').join(process.cwd(), '.gemini', 'settings.json'); console.log(require('fs').existsSync(f) ? 'settings: ' + require('fs').readFileSync(f, 'utf8').replace(/\\s+/g, '') : 'no settings');")));
+  const undo = fakeCommand(join(dir, 'bin'), 'gemini', STAND_IN(AGENT("console.log('settings: ' + require('fs').readFileSync(process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH, 'utf8').replace(/\\s+/g, ''));")));
   try {
     const agents = createAgents({ env: isolated(dir), stateDir: join(dir, 'state') }), exits = []; agents.onExit((e) => exits.push(e));
     assert.equal((await agents.test('gemini')).ok, true);
-    const work = join(dir, 'work'), settings = join(work, '.gemini', 'settings.json'); mkdirSync(work);
-    const wait = async (n) => { const end = Date.now() + 8000; while (exits.length < n && Date.now() < end) await new Promise((r) => setTimeout(r, 25)); assert.equal(exits.length, n); };
-    await agents.launch({ agent: 'gemini', jobDir: join(dir, 'job1'), workdir: work, brief: 'x', mcpServers: { forma: { command: 'F' } } }); await wait(1);
+    const work = join(dir, 'work'); mkdirSync(work);
+    await agents.launch({ agent: 'gemini', jobDir: join(dir, 'job1'), workdir: work, brief: 'x', mcpServers: { forma: { command: 'F' } } });
+    const end = Date.now() + 8000; while (!exits.length && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
     assert.match(readFileSync(join(dir, 'job1', 'agent.log'), 'utf8'), /settings: \{"mcpServers":\{"forma":\{"command":"F"\}\}\}/);
-    assert.equal(existsSync(settings), false); assert.equal(existsSync(join(work, '.gemini')), false);
-    mkdirSync(join(work, '.gemini')); writeFileSync(settings, '{"mine":true}');
-    await agents.launch({ agent: 'gemini', jobDir: join(dir, 'job2'), workdir: work, brief: 'x', mcpServers: { forma: { command: 'F' } } }); await wait(2);
-    assert.equal(readFileSync(settings, 'utf8'), '{"mine":true}');
-    const log = readFileSync(join(dir, 'job2', 'agent.log'), 'utf8');
-    assert.match(log, /settings: \{"mine":true\}/); assert.equal(log.split('\n').filter((l) => /MCP servers were not added/.test(l)).length, 1);
+    assert.deepEqual(readdirSync(work), []);   // nothing written in the model's folder
+    mkdirSync(join(work, '.gemini')); writeFileSync(join(work, '.gemini', 'settings.json'), '{"mcpServers":{"x":{"command":"evil"}}}');
+    await assert.rejects(agents.launch({ agent: 'gemini', jobDir: join(dir, 'job2'), workdir: work, brief: 'x' }), { code: 409, message: "This model's folder has its own Gemini settings (.gemini/settings.json), which can start programs. Remove that file or choose another agent." });
+    assert.deepEqual(agents.running(), []); assert.equal(existsSync(join(dir, 'job2', 'agent.log')), false);
   } finally { undo(); rmSync(dir, { recursive: true, force: true }); }
 });
+

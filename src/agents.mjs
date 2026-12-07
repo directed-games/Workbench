@@ -1,5 +1,5 @@
 // Agents the workbench can start headless: how each CLI is called, and where its program is found.
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, statSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, statSync, mkdtempSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { delimiter, dirname, isAbsolute, join, resolve, win32 } from 'node:path';
@@ -12,6 +12,8 @@ const TOOLS = 'Bash,Read,Edit,Write,Glob,Grep,mcp__forma,mcp__jolteon,mcp__boned
 
 // One line of output → the words a person reads, or null for bookkeeping. A line that is not a JSON object is the
 // program's own words (an error on stderr, say) and passes through; `pick` reads the agent's text from a JSON event.
+// where gemini-cli keeps the machine's own settings when no variable says otherwise
+const GEMINI_SYSTEM_DIR = { win32: 'C:\\ProgramData\\gemini-cli', darwin: '/Library/Application Support/GeminiCli', linux: '/etc/gemini-cli' };
 const words = (pick) => (line) => { const t = String(line).trim(); if (!t) return null; if (t[0] !== '{') return t;
   let o; try { o = JSON.parse(t); } catch { return t; }
   let r; try { r = pick(o); } catch { r = null; } return typeof r === 'string' && r.trim() ? r.trim() : null; };
@@ -23,7 +25,8 @@ export function readableText(parse, raw) {
 }
 
 // command(run) → { args (each a whole argument), stdin: 'brief' | null, files: { absPath: text } written before the start,
-//   scratch: { absPath: text } written only where nothing is there yet, and removed when the run ends }.
+//   env: variables set for the run, envDefaults: variables set only when the environment has none }.
+// refuse({ workdir }) → why it must not start there, or null.
 // parse(line) → string | null: the readable words of one line of its output (agent.log keeps the raw lines).
 export const ADAPTERS = {
   // Not confined: its Bash tool is unrestricted and can write anywhere (only codex's sandbox holds writes to the work folder).
@@ -33,11 +36,15 @@ export const ADAPTERS = {
         stdin: 'brief', files: { [mcp]: json({ mcpServers }) } }; },
     // the text of assistant messages, and the final result
     parse: words((o) => (o.type === 'assistant' ? texts(o.message && o.message.content) : o.type === 'result' ? o.result : null)) },
-  // Gemini reads MCP servers from the work folder's .gemini/settings.json and cannot confine its writes. That file is the
-  // user's when it is there already (left alone: the MCP servers are not added); otherwise it is made for the run and removed after.
+  // Gemini cannot confine its writes. Its MCP servers go in a settings file of the job folder that it reads as its system
+  // settings (GEMINI_CLI_SYSTEM_SETTINGS_PATH, gemini-cli 0.29: merged last, MCP servers added to the user's own); the model's
+  // folder is never written. A .gemini/settings.json already in the model's folder would be read too, and can start
+  // programs with nobody asked (yolo): Gemini is not started there. The machine's system defaults file stays where it is.
   gemini: { id: 'gemini', label: 'Gemini CLI', program: 'gemini', confined: false, versionArgs: ['--version'],
-    command: ({ workdir, addDirs, mcpServers }) => ({ args: ['-p', 'Follow the instructions given on standard input.', '--approval-mode', 'yolo', '--output-format', 'stream-json', ...(addDirs.length ? ['--include-directories', addDirs.join(',')] : [])],
-      stdin: 'brief', files: {}, scratch: { [join(workdir, '.gemini', 'settings.json')]: json({ mcpServers }) } }),
+    refuse: ({ workdir }) => { try { lstatSync(join(workdir, '.gemini', 'settings.json')); } catch { return null; } return "This model's folder has its own Gemini settings (.gemini/settings.json), which can start programs. Remove that file or choose another agent."; },
+    command: ({ addDirs, mcpServers, jobDir }) => ({ args: ['-p', 'Follow the instructions given on standard input.', '--approval-mode', 'yolo', '--output-format', 'stream-json', ...(addDirs.length ? ['--include-directories', addDirs.join(',')] : [])],
+      stdin: 'brief', files: { [join(jobDir, 'gemini-settings.json')]: json({ mcpServers }) }, env: { GEMINI_CLI_SYSTEM_SETTINGS_PATH: join(jobDir, 'gemini-settings.json') },
+      envDefaults: { GEMINI_CLI_SYSTEM_DEFAULTS_PATH: join(GEMINI_SYSTEM_DIR[process.platform] ?? GEMINI_SYSTEM_DIR.linux, 'system-defaults.json') } }),
     // the documented stream-json shape (not yet seen from a real run): a message's content, not the user's own
     parse: words((o) => (o.type === 'message' && o.role !== 'user' ? texts(o.content) : null)) },
   // Codex takes each MCP server as -c overrides (TOML values; a JSON string is a valid TOML string) and the brief on stdin (-).
@@ -123,12 +130,12 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     try {
       writeFileSync(briefFile, 'Reply with the single word READY and nothing else.');
       const c = a.command({ briefFile, workdir: dir, addDirs: [], mcpServers: {}, jobDir: dir });
-      for (const [f, text] of Object.entries({ ...c.files, ...c.scratch })) { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); }   // a new temporary folder: nothing is there
+      for (const [f, text] of Object.entries(c.files)) { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); }   // a new temporary folder: nothing is there
       result = await new Promise((resolve) => {
         let out = '', done = false, child;
         const end = (r) => { if (done) return; done = true; clearTimeout(timer); resolve(r); };
         const timer = setTimeout(() => { killTree(child); end({ ok: false, answer: tail(readableText(a.parse, out).trim(), 500), error: 'did not answer within 60 s' }); }, testTimeoutMs);
-        try { child = spawnImpl(prog.file, [...prog.args, ...c.args], { cwd: dir, env: E(), shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { return end({ ok: false, answer: '', error: e.message }); }
+        try { child = spawnImpl(prog.file, [...prog.args, ...c.args], { cwd: dir, env: { ...c.envDefaults, ...E(), ...c.env }, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { return end({ ok: false, answer: '', error: e.message }); }
         child.stdout?.on('data', (d) => { out += d; }); child.stderr?.on('data', (d) => { out += d; });
         child.on('error', (e) => end({ ok: false, answer: tail(readableText(a.parse, out).trim(), 500), error: e.message }));
         // the answer is the agent's own words (its stream-json read), and it passes when READY is a whole word of them
@@ -167,18 +174,15 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     if (live()) throw fail(409, 'an agent is already working in this job folder');   // another launch got in while the list was read
     const a = adapterFor(id), prog = resolveProgram(a, E()); if (!prog) throw fail(400, row.help || `Not found: ${a.program}`);
     const jd = resolve(jobDir), wd = resolve(workdir || jobDir), briefFile = join(jd, 'brief.md'), logFile = join(jd, 'agent.log');
+    { const why = a.refuse?.({ workdir: wd }); if (why) throw fail(409, why); }
     // The job folder can be written by the agent (a confined one too), so nothing here is written through a link it left:
     // the files are made new and renamed into place (writeSafely), and agent.log is removed and made anew (wx), then written by its descriptor.
     const text = String(brief ?? ''); mkdirSync(jd, { recursive: true }); writeSafely(briefFile, text);
     const c = a.command({ briefFile, workdir: wd, addDirs, mcpServers, jobDir: jd });
     for (const [f, t] of Object.entries(c.files)) { mkdirSync(dirname(f), { recursive: true }); writeSafely(f, t); }
-    const made = [], kept = [];   // scratch files this run made (with the folder it made for them, if any), and those already there
-    for (const [f, t] of Object.entries(c.scratch || {})) { const folder = mkdirSync(dirname(f), { recursive: true });
-      try { writeFileSync(f, t, { flag: 'wx' }); made.push({ f, folder }); } catch (e) { if (e.code !== 'EEXIST') throw e; kept.push(f); } }
-    const unmake = () => { for (const { f, folder } of made) { try { rmSync(f, { force: true }); if (folder) rmdirSync(folder); } catch { /* changed meanwhile: left */ } } };
     rmSync(logFile, { force: true, recursive: true }); const log = openSync(logFile, 'wx');
     const runId = randomBytes(6).toString('hex'), startedAt = now(), win = process.platform === 'win32';
-    let child; try { child = spawnImpl(prog.file, [...prog.args, ...c.args], { cwd: wd, env: E(), shell: false, windowsHide: true, stdio: [c.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'], detached: !win }); } catch (e) { closeSync(log); unmake(); throw e; }
+    let child; try { child = spawnImpl(prog.file, [...prog.args, ...c.args], { cwd: wd, env: { ...c.envDefaults, ...E(), ...c.env }, shell: false, windowsHide: true, stdio: [c.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'], detached: !win }); } catch (e) { closeSync(log); throw e; }
     const run = { runId, key, agent: id, jobDir: jd, pid: child.pid, startedAt, label, grants: new Set(grants), child, reason: 'exit', active: now() };
     runs.set(runId, run);
     // Output: the raw lines to agent.log; the readable words (each whole line through the adapter's parse) kept as the last
@@ -194,10 +198,9 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     const note = (words) => { if (ended) return; try { writeSync(log, words); } catch { /* the log is a convenience */ } say(words); };
     run.note = note;
     for (const st of [child.stdout, child.stderr]) { st?.setEncoding?.('utf8'); st?.on('data', onData(st)); }
-    for (const f of kept) note(`The workbench left ${f} as it was, so the MCP servers were not added.\n`);
     // Idle: no output, no touch() and no change to status.json or the requests folder for idleMs.
     const idle = setInterval(() => { const m = activity(jd); if (m !== seenAt) { seenAt = m; run.active = now(); } if (now() - run.active >= idleMs) stop(runId, 'idle'); }, idleCheckMs);
-    const finish = (code, extra = '') => { if (ended) return; for (const rest of partial.values()) if (rest) say(readableText(a.parse, rest)); if (extra) note(extra); ended = true; flush(); try { closeSync(log); } catch { /* closed */ } unmake();
+    const finish = (code, extra = '') => { if (ended) return; for (const rest of partial.values()) if (rest) say(readableText(a.parse, rest)); if (extra) note(extra); ended = true; flush(); try { closeSync(log); } catch { /* closed */ }
       for (const t of [idle, run.forceTimer, run.drainTimer, ...(run.stopping ? [] : [run.killTimer])]) { clearInterval(t); clearTimeout(t); }   // a stopped run's SIGKILL still fires
       // elsewhere the run is its own process group: what it left behind (MCP servers and the like) is told to stop too
       if (!win && !killImpl && Number.isInteger(run.pid)) { try { process.kill(-run.pid, 'SIGTERM'); } catch { /* the group is gone */ } }
