@@ -99,8 +99,8 @@ export function createBuildCard({ api, form, draft, redraw }) {
   const key = (e, k) => { e.dataset.key = `fw:${k}`; return e; };
   const label = (text, forId) => h('label', { textContent: text, htmlFor: forId });
   const btn = (text, onclick, { cls = '', disabled = false, title = '' } = {}) => h('button', { type: 'button', className: `mm-btn ${cls}`, textContent: text, onclick, disabled, title });
-  /** Why Set up with my agent cannot run, or null: it needs FOR-AGENTS.md and a ready agent. */
-  const setupWhy = () => (instructions === undefined ? 'Looking for the setup instructions…' : instructions === null ? 'Setup instructions are not installed yet.' : agents && !agents.length ? 'Connect an agent first: open Agents.' : null);
+  /** Why Set up with my agent cannot run, or null: it needs FOR-AGENTS.md and a ready agent (off while either is still being looked for). */
+  const setupWhy = () => (instructions === undefined ? 'Looking for the setup instructions…' : agents === null ? 'Looking for your agents…' : instructions === null ? 'Setup instructions are not installed yet.' : !agents.length ? 'Connect an agent first: open Agents.' : null);
   function needsBox() {
     const head = h('div', { className: 'mm-row' }, h('h3', { textContent: 'What this step needs' }), h('span', { className: 'grow' }), btn(checking ? 'Checking…' : 'Check again', () => check(), { disabled: checking }));
     if (!needs) return h('div', { className: 'mm-needs' }, head, h('p', { className: 'mm-wait', textContent: 'Checking…' }));

@@ -146,7 +146,7 @@ export function createBuildTab({ el, api, id, docId }) {
 
   // ---- the checkpoint: the question, notes, cycles to add, Approve and Send back. Made once and patched, so what is typed
   // (and the caret) stays; one line once the question is read (a click on it opens it again); the notes grow on focus.
-  const q = h('button', { type: 'button', className: 'fw-question', title: 'Show all of it' }), summary = h('p', { className: 'fw-summary' });
+  const q = h('button', { type: 'button', className: 'fw-question' }), summary = h('p', { className: 'fw-summary' });
   const notes = attrs(h('textarea', { className: 'fw-notes', rows: 1, placeholder: 'Notes for the agent: what to change (optional)' }), { 'aria-label': 'Notes for the agent' });
   const add = attrs(h('input', { type: 'number', min: 0, step: 1, placeholder: '0', className: 'fw-max' }), { 'aria-label': 'Add cycles' });
   const more = () => { const n = Number(add.value || 0); return Number.isInteger(n) && n > 0 ? n : 0; };
@@ -162,7 +162,7 @@ export function createBuildTab({ el, api, id, docId }) {
     ask.hidden = !data || data.status.state !== 'needs-input';
     if (ask.hidden) return;
     const s = data.status;
-    q.textContent = s.question || 'The build is waiting for you.';
+    q.textContent = q.title = s.question || 'The build is waiting for you.';   // the whole question in the title too, for when it is one line
     summary.textContent = s.summary ? `The agent's summary: ${s.summary}` : ''; summary.hidden = !s.summary;
     add.max = String(Math.max(0, 60 - data.max)); back.disabled = go.disabled = acting;
     ask.classList.toggle('short', read.has(askKey()));

@@ -218,6 +218,16 @@ describe('Build in Forma', () => {
     assert.equal(note(1), 'from the first build'); assert.equal(note(2), 'from the second build');
   });
 
+  it('a planted folder with a huge number in .cycles does not push the numbering past 1e6', async () => {
+    const first = await start({ ...FORM, checkpoints: false }, [[{ round: 'blockout', note: 'from the first build' }]]);
+    await settled(first.id);
+    mkdirSync(join(root, 'models', 'lantern', 'lantern.cycles', '99999999999999999999'), { recursive: true });
+    mkdirSync(join(root, 'models', 'lantern', 'lantern.cycles', '1000001'));
+    const second = await start({ ...FORM, checkpoints: false }, [[{ hold: true }]], { keep: true });
+    assert.equal((await build(second.id)).job.cycles.offset, 1, 'folders numbered above 1e6 are not counted');
+    assert.equal((await post('/build/stop', { id: second.id })).status, 200); await stopped(second.id);
+  });
+
   it('a cycle after blockout with a new stage sets needs-input and approve resumes the agent with the history', async () => {
     const { id } = await start(FORM, [[{ round: 'blockout', note: 'first masses' }, { round: 'parts', note: 'door split off' }], [{ finish: 'matched the outline' }]]);
     const jobDir = join(reviews, id);
@@ -471,25 +481,28 @@ describe('Build in Forma', () => {
   });
 
   it('setup is a page route: the default agent gets FOR-AGENTS.md in the model-workflow folder, one run at a time', async () => {
-    const file = join(REPO, 'FOR-AGENTS.md'), made = !existsSync(file);
-    if (made) {                                                         // until FOR-AGENTS.md is written (Task 8): refused in plain words, then a stand-in for the rest
-      const none = await post('/setup', {});
-      assert.equal(none.status, 400); assert.match(none.body.error, /FOR-AGENTS\.md/);
-      writeFileSync(file, '# Setting up the engines (a stand-in that test/forma-server.test.mjs writes and removes)\n');
-    }
+    // the instructions are read from FORMA_SETUP_FILE when it is set (the tests' own file), never the workbench's own FOR-AGENTS.md
+    const was = process.env.FORMA_SETUP_FILE, file = join(top, 'FOR-AGENTS.md'), words = '# Setting up the engines (the test\'s own instructions)\n';
+    process.env.FORMA_SETUP_FILE = file;
     try {
+      const none = await post('/setup', {}), jobs = () => readdirSync(reviews).filter((n) => n.includes('setup'));   // none there: refused in plain words, and no job folder is made
+      assert.equal(none.status, 400); assert.match(none.body.error, /FOR-AGENTS\.md/); assert.deepEqual(jobs(), []);
+      assert.deepEqual((await get('/setup/instructions')).body, { text: null, missing: 'Setup instructions are not installed yet.' });
+      writeFileSync(file, words);
+      assert.deepEqual((await get('/setup/instructions')).body, { text: words });
       plan([[{ hold: true }]]);
       const r = await post('/setup', {});
       assert.equal(r.status, 200, JSON.stringify(r.body));
       const l = launches.at(-1);
       assert.equal(l.workdir, dirname(REPO)); assert.deepEqual(l.grants, []); assert.equal(dirname(l.jobDir), reviews); assert.equal(l.agent, null);
-      assert.ok(l.brief.startsWith(readFileSync(file, 'utf8')));
+      assert.ok(l.brief.startsWith(words));
+      assert.ok(l.brief.includes(`Use this Python (the workbench's python setting): "${join(top, 'py', `python${X}`)}".`), 'the python setting is passed on');
       assert.equal(JSON.parse(readFileSync(join(l.jobDir, 'job.json'), 'utf8')).kind, 'setup');
       const again = await post('/setup', {});
       assert.equal(again.status, 409, 'one setup at a time');
       assert.ok(!(await (await fetch(`${origin}/api/reviews`)).json()).reviews.some((x) => x.id === r.body.id));
       real.stop(r.body.runId);
       await until(() => !real.running().length, 'the setup run to end');
-    } finally { if (made) rmSync(file, { force: true }); }
+    } finally { if (was === undefined) delete process.env.FORMA_SETUP_FILE; else process.env.FORMA_SETUP_FILE = was; }
   });
 });

@@ -33,6 +33,8 @@ const fail = (code, text) => { throw Object.assign(new Error(text), { code }); }
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const json = (v) => `${JSON.stringify(v, null, 2)}\n`;
 const q = (p) => `"${p}"`;
+/** The setup instructions an agent is given: the workbench's FOR-AGENTS.md (FORMA_SETUP_FILE names another; the env name is for the tests). */
+const setupFile = () => process.env.FORMA_SETUP_FILE || join(EDITOR_ROOT, 'FOR-AGENTS.md');
 /** A JSON file's value when it is a plain file (never through a link) of at most `max` bytes, else null. */
 const plainJson = (file, max = Infinity) => { try { const s = lstatSync(file); if (!s.isFile() || s.isSymbolicLink() || s.size > max) return null; return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
 const sameDir = (a, b) => { const f = (p) => { const r = resolve(p); return process.platform === 'win32' ? r.toLowerCase() : r; }; return f(a) === f(b); };
@@ -244,7 +246,7 @@ export function activate(api) {
   const setupLive = () => api.agents.running().some((r) => plainJson(join(r.jobDir, 'job.json'))?.kind === 'setup');
   api.routes.post('/setup', async () => {
     if (settingUp || setupLive()) fail(409, 'The engines are already being set up: wait for that run to end, or stop it.');
-    let words; try { words = readFileSync(join(EDITOR_ROOT, 'FOR-AGENTS.md'), 'utf8'); } catch { fail(400, 'The setup instructions (FOR-AGENTS.md) are not in the workbench folder, so there is nothing to give an agent. Update the workbench, or set up the engines by hand.'); }
+    let words; try { words = readFileSync(setupFile(), 'utf8'); } catch { fail(400, 'The setup instructions (FOR-AGENTS.md) are not in the workbench folder, so there is nothing to give an agent. Update the workbench, or set up the engines by hand.'); }
     settingUp = true;
     try {
       const workdir = dirname(EDITOR_ROOT), now = new Date();
@@ -252,7 +254,8 @@ export function activate(api) {
       const id = jobId(reviewsDir, 'setup', now), dir = join(reviewsDir, id), tmp = `${dir}.tmp`;
       try { mkdirSync(tmp); writeSafely(join(tmp, 'job.json'), json({ id, kind: 'setup', createdAt: now.toISOString(), workdir })); writeStatus(tmp, { state: 'working', updatedAt: now.toISOString() }); renameSync(tmp, dir); }
       catch (e) { rmSync(tmp, { recursive: true, force: true }); throw e; }
-      const brief = `${words}\n\nThe NFGames Workbench started you to do this in ${q(workdir)}. When you have finished, write ${q(join(dir, 'status.json'))} as {"state": "done" or "failed", "summary": "<what was done; what failed and what the user should do>"}, then exit.`;
+      const py = api.settings.get('python'), usePy = typeof py === 'string' && py.trim() ? ` Use this Python (the workbench's python setting): ${q(py.trim())}.` : '';
+      const brief = `${words}\n\nThe NFGames Workbench started you to do this in ${q(workdir)}.${usePy} When you have finished, write ${q(join(dir, 'status.json'))} as {"state": "done" or "failed", "summary": "<what was done; what failed and what the user should do>"}, then exit.`;
       try { const { runId } = await api.agents.launch({ agent: null, jobDir: dir, workdir, addDirs: [dir], grants: [], mcpServers: {}, brief, label: 'Set up the engines' }); return { id, runId }; }
       catch (e) { rmSync(dir, { recursive: true, force: true }); throw e; }
     } finally { settingUp = false; }
@@ -273,9 +276,10 @@ export function activate(api) {
     const made = createBuild(project, { draft: body.slug, form, measure: checked, engines: eng, log: (line) => api.log(line) });
     const b = open(made.id);
     try {
-      // the cycle folders an earlier build of this model left are kept: this build's are numbered after the highest
+      // the cycle folders an earlier build of this model left are kept: this build's are numbered after the highest, counting
+      // only numbers up to 1e6 (a folder planted with a huge number does not push the numbering out of range)
       let names = []; try { names = readdirSync(join(root, ...b.job.model.dir.split('/'), `${b.job.model.slug}.cycles`)); } catch { /* none yet */ }
-      const offset = Math.max(0, ...names.filter((x) => /^\d+$/.test(x)).map(Number));
+      const offset = Math.max(0, ...names.filter((x) => /^\d{1,7}$/.test(x)).map(Number).filter((n) => n <= 1e6));
       if (offset) saveJob(b, { ...b.job, cycles: { ...b.job.cycles, offset } });
       save(b, { stage: STAGES[0], state: 'working' }, []);
       const { runId } = await launch(b, b.job.brief, eng); return { id: b.id, runId };
@@ -341,7 +345,7 @@ export function activate(api) {
   // GET /setup/instructions: FOR-AGENTS.md as text, for the page to copy; { text: null, missing } while it is not in the
   // workbench folder (an answer, not a 404: the page asks for it every time step 3 shows, and a 404 is a console error)
   api.routes.get('/setup/instructions', () => {
-    try { return { text: readFileSync(join(EDITOR_ROOT, 'FOR-AGENTS.md'), 'utf8') }; } catch { return { text: null, missing: 'Setup instructions are not installed yet.' }; }
+    try { return { text: readFileSync(setupFile(), 'utf8') }; } catch { return { text: null, missing: 'Setup instructions are not installed yet.' }; }
   });
 
   // GET /build/file ?id=&path=: a PNG or a .forma under the build's <slug>.cycles/ or <slug>.refs/, by its path from the project; no link anywhere on the way

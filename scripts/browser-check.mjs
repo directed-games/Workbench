@@ -47,6 +47,7 @@ else {
   // Build in Forma: a draft with approved views and a build with two cycles; the engines are looked for in an empty folder, so
   // nothing real runs and step 3 says what is missing
   fixture = writeFormaFixture(root);
+  process.env.FORMA_SETUP_FILE = join(`${temp}-state`, 'no-setup', 'FOR-AGENTS.md');   // step 3 as it is before the setup instructions are installed, whatever this checkout has
   mkdirSync(join(`${temp}-state`, 'no-engines'), { recursive: true });
   writeFileSync(join(`${temp}-state`, 'plugin-settings.json'), JSON.stringify({ 'nfgames.forma-workflow': { workflowDir: join(`${temp}-state`, 'no-engines') } }));
   const port = Number(value('--port') || 18890);
@@ -434,9 +435,16 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
     wb.on('pageerror', (e) => errors.push(`build in forma: ${e}`));
     wb.on('response', (r) => { if (r.status() >= 400) errors.push(`build in forma: ${r.status()} ${new URL(r.url()).pathname}`); });
     try {
+      // the agent list is held back at first: Set up with my agent stays off while it loads
+      let letAgents; const agentsHeld = new Promise((r) => { letAgents = r; });
+      await wb.route('**/api/agents', async (r) => { await agentsHeld; await r.continue().catch(() => {}); });   // handled already once unrouted: fine
       await wb.goto(new URL('?view=home', url).href);
       await wb.waitForFunction(() => window.__workbench && window.__workbench.plugins.length, null, { timeout: 15000 });
       await wb.evaluate((f) => window.__workbench.commands.execute('nfgames.model-maker/new-model', { slug: f.slug, name: f.name }), fixture);
+      await wb.waitForFunction(() => /not built/.test(document.querySelector('.mm-card')?.textContent || '') && !document.querySelector('.mm-card .mm-wait') && document.querySelector('.mm-card .mm-setup'), null, { timeout: 30000 });
+      const loading = { off: await wb.locator('.mm-card .mm-setup').first().isDisabled(), why: await wb.locator('.mm-card .mm-setup').first().getAttribute('title') };
+      if (!loading.off || !/Looking for your agents/.test(loading.why || '')) fail(`step 3: Set up with my agent is off while the agent list loads (${JSON.stringify(loading)})`);
+      letAgents(); await wb.unroute('**/api/agents');
       await wb.waitForSelector('.mm-card .mm-card-title', { timeout: 20000 });
       const cards = await wb.locator('.mm-card .mm-card-title').allTextContents();
       console.log(`step 3: cards ${cards.join(', ')}`);
@@ -484,6 +492,9 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
       if (tab.state !== 'Waiting for you' || !/Cycle 2 of 15/.test(tab.top) || !/Stage: parts/.test(tab.top) || !/Mean 0\.848/.test(tab.top) || !/Max cycles/.test(tab.top)) fail('the Build tab says the state in words, the stage, the cycle of the max cycles and the mean');
       if (!tab.output) fail('Agent output is off when no agent is running');
       if (!/Checkpoint after blockout/.test(tab.question || '') || !/Add cycles/.test(await wb.locator('.fw-ask').textContent())) fail('a waiting build shows its question, with Add cycles');
+      const cue = () => wb.evaluate(() => { const q = document.querySelector('.fw-question'); return { short: q.closest('.fw-ask').classList.contains('short'), title: q.title, text: q.textContent, mark: getComputedStyle(q, '::before').content }; });
+      const opened = await cue();
+      if (opened.short || opened.title !== opened.text || !/▾/.test(opened.mark)) fail(`the open question carries its whole text as its title and a ▾ (${JSON.stringify(opened)})`);
       if (tab.first !== 'Cycle 2' || !tab.adds || !tab.dels) fail('the newest cycle is shown first, with the script\'s change');
       if (tab.seg.join() !== 'front,back,left,right,hero,sheet,All' || tab.on !== 'front') fail(`the view selector offers the views there are and All, the first view chosen: ${tab.seg} (${tab.on})`);
       if (tab.pair !== 2) fail('one view shows the reference and the render side by side');
@@ -495,6 +506,8 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
       // → and ← step through the views while the cycle has the focus; All shows every view
       await wb.locator('.fw-detail').focus(); await wb.keyboard.press('ArrowRight');
       if ((await wb.locator('.fw-detail .fw-seg-b.on').textContent()) !== 'back') fail('→ shows the next view');
+      const folded = await cue();   // read once the user goes on to the views: one line, the whole question in its title, and a ▸ to say there is more
+      if (!folded.short || folded.title !== opened.text || !/▸/.test(folded.mark)) fail(`the read question is one line with its whole text as its title and a ▸ (${JSON.stringify(folded)})`);
       await wb.keyboard.press('ArrowLeft'); await wb.keyboard.press('ArrowLeft');
       if ((await wb.locator('.fw-detail .fw-seg-b.on').textContent()) !== 'All' || (await wb.locator('.fw-all .fw-view').count()) !== 6) fail('← from the first view goes round to All, which shows every view');
       await wb.locator('.fw-detail .fw-seg-b', { hasText: 'front' }).click();

@@ -19,6 +19,9 @@
 .fw-ask-line { display: flex; align-items: flex-start; gap: var(--nf-s2); flex-wrap: wrap; }
 .fw-question { flex: 1 1 100%; text-align: left; font: inherit; font-weight: 600; color: var(--nf-text); background: none; border: 0; padding: 2px 0; cursor: pointer; white-space: pre-wrap; }
 .fw-ask.short .fw-question { flex: 1 1 240px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* a cue that the question opens and folds: ▾ open, ▸ one line with more behind it */
+.fw-question::before { content: '▾'; display: inline-block; width: 1.1em; color: var(--nf-dim); font-weight: 400; }
+.fw-ask.short .fw-question::before { content: '▸'; }
 .fw-ask.short .fw-summary { display: none; } .fw-ask .fw-summary { margin: var(--nf-s2) 0 0; }
 .fw-ask .fw-notes { flex: 1 1 260px; min-height: 30px; height: 30px; resize: vertical; box-sizing: border-box; font: inherit; color: var(--nf-text); background: var(--nf-panel); border: 1px solid var(--nf-line); border-radius: var(--nf-radius); padding: 4px 8px; transition: height .12s; }
 .fw-ask .fw-notes:focus, .fw-ask .fw-notes.filled { height: 84px; }
