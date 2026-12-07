@@ -25,13 +25,13 @@ my-plugin/
   "id": "studio.terrain-tools",            // lower case, reverse-domain style; namespaces everything the plugin adds
   "name": "Terrain tools",
   "version": "1.2.0",                       // x.y.z
-  "engines": { "nfgames": "^1.0.0" },       // the plugin API it needs (this editor: 1.2.3); otherwise it stays off
+  "engines": { "nfgames": "^1.0.0" },       // the plugin API it needs (this editor: 1.4.0); otherwise it stays off
   "server": "server.mjs",                   // optional, a path inside the folder
   "web": "web/index.js",                    // optional
   "touches": {                              // shown when the user is asked to trust it
     "files": ["maps/**", "art/terrain/**"], //   project-relative globs it may read and write through api.files
     "commands": ["blender"],                //   programs its jobs may run
-    "network": false
+    "network": false                        //   true: it may download through api.downloads
   },
   "contributes": {                          // what it adds (the workbench reads these without running the plugin)
     "tools": [{ "id": "terrain", "title": "Terrain", "icon": "⛰" }],
@@ -41,6 +41,11 @@ my-plugin/
   "activation": ["onTool:terrain", "onCommand:smooth", "onRoute"]
 }
 ```
+
+**API versions.** 1.2.x (`api.agents`, per-action grants, the provider's `{ by, jobDir }`, `nfWorkbench.on`) and
+1.3.0 (`api.downloads`) were made on two branches at once, so neither has the other's additions. 1.4.0 is the first
+with both: a plugin that uses both asks for `^1.4.0`. (1.3.0 also had `api.agent`, an inbox for build jobs; it went
+with the code-built model method and is not in 1.4.0.)
 
 Extension points: `tools`, `editors`, `panels`, `inspectors`, `commands`, `statusItems`, `workflows`, `services`, and
 `settings`. Activation events: `onStartup`, `onProject` (each time a project opens), `onRoute` (a request to its
@@ -67,6 +72,7 @@ export function deactivate() {}   // optional
 | `jobs.run(label, steps)` | one job (the editor runs one at a time); a step is `{ label, run: async (log) => … }` or `{ label, command: [program, …args] }` with the program in `touches.commands`. Returns `{ job, done }` |
 | `routes.get(path, fn)`, `.post(path, fn, { limit })` | served at `/api/p/<id><path>`; `fn({ query, body })` returns JSON. A POST's JSON body is at most 2 MB, or `limit` bytes when the route gives one (since 1.2.2; a whole number up to 64 MB); a larger body is refused with 413 before `fn` runs. To refuse, throw an error whose `code` is 400 to 499: the page gets that status and `{ error }` (and `needsConfirm: true` when the error has it). Any other throw counts as the plugin failing and turns it off |
 | `routes.file(rel)` | for a route to return: the project file itself, sent as an image (`.png`, `.jpg`, `.webp`), JSON or text, anything else as bytes to save; a missing file is a 404 (since 1.1.0) |
+| `downloads.github(repo, { ref, into, check })`, `.release(repo, { tag, asset, into, unpack, sha256, check })`, `.dir(into)` | since 1.3.0, for a plugin whose `touches.network` is `true`: a repository's branch from GitHub (its .tar.gz, no git), or one file of a release (`unpack`: `zip`, `none` for a single program, or `dmg`, a Mac disk image, which also needs `hdiutil` in `touches.commands`), checked against `sha256` when given. It is unpacked beside `<storage>/<into>` (`into` a plain folder name, else 400), handed to `check(folder)`, which may throw to keep what was there, and then takes that folder's place. Returns `{ dir, … }`. Only plain files and folders are written |
 | `agents.list()`, `.defaultAgent()`, `.launch(options)`, `.stop(runId)`, `.running()`, `.touch(runId)`, `.staleRun(jobDir)`, `.onExit(fn)` | since 1.2.0: start a coding agent headless on a job folder of the reviews folder; see [Agents](#agents) below |
 | `events.emit(name, data)` | to the page's live stream, as `<id>/<name>` |
 | `hooks.on(name, fn)` | `check` (warnings for Problems: `[{ kind, text, sel, at }]`), `validate` (errors that stop a save) |
@@ -252,5 +258,5 @@ nfgames plugin trust acme.terrain-tools             # approve one (shows what it
 
 A plugin is **trusted code**: once allowed, it runs with your rights, like a VS Code extension or a Blender add-on.
 `touches` is shown when you are asked, and the editor holds a plugin to it **through its API** (`api.files` refuses
-undeclared paths, `api.jobs` undeclared programs), which stops mistakes; it cannot stop a plugin that deliberately
+undeclared paths, `api.jobs` undeclared programs, `api.downloads` a plugin that did not declare the network), which stops mistakes; it cannot stop a plugin that deliberately
 reaches around the API. Install plugins you trust.
