@@ -87,6 +87,10 @@ describe('a forma build cycle', () => {
     assert.match(r.glbSha256, /^[0-9a-f]{64}$/); assert.deepEqual(Object.keys(r.times), ['build', 'score', 'render']);
     assert.deepEqual(readdirSync(store).sort(), ['compare', 'lit', 'ship.forma']); assert.equal(readFileSync(join(store, 'ship.forma'), 'utf8'), 'a = box(1,1,1)\n');
     assert.equal(readFileSync(join(store, 'compare', 'sheet.png'), 'utf8'), 'png'); assert.ok(readdirSync(join(store, 'lit')).includes('hero.png'));
+    // the references' background warning goes into the record, as given; none given, it is null
+    assert.equal(r.background, null);
+    const w = await runCycle({ engines, root, model: m, n: 2, stage: 'blockout', background: 'The backgrounds are not plain.', log: () => {} });
+    assert.equal(w.background, 'The backgrounds are not plain.');
   });
 
   it('gpu is passed only when Jolteon has a GPU build, and py gets its -3', async () => {

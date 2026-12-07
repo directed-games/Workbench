@@ -136,7 +136,9 @@ export function createBuildCard({ api, form, draft, redraw }) {
         said.length ? h('ul', { className: 'mm-views-check' }, ...said.map((t) => h('li', { className: 'mm-need bad' }, h('span', { className: 'mark', textContent: '✕' }), h('div', { textContent: t })))) : h('p', { className: 'mm-note', textContent: 'The views do not contradict each other.' }),
         said.length ? h('p', { className: 'mm-note', textContent: 'These go into the agent\'s brief: it decides which view is right for each before it models there.' }) : null];
     }
-    return h('div', { className: 'mm-needs' }, head, ...body);
+    // views on shading or a floor: said whether forma-ref ran or not
+    const bg = !measuring && refs && typeof refs.background === 'string' && refs.background ? h('p', { className: 'mm-need bad mm-background', textContent: refs.background }) : null;
+    return h('div', { className: 'mm-needs' }, head, ...body, bg);
   }
   function render() {
     const why = whyNot(), live = builds.find((b) => OPEN.includes(b.state)), last = builds[0];

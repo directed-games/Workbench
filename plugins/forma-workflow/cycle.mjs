@@ -83,7 +83,7 @@ const filesOf = (d) => (existsSync(d) ? readdirSync(d, { withFileTypes: true }).
  * renders and the script, made fresh: what the user is shown at a checkpoint is what the cycle made, whatever the agent does after.
  * The record says where the cycle is kept (`folder`, a whole path), the SHA-256 of the .glb it made, and how long each step took.
  */
-export function cycleSteps({ engines, root, model: { dir, slug }, n, stage, note = '', signal, refsDir = null, folder = n, store = null }, onRecord = () => {}) {
+export function cycleSteps({ engines, root, model: { dir, slug }, n, stage, note = '', signal, refsDir = null, folder = n, store = null, background = null }, onRecord = () => {}) {
   const parts = dir.split('/').filter(Boolean), cycle = [...parts, `${slug}.cycles`, String(folder)].join('/'), started = Date.now();
   const script = join(root, ...parts, `${slug}.forma`), refs = refsDir || join(root, ...parts, `${slug}.refs`);
   const st = { priv: null, built: false, error: null, scores: {}, mean: null, places: [], notes: [], renders: [], sheet: null, bytes: null, times: {} };
@@ -149,7 +149,7 @@ export function cycleSteps({ engines, root, model: { dir, slug }, n, stage, note
           copy(P(`${slug}.glb`), to);
         }
         const record = { n, stage, note: st.notes.join(' - '), built: st.built, error: st.error, scores: st.scores, mean: st.mean, places: st.places, renders: st.renders, sheet: st.sheet, script: `${cycle}/${slug}.forma`,
-          folder: at, glbSha256, times: { build: st.times.build ?? 0, score: st.times.score ?? 0, render: st.times.render ?? 0 }, seconds: Math.round((Date.now() - started) / 100) / 10, at: new Date().toISOString() };
+          folder: at, glbSha256, background: typeof background === 'string' && background ? background : null, times: { build: st.times.build ?? 0, score: st.times.score ?? 0, render: st.times.render ?? 0 }, seconds: Math.round((Date.now() - started) / 100) / 10, at: new Date().toISOString() };
         writeSafely(join(at, 'cycle.json'), `${JSON.stringify(record, null, 2)}\n`);
         log(`cycle ${n}: ${st.built ? `built, mean ${st.mean ?? 'not scored'}` : 'the build failed'}\n`);
         cleanup(); onRecord(record);

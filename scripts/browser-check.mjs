@@ -494,6 +494,8 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
       if (!/^Build: Check skiff/.test(tab.title || '')) fail('the Build tab is titled Build: <name>');
       if (tab.state !== 'Waiting for you' || !/Cycle 2 of 15/.test(tab.top) || !/Stage: parts/.test(tab.top) || !/Mean 0\.848/.test(tab.top) || !/Max cycles/.test(tab.top)) fail('the Build tab says the state in words, the stage, the cycle of the max cycles and the mean');
       if (!tab.output) fail('Agent output is off when no agent is running');
+      const bg = await wb.evaluate(() => document.querySelector('.fw-cycle-detail .fw-background')?.textContent || '');
+      if (!/^The backgrounds are not plain \(shading or a floor\)/.test(bg)) fail(`a cycle scored against references on shading or a floor says so (${bg})`);
       if (!/Checkpoint after blockout/.test(tab.question || '') || !/Add cycles/.test(await wb.locator('.fw-ask').textContent())) fail('a waiting build shows its question, with Add cycles');
       const cue = () => wb.evaluate(() => { const q = document.querySelector('.fw-question'); return { short: q.closest('.fw-ask').classList.contains('short'), title: q.title, text: q.textContent, mark: getComputedStyle(q, '::before').content }; });
       const opened = await cue();

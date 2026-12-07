@@ -14,6 +14,7 @@ import { jobId } from '../../src/reviews.mjs';
 import { writeStatus } from '../../src/matchloop.mjs';
 import { writeSafely } from '../../src/requests.mjs';
 import { STAGES, checkedDir, killTree } from './cycle.mjs';
+import { backgroundWarning } from './background.mjs';
 
 export const KINDS = ['vehicle', 'character', 'creature', 'object'];
 const REF_VIEWS = ['front', 'back', 'left', 'right', 'top', 'bottom'];   // the views forma-ref reads; others (three-quarter) are for the eye
@@ -166,9 +167,14 @@ export function createBuild(project, { draft, form, now = new Date(), measure = 
 /**
  * The reference check: `forma-ref measure <refsDir> --json` (with `longest`, in metres), started without a shell and
  * stopped after 60 s. { agreement: { 'front/back': overlap after mirroring }, contradictions: [plain sentences] }, or
- * { error } when it could not run: a warning, never a reason to stop.
+ * { error } when it could not run: a warning, never a reason to stop. Either way `background` is BACKGROUND (a sentence)
+ * when a view does not stand on a plain, even background, else null.
  */
-export function measure(engines, refsDir, { longest = null, timeoutMs = MEASURE_MS } = {}) {
+export async function measure(engines, refsDir, opts = {}) {
+  const [m, background] = await Promise.all([measureRef(engines, refsDir, opts), backgroundWarning(refsDir)]);
+  return { ...m, background };
+}
+function measureRef(engines, refsDir, { longest = null, timeoutMs = MEASURE_MS } = {}) {
   return new Promise((done) => {
     if (!engines || !engines.formaRef) return done({ error: 'forma-ref is not built, so the references were not checked.' });
     let out = '', err = '', settled = false, timer = null, child;
@@ -229,6 +235,7 @@ export function briefText(job, { cli, root, editorRoot, jobDir, engines = null }
       : [`5. What forma-ref measure warns about the references (views that disagree, and places one view shows and another leaves no room for):${measured.contradictions?.length ? '' : ' nothing.'}`, ...(measured.contradictions || []).map((c) => `- ${c}`),
         ...(Object.keys(measured.agreement || {}).length ? [`Opposite views agree (overlap after mirroring, 1 is identical): ${Object.entries(measured.agreement).map(([k, v]) => `${k} ${v}`).join(', ')}.`] : []),
         'Decide which view is right for each warning before you model there, and write the decision as a comment in the script.'].join('\n'));
+  if (measured?.background) out.push(`${measured.background} The workbench scores against these views as they are: read the scores as rough, and trust the lit renders.`);
   const max = job.cycles?.max ?? f.cycles;
   out.push(`6. You have ${max} cycles; a build that fails counts as one. ${splitOf(max)} ${job.checkpoints
     ? 'Checkpoints are on: the workbench stops you after the first cycle of the stage after blockout, after the first cycle of the stage after detail, and at the end, so the user can look. You are started again with their decision.'

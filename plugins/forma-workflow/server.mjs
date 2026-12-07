@@ -21,6 +21,7 @@ import { writeStatus } from '../../src/matchloop.mjs';
 import { findEngines, mcpServers } from './engines.mjs';
 import { STAGES, checkedDir, cycleSteps, decide } from './cycle.mjs';
 import { briefText, buildState, checkForm, createBuild, measure, modelsElsewhere, resumeText, targetFolder } from './build.mjs';
+import { backgroundWarning } from './background.mjs';
 
 const SERVICE = 'nfgames.forma-workflow/forma', GRANTS = [`${SERVICE}#cycle`, `${SERVICE}#finish`], SLUG = /^[a-z0-9][a-z0-9-]{0,45}$/;
 const BUSY_MS = 3000, BUSY_MAX_MS = 30 * 60 * 1000, TOUCH_MS = 60000, NOTES = 20000, MAX_PINS_BYTES = 4 * 1024 * 1024;
@@ -149,12 +150,11 @@ export function activate(api) {
   function markDelivered(b) {
     const dir = join(b.jobDir, 'requests'); let names = [];
     try { if (!lstatSync(dir).isDirectory()) return; names = readdirSync(dir); } catch { return; }
-    for (const f of names.filter((x) => /.json$/.test(x) && !x.endsWith('.answer.json'))) {
-      const a = plainJson(join(dir, f.replace(/.json$/, '.answer.json'))), to = join(dir, f.replace(/.json$/, '.delivered'));
+    for (const f of names.filter((x) => /\.json$/.test(x) && !x.endsWith('.answer.json'))) {
+      const a = plainJson(join(dir, f.replace(/\.json$/, '.answer.json'))), to = join(dir, f.replace(/\.json$/, '.delivered'));
       if (!isObj(a) || typeof a.ok !== 'boolean') continue;
       try { lstatSync(to); continue; } catch { /* not marked yet */ }
-      try { writeSafely(to, `${new Date().toISOString()}
-`); } catch (e) { api.log(`build ${b.id}: ${f} not marked delivered: ${e.message}`); }
+      try { writeSafely(to, `${new Date().toISOString()}\n`); } catch (e) { api.log(`build ${b.id}: ${f} not marked delivered: ${e.message}`); }
     }
   }
   /** Starts the build's agent: in the model's folder, given only the job folder, allowed the cycle and finish actions without asking. */
@@ -194,7 +194,8 @@ export function activate(api) {
       if (gone.length) later(`The engines are not ready, so the round did not run: ${gone.map((m) => m.text).join('; ')}.`);
       // n counts this build's cycles; its folder comes after those an earlier build of the same model left
       const folder = (Number.isInteger(b.job.cycles.offset) ? b.job.cycles.offset : 0) + n; let record = null;
-      const steps = cycleSteps({ engines: eng, root, model: b.job.model, n, folder, stage, note, signal: ac.signal, refsDir: b.refsDir, store: join(b.dir, 'cycles', String(n)) }, (r) => { record = r; });
+      const background = await backgroundWarning(b.refsDir);   // the references the cycle is scored against, as the user's step 3 check said them
+      const steps = cycleSteps({ engines: eng, root, model: b.job.model, n, folder, stage, note, signal: ac.signal, refsDir: b.refsDir, store: join(b.dir, 'cycles', String(n)), background }, (r) => { record = r; });
       const run = await whenFree(`Build ${nameOf(b)}: cycle ${n}`, steps, b, ac.signal, say);
       say(`Cycle ${n}: building, scoring and rendering lit (the renders take minutes on the CPU).`);
       const job = await run.done;

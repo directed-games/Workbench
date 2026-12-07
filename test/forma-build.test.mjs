@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { newDraft, startRound, settleRound, pickConcept, approveConcept, viewPrompt, pickView, approveViews } from '../plugins/model-maker/draft.mjs';
 import { briefText, buildState, createBuild, measure, modelsElsewhere, resumeText, targetFolder } from '../plugins/forma-workflow/build.mjs';
 import { REPO, WINDOWS, fakeCommand } from './helpers.mjs';
+import { png } from './match-fixtures.mjs';
+import { BACKGROUND } from '../plugins/forma-workflow/background.mjs';
 
 const PNG = (tag) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(tag)]);
 const SKILL = () => readFileSync(join(REPO, 'skills', 'forma-build', 'SKILL.md'), 'utf8');
@@ -261,6 +263,16 @@ process.stdout.write(JSON.stringify({ longest: a.includes('--longest') ? Number(
     assert.match(slow.error, /stopped/);
     assert.match((await measure({ formaRef: null }, top)).error, /not built/);
     assert.match((await measure({ formaRef: join(top, 'nothing-here.exe') }, top)).error, /could not start/);
+  });
+
+  it('says when the views do not stand on a plain background, even when forma-ref cannot run', async () => {
+    const engines = { formaRef: join(bin, `forma-ref${X}`) }, refs = join(top, 'studio refs'); mkdirSync(refs);
+    const W = 80, H = 60, inBox = (x, y) => x > 24 && x < 56 && y > 18 && y < 42;
+    writeFileSync(join(refs, 'front.png'), png(W, H, (x, y) => (inBox(x, y) ? [30, 30, 30] : [235, 235, 235])));
+    assert.equal((await measure(engines, refs)).background, null, 'plain: no warning');
+    writeFileSync(join(refs, 'left.png'), png(W, H, (x, y) => (inBox(x, y) ? [30, 30, 30] : y > 44 ? [110, 100, 90] : [250 - y, 250 - y, 250 - y])));
+    assert.equal((await measure(engines, refs)).background, BACKGROUND);
+    assert.equal((await measure({ formaRef: null }, refs)).background, BACKGROUND);
   });
 });
 

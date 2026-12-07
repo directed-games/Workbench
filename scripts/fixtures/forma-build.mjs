@@ -3,6 +3,7 @@
 // PNG writer, no dependency): a hull's outline for each reference view, the same shape shaded for each lit render.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { BACKGROUND } from '../../plugins/forma-workflow/background.mjs';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { newDraft, startRound, settleRound, pickConcept, approveConcept, viewPrompt, pickView, approveViews } from '../../plugins/model-maker/draft.mjs';
@@ -88,7 +89,7 @@ export function writeFormaFixture(root, { reviews = '.review' } = {}) {
     // the places as forma-ref writes them: the axes a list
     return { n, stage, note, built: true, error: null, scores, mean, places: [{ view: 'left', kind: 'missing', share: 0.04 / n, axes: ['y', 'z'], lo: [1.6, 0.4], hi: [2.1, 0.7] }],
       renders: [...views, 'hero'].map((v) => `${c}/lit/${v}.png`), sheet: `${c}/compare/sheet.png`, script: `${c}/${slug}.forma`, folder: join(root, ...c.split('/')),
-      glbSha256: n === 2 ? createHash('sha256').update(model).digest('hex') : null, times: { build: 0.4, score: 1.1, render: 36.9 + n }, seconds: 38.4 + n, at };
+      glbSha256: n === 2 ? createHash('sha256').update(model).digest('hex') : null, background: n === 2 ? BACKGROUND : null, times: { build: 0.4, score: 1.1, render: 36.9 + n }, seconds: 38.4 + n, at };
   });
   put(`${dir}/${slug}.glb`, model);
   const form = { kind: 'vehicle', length: 4.2, moves: 'the cabin door hinges on its left side', notes: '', cycles: 15, checkpoints: true, agent: null };

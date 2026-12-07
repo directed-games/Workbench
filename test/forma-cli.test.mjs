@@ -61,6 +61,9 @@ test('the NEXT line follows the decision, and a failed build prints its error li
     const b = await run(['round', JOB, '--stage', 'parts'], t.project);
     assert.equal(b.last, 'NEXT: out of cycles, write nothing more and exit');
     assert.match(b.out, /build failed/); assert.match(b.out, /line two/);
+    assert.doesNotMatch(a.out, /WARNING/);
+    const t2 = setup(), stop2 = t2.answerer(() => okAnswer('continue', { record: { ...record, background: 'The backgrounds are not plain (shading or a floor): the scores will not be reliable. Use views on a plain, even background.' } }));
+    try { const w = await run(['round', JOB, '--stage', 'parts'], t2.project); assert.match(w.out, /\nWARNING: The backgrounds are not plain \(shading or a floor\): the scores will not be reliable\./); assert.equal(w.last, 'NEXT: continue'); } finally { stop2(); t2.done(); }
   } finally { stop(); t.done(); }
 });
 

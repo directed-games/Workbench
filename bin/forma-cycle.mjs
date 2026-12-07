@@ -74,6 +74,7 @@ function show(result) {
   }
   if (r.mean !== null && r.mean !== undefined) lines.push(`mean ${num(r.mean)}`);
   for (const [v, s] of Object.entries(r.scores || {})) lines.push(`  ${v} ${num(s)}`);
+  if (typeof r.background === 'string' && r.background) lines.push(`WARNING: ${r.background}`);   // the references stand on shading or a floor
   const places = r.places || [];
   if (places.length) lines.push('off:', ...places.map((p) => `  ${p.kind} in ${p.view}, ${Math.round(p.share * 1000) / 10}%, ${(p.axes || []).join('/')} from ${JSON.stringify(p.lo)} to ${JSON.stringify(p.hi)}`));
   if (pins.length) lines.push('unread pins from the user:', ...pins.map((p, i) => `  ${p.n ?? i + 1}. ${p.note || '(no note)'} | mesh ${p.mesh || 'none'} | screenshot ${p.screenshot || 'none'}`));

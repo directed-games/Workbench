@@ -311,6 +311,8 @@ export function createBuildTab({ el, api, id, docId }) {
           title: c.times ? `build ${c.times.build} s, score ${c.times.score} s, lit renders ${c.times.render} s (seven views; on the CPU they take minutes)` : '' }),
         h('span', { className: 'grow' }), open),
       h('p', { className: 'fw-note', textContent: c.note || '(no note)' }),
+      // the references stand on shading or a floor: the scores are rough
+      typeof c.background === 'string' && c.background ? h('p', { className: 'fw-bad fw-background', textContent: c.background }) : null,
       failed ? h('div', { className: 'fw-error' }, h('p', { className: 'fw-bad', textContent: `Forma refused the script: ${firstLine(c.error) || 'no message'}` }), h('pre', { className: 'fw-pre', textContent: c.error || '' })) : null,
       failed ? null : seg, failed ? null : viewSlot,
       Array.isArray(c.places) && c.places.length ? h('div', {}, h('h4', { textContent: 'Where it is off' }), h('ul', { className: 'fw-places' }, ...c.places.map((p) => h('li', { textContent: placeText(p) })))) : null,
