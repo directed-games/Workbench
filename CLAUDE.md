@@ -1,7 +1,7 @@
 # NFGames Map Editor: notes for Claude
 
 A map editor in the browser with a 3D model pipeline beside it: reference images, a generated model, a scorer that
-measures the model against its references, and review jobs in which a Claude Code session improves a model. The
+measures the model against its references, and review jobs in which an agent (Claude Code, Codex, Gemini or one the user adds) improves a model; the workbench starts it. The
 README describes every feature; this file says how to work here and what is waiting to be done.
 
 ## Working here
@@ -24,10 +24,12 @@ README describes every feature; this file says how to work here and what is wait
 | The command line a session uses | `bin/match.mjs` (`score`, `outline`, `start`, `round`, `status`, `finish`) |
 | A loop's rounds and when it stops | `src/matchloop.mjs`, `decide` and `drift` in `src/match.mjs` |
 | Review jobs and their workflows | `src/reviews.mjs`, `skills/model-review/SKILL.md` |
+| Agents: finding, testing, starting and stopping them | `src/agents.mjs` (adapters; only codex is `confined`), the Agents screen in `src/shell/workbench.js`, launch and answer in `src/server.mjs` |
 | The ComfyUI workflow and the Blender scripts | the other repository, `comfy-ui-model-workflows` (its `pipeline.json` names them) |
 
 Rules that hold across it:
 
+- Tests that need an agent use `fakeCommand` stand-ins (`test/helpers.mjs`); never call a real agent CLI from a test.
 - A session never judges its own result. Every score comes from `bin/match.mjs`.
 - A GPU run never starts without the user pressing a button.
 - Any change to `src/match/score.py` changes the scorer's hash, so cached scores and kept view checks are made

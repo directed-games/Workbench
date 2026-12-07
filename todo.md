@@ -12,7 +12,7 @@ reference images: `docs/superpowers/specs/2026-11-23-model-references-design.md`
       rebuilt from `<name>.parts.json`, measured with `match.mjs outline`. Open: the proof by hand on the ship (a loop job with this
       workflow, target 0.85, three rounds) needs another computer; put what it reached, and what the outlines could not give it, here.
 - [x] **Reference match** and the **match loop** (`src/match.mjs`, `src/match/score.py`, `bin/match.mjs`). Open:
-      - the loop's first round is still a session's work: nothing starts a Claude Code session for a job;
+      - [x] the loop's first round: the workbench starts the chosen agent for a job (Agents screen, `src/agents.mjs`);
       - the limits of `match.limits` are one number for the whole model: the `measured` workflow has no size or triangle limit, but a model
         that is meant to grow in any other workflow still has to turn the limit off in `match.limits`;
       - a lighting match for the colour score (reference art is shaded, the render is flat);

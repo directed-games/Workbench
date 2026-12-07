@@ -541,11 +541,13 @@ What it does not do (yet):
 
 The **model viewer** (**Model viewer** in the bar, or `http://127.0.0.1:<port>/viewer`, which the editor prints on
 start; `?model=<path>` opens one model, and says so when the project has no such file) shows a game's
-models (`.glb` and `.fbx`), lets you inspect geometry, materials and animations, and sends what is wrong with them to a
-Claude Code session. Open a model, drop **pins** on the spots that
+models (`.glb` and `.fbx`), lets you inspect geometry, materials and animations, and sends what is wrong with them to an
+agent. Open a model, drop **pins** on the spots that
 need fixing, write a note on each (drop or paste up to four reference images onto a pin), choose a **workflow**
-and press **Send to agent**. The job lands in an inbox folder; a Claude Code session watching it fixes the model
-and reports back, and the job list on the page shows its state.
+and press **Send to agent**. The workbench writes the job to its inbox folder and starts the agent you chose on it (see
+[Agents and services](#agents-and-services)); the agent fixes the model and reports back, and the job list on the page
+shows its state. The agent's output is live in the **Agent** tab at the bottom. A session you started yourself, watching
+the inbox, is the second way to take a job.
 
 ### What the viewer lists
 
@@ -898,25 +900,45 @@ How to write one, what it gets, and what trust means: [`docs/plugins.md`](docs/p
 
 ## Agents and services
 
-**The workbench owns the workflow; your agent carries out the parts that need judgement.** Any agent that can run
-commands works (Claude Code, Codex, others): point it at [`skills/nfgames/SKILL.md`](skills/nfgames/SKILL.md), which
-says how to start the editor, watch for work, carry out a job, ask the editor for a service and report back.
+**The workbench owns the workflow; your agent carries out the parts that need judgement.** The workbench starts the
+agent for you: no terminal, no session to keep open. It knows three agents (Claude Code, Codex and Gemini CLI) and any
+command you add yourself.
 
-| Harness | How |
+**Agents** (the 🤖 in the bar) lists each agent, whether the workbench found it on this machine, and its version.
+Press **Test** and the workbench starts the agent once and asks it to answer `READY`; only an agent that answered is
+ready. **Make default** picks the one that **Send to agent** uses (the viewer can pick another for one job).
+**Add another agent** takes any command that reads its instructions from a file or from standard input: put one
+argument on each line, and use `{brief}` for the instructions file, `{workdir}` for the work folder and `{mcpConfig}`
+for a tools file. The workbench does not sign an agent in: sign in to each once, as you do on the command line. The top
+bar shows the default agent as ready, **working on** a job, **watching**, or **○ No agent ready**; a click opens Agents.
+**Stop** ends a run.
+
+**Send to agent** starts the chosen agent on the job, in the model's folder, with the job's instructions on its standard
+input. The agent writes `status.json` (`working`, then `done`, `failed` or `needs-input`). When it asks a question, the
+job list shows an answer box, and your answer starts the agent again with it. An agent that ends without reporting
+leaves the job `failed`, with its last lines. An agent that is silent for 20 minutes is stopped. If the editor was
+closed while an agent ran, the job is marked `failed` when it starts again.
+
+**A watching session** is the second way. Start any agent that can run commands yourself, point it at
+[`skills/nfgames/SKILL.md`](skills/nfgames/SKILL.md) (which says how to start the editor, watch for work, carry out a
+job, ask the editor for a service and report back), and choose **A session I started myself** in the viewer; the job
+waits in the inbox for it. A job the workbench started an agent on is never also taken by a watcher.
+
+| Harness | How, for a watching session |
 |---|---|
 | Claude Code | copy the skill: `cp -r <editor>/skills/nfgames <project>/.claude/skills/` |
 | Codex | add a line to the project's `AGENTS.md`: "For the NFGames editor, follow <editor>/skills/nfgames/SKILL.md" |
 | anything else | tell it to read that file |
 
-The top bar shows **● Agent: Claude Code · watching** while an agent's watcher runs (`review-watch --agent <name>`
-writes a heartbeat), and **○ No agent connected** otherwise.
+The top bar shows **● Agent: Claude Code · watching** while a watcher runs (`review-watch --agent <name>` writes a
+heartbeat).
 
 **Services** are what plugins can do for you and your agent: image generation (built in, through your Codex login),
 and whatever other plugins add (voice, image to 3D, …). **🔌 Services** shows each one in plain words, with
 **Connect…** (keys go into the macOS Keychain; elsewhere a file only you can read), a status light, this month's spend
 and a budget. Costly calls ask you first. An agent never gets a key: it writes a request file in its job folder with
 this session's token, the editor runs the service and writes the answer, asking you the first time the agent uses a
-service in a session, and whenever a call costs.
+service in a session, and whenever a call costs. A run the workbench started counts as connected, for as long as it runs.
 
 ## Save and backups
 
@@ -1032,9 +1054,16 @@ The editor reads and writes files on your machine, so it accepts requests only f
   as `overlay-<view>.png` or `render-<view>.png`. `bin/match.mjs` writes only inside a job's own folder (a plain job id).
 - **Keys and agents.** Service keys never leave the host: not to the page, not to agents, not onto a command line
   (the Keychain gets them on its standard input). Agent requests are files the editor answers only with this
-  session's token (written owner-only at start), while an agent's watcher is running, for files newer than the
-  session, never through links, and after the user allows that agent to use that service; the spend guard applies too.
-  Image references for Codex must be image files inside the project.
+  session's token (written owner-only at start), while an agent's watcher or a run the workbench started is running,
+  for files newer than the session, never through links, and after the user allows that agent to use that service; the
+  spend guard applies too. Image references for Codex must be image files inside the project.
+- **Launched agents.** The workbench starts an agent with `shell: false`, no window, and its instructions on standard
+  input (never a long command line). A launched agent gets one added folder, its job folder; it reads the session
+  token from `.session.json` in the reviews folder. It runs the match script by its absolute path and cannot write to the editor's own code.
+  The workflow instructions come from the project's own config, looked up by id, never from the text in `job.json`.
+  Service keys never reach it. **Only Codex is confined**: its sandbox holds its writes to the model's folder and the job
+  folder. Claude Code, Gemini CLI and any agent you add are marked **can write outside the model's folder**, because
+  their command lines have no way to stop it; run them only on projects you trust.
 - **Plugins.** A plugin is trusted code: the user is asked once, and again when it changes (a folder plugin's files, a
   package's pinned bytes), shown what it declares it touches. Built-in plugins are trusted; every other plugin waits until
   approved (the Plugins screen, or `nfgames plugin trust <id>`). Installed packages are cached by their source and checked
