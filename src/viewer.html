@@ -1294,9 +1294,10 @@ function drawJobs(reviews) {
       const ans = el('textarea', { placeholder: 'Your answer', value: answers.get(j.id) || '', oninput: () => answers.set(j.id, ans.value) }), btn = el('button', { textContent: 'Answer', className: 'primary' });
       // the agent carrying the answer on: the one that ran the job, unless another is picked here
       // the agent that ran it: the job's, or the default one when the job names none; one that is not ready says so
+      // it carries the warning unless it is known to be confined, so the warning is there before the agent list has loaded
       const ranId = j.agent || (allAgents.find((a) => a.isDefault) || {}).id || null, ran = allAgents.find((a) => a.id === ranId), ready = agentList.some((a) => a.id === ranId);
       const who = el('select', { className: 'answer-agent', title: 'The agent that carries your answer on', onchange: () => { if (who.value) answerAgents.set(j.id, who.value); else answerAgents.delete(j.id); } },
-        el('option', { value: '', textContent: `The agent that ran it${ranId ? ` (${ready ? ran.label || ran.id : `${ranId} (not ready)`})` : ''}${ran && !ran.confined ? " — can write outside the model's folder" : ''}` }), ...agentList.filter((a) => a.id !== ranId).map(agentOption));
+        el('option', { value: '', textContent: `The agent that ran it${ranId ? ` (${ready ? ran.label || ran.id : `${ranId} (not ready)`})` : ''}${ranId && !(ran && ran.confined) ? " — can write outside the model's folder" : ''}` }), ...agentList.filter((a) => a.id !== ranId).map(agentOption));
       if ([...who.options].some((o) => o.value === answerAgents.get(j.id))) who.value = answerAgents.get(j.id);
       btn.onclick = async () => { if (!ans.value.trim()) return; btn.disabled = true; try { await post('/api/review/answer', { id: j.id, answer: ans.value, ...(who.value ? { agent: who.value } : {}) }); answers.delete(j.id); answerAgents.delete(j.id); pollJobs(); } catch (e) { say(`not sent: ${e.message}`, 'bad'); btn.disabled = false; } };
       kids.push(el('div', {}, ans, who, btn));
