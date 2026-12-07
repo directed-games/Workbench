@@ -10,10 +10,20 @@ import { commandFiles } from './services.mjs';
 const json = (o) => JSON.stringify(o, null, 2);
 const TOOLS = 'Bash,Read,Edit,Write,Glob,Grep,mcp__forma,mcp__jolteon,mcp__bonedry,mcp__hullyeah';
 
-// One line of output → the words a person reads, or null for bookkeeping. A line that is not a JSON object is the
-// program's own words (an error on stderr, say) and passes through; `pick` reads the agent's text from a JSON event.
 // where gemini-cli keeps the machine's own settings when no variable says otherwise
 const GEMINI_SYSTEM_DIR = { win32: 'C:\\ProgramData\\gemini-cli', darwin: '/Library/Application Support/GeminiCli', linux: '/etc/gemini-cli' };
+const geminiSystemDir = () => GEMINI_SYSTEM_DIR[process.platform] ?? GEMINI_SYSTEM_DIR.linux;
+/** JSON with // and /* *\/ comments taken out (outside strings), as gemini-cli reads its settings. */
+const stripComments = (t) => { let out = '', i = 0, str = false;
+  while (i < t.length) { const c = t[i];
+    if (str) { out += c; if (c === '\\') { out += t[i + 1] ?? ''; i += 2; continue; } if (c === '"') str = false; i++; continue; }
+    if (c === '"') { str = true; out += c; i++; } else if (c === '/' && t[i + 1] === '/') { while (i < t.length && t[i] !== '\n') i++; } else if (c === '/' && t[i + 1] === '*') { const e = t.indexOf('*/', i + 2); i = e < 0 ? t.length : e + 2; } else { out += c; i++; } }
+  return out; };
+/** The machine's own Gemini system settings: {} when there is no file; throws when there is one that cannot be read as settings. */
+const readGeminiSystem = (file) => { let t; try { t = readFileSync(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return {}; throw e; }
+  const o = JSON.parse(stripComments(t.replace(/^\uFEFF/, ''))); if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error('not a settings object'); return o; };
+// One line of output → the words a person reads, or null for bookkeeping. A line that is not a JSON object is the
+// program's own words (an error on stderr, say) and passes through; `pick` reads the agent's text from a JSON event.
 const words = (pick) => (line) => { const t = String(line).trim(); if (!t) return null; if (t[0] !== '{') return t;
   let o; try { o = JSON.parse(t); } catch { return t; }
   let r; try { r = pick(o); } catch { r = null; } return typeof r === 'string' && r.trim() ? r.trim() : null; };
@@ -26,7 +36,7 @@ export function readableText(parse, raw) {
 
 // command(run) → { args (each a whole argument), stdin: 'brief' | null, files: { absPath: text } written before the start,
 //   env: variables set for the run, envDefaults: variables set only when the environment has none }.
-// refuse({ workdir }) → why it must not start there, or null.
+// refuse({ workdir, env }) → why it must not start there, or null. Both are given the environment the run starts from (env).
 // parse(line) → string | null: the readable words of one line of its output (agent.log keeps the raw lines).
 export const ADAPTERS = {
   // Not confined: its Bash tool is unrestricted and can write anywhere (only codex's sandbox holds writes to the work folder).
@@ -39,13 +49,25 @@ export const ADAPTERS = {
     parse: words((o) => (o.type === 'assistant' ? texts(o.message && o.message.content) : o.type === 'result' ? o.result : null)) },
   // Gemini cannot confine its writes. Its MCP servers go in a settings file of the job folder that it reads as its system
   // settings (GEMINI_CLI_SYSTEM_SETTINGS_PATH, gemini-cli 0.29: merged last, MCP servers added to the user's own); the model's
-  // folder is never written. A .gemini/settings.json already in the model's folder would be read too, and can start
-  // programs with nobody asked (yolo): Gemini is not started there. The machine's system defaults file stays where it is.
+  // folder is never written. That file replaces the machine's own system settings (machineSettings: the variable when the
+  // workbench has it, else gemini-cli's place for this platform), so it is that file's settings with our MCP servers over
+  // its own (ours win on a name clash); one that cannot be read is not dropped: Gemini is not started. A .gemini/settings.json
+  // or .gemini/extensions already in the model's folder would be read too, and can start programs with nobody asked (yolo):
+  // Gemini is not started there. The machine's system defaults file stays where it is.
   gemini: { id: 'gemini', label: 'Gemini CLI', program: 'gemini', confined: false, versionArgs: ['--version'],
-    refuse: ({ workdir }) => { try { lstatSync(join(workdir, '.gemini', 'settings.json')); } catch { return null; } return "This model's folder has its own Gemini settings (.gemini/settings.json), which can start programs. Remove that file or choose another agent."; },
-    command: ({ addDirs, mcpServers, jobDir }) => ({ args: ['-p', 'Follow the instructions given on standard input.', '--approval-mode', 'yolo', '--output-format', 'stream-json', ...(addDirs.length ? ['--include-directories', addDirs.join(',')] : [])],
-      stdin: 'brief', files: { [join(jobDir, 'gemini-settings.json')]: json({ mcpServers }) }, env: { GEMINI_CLI_SYSTEM_SETTINGS_PATH: join(jobDir, 'gemini-settings.json') },
-      envDefaults: { GEMINI_CLI_SYSTEM_DEFAULTS_PATH: join(GEMINI_SYSTEM_DIR[process.platform] ?? GEMINI_SYSTEM_DIR.linux, 'system-defaults.json') } }),
+    machineSettings: (env = {}) => env.GEMINI_CLI_SYSTEM_SETTINGS_PATH || join(geminiSystemDir(), 'settings.json'),
+    refuse: ({ workdir, env }) => {
+      const has = (...p) => { try { lstatSync(join(workdir, ...p)); return true; } catch { return false; } };
+      if (has('.gemini', 'settings.json')) return "This model's folder has its own Gemini settings (.gemini/settings.json), which can start programs. Remove that file or choose another agent.";
+      if (has('.gemini', 'extensions')) return "This model's folder has Gemini extensions (.gemini/extensions), which can start programs. Remove that folder or choose another agent.";
+      const file = ADAPTERS.gemini.machineSettings(env);
+      try { readGeminiSystem(file); } catch (e) { return `The Gemini settings of this machine (${file}) cannot be read (${e.message}), and a run would leave them out. Fix that file or choose another agent.`; }
+      return null; },
+    command: ({ addDirs, mcpServers, jobDir, env }) => { let machine = {}; try { machine = readGeminiSystem(ADAPTERS.gemini.machineSettings(env)); } catch { /* refuse stops a launch; a Test runs with ours alone */ }
+      const own = machine.mcpServers && typeof machine.mcpServers === 'object' && !Array.isArray(machine.mcpServers) ? machine.mcpServers : {};
+      return { args: ['-p', 'Follow the instructions given on standard input.', '--approval-mode', 'yolo', '--output-format', 'stream-json', ...(addDirs.length ? ['--include-directories', addDirs.join(',')] : [])],
+        stdin: 'brief', files: { [join(jobDir, 'gemini-settings.json')]: json({ ...machine, mcpServers: { ...own, ...mcpServers } }) }, env: { GEMINI_CLI_SYSTEM_SETTINGS_PATH: join(jobDir, 'gemini-settings.json') },
+        envDefaults: { GEMINI_CLI_SYSTEM_DEFAULTS_PATH: join(geminiSystemDir(), 'system-defaults.json') } }; },
     // the documented stream-json shape (not yet seen from a real run): a message's content, not the user's own
     parse: words((o) => (o.type === 'message' && o.role !== 'user' ? texts(o.content) : null)) },
   // Codex takes each MCP server as -c overrides (TOML values; a JSON string is a valid TOML string) and the brief on stdin (-).
@@ -130,7 +152,7 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     let result;
     try {
       writeFileSync(briefFile, 'Reply with the single word READY and nothing else.');
-      const c = a.command({ briefFile, workdir: dir, addDirs: [], mcpServers: {}, jobDir: dir });
+      const c = a.command({ briefFile, workdir: dir, addDirs: [], mcpServers: {}, jobDir: dir, env: E() });
       for (const [f, text] of Object.entries(c.files)) { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); }   // a new temporary folder: nothing is there
       result = await new Promise((resolve) => {
         let out = '', done = false, child;
@@ -167,7 +189,7 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     const key = jobKey(jobDir), live = () => [...runs.values()].some((r) => r.key === key);
     if (live()) throw fail(409, 'an agent is already working in this job folder');
     { const s = staleRun(resolve(jobDir)); if (s) throw fail(409, staleRunMessage(s.pid)); }
-    if (!Array.isArray(grants) || !grants.every((g) => typeof g === 'string')) throw fail(400, 'grants: a list of service names ("<plugin>/<service>")');
+    if (!Array.isArray(grants) || !grants.every((g) => typeof g === 'string')) throw fail(400, 'grants: a list of services ("<plugin>/<service>") or of their actions ("<plugin>/<service>#<action>")');
     // no agent named: the default when it is ready, else the first ready one
     const all = await rows(load()), id = agent ?? (all.find((r) => r.isDefault && r.ready) ?? all.find((r) => r.ready))?.id, row = typeof id === 'string' ? all.find((r) => r.id === id) : null;
     if (agent == null && !row) throw fail(400, 'No agent is ready: open Agents to connect one.');
@@ -175,11 +197,11 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     if (live()) throw fail(409, 'an agent is already working in this job folder');   // another launch got in while the list was read
     const a = adapterFor(id), prog = resolveProgram(a, E()); if (!prog) throw fail(400, row.help || `Not found: ${a.program}`);
     const jd = resolve(jobDir), wd = resolve(workdir || jobDir), briefFile = join(jd, 'brief.md'), logFile = join(jd, 'agent.log');
-    { const why = a.refuse?.({ workdir: wd }); if (why) throw fail(409, why); }
+    { const why = a.refuse?.({ workdir: wd, env: E() }); if (why) throw fail(409, why); }
     // The job folder can be written by the agent (a confined one too), so nothing here is written through a link it left:
     // the files are made new and renamed into place (writeSafely), and agent.log is removed and made anew (wx), then written by its descriptor.
     const text = String(brief ?? ''); mkdirSync(jd, { recursive: true }); writeSafely(briefFile, text);
-    const c = a.command({ briefFile, workdir: wd, addDirs, mcpServers, jobDir: jd });
+    const c = a.command({ briefFile, workdir: wd, addDirs, mcpServers, jobDir: jd, env: E() });
     for (const [f, t] of Object.entries(c.files)) { mkdirSync(dirname(f), { recursive: true }); writeSafely(f, t); }
     rmSync(logFile, { force: true, recursive: true }); const log = openSync(logFile, 'wx');
     const runId = randomBytes(6).toString('hex'), startedAt = now(), win = process.platform === 'win32';

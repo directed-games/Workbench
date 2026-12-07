@@ -19,7 +19,7 @@ test('claude adapter gives its Bash tool 10 minutes by default and at most (a bu
   assert.deepEqual(ADAPTERS.claude.command(run()).env, { BASH_DEFAULT_TIMEOUT_MS: '600000', BASH_MAX_TIMEOUT_MS: '600000' });
 });
 test('gemini adapter puts the MCP servers in a settings file of the job folder, read as its system settings, and is not confined', () => {
-  const c = ADAPTERS.gemini.command(run({ addDirs: ['D1', 'D2'] }));
+  const c = ADAPTERS.gemini.command(run({ addDirs: ['D1', 'D2'], env: { GEMINI_CLI_SYSTEM_SETTINGS_PATH: join(tmpdir(), 'no-such-gemini-settings.json') } }));
   assert.equal(c.stdin, 'brief'); assert.equal(ADAPTERS.gemini.confined, false);
   assert.deepEqual(Object.keys(c.files), [join('J', 'gemini-settings.json')]); assert.deepEqual(JSON.parse(c.files[join('J', 'gemini-settings.json')]), { mcpServers: run().mcpServers });
   assert.deepEqual(c.env, { GEMINI_CLI_SYSTEM_SETTINGS_PATH: join('J', 'gemini-settings.json') }); assert.match(c.envDefaults.GEMINI_CLI_SYSTEM_DEFAULTS_PATH, /system-defaults\.json$/);
@@ -552,7 +552,7 @@ test('gemini: the model\'s folder is never written, and one with its own .gemini
   const dir = mkdtempSync(join(tmpdir(), 'agents-'));
   const undo = fakeCommand(join(dir, 'bin'), 'gemini', STAND_IN(AGENT("console.log('settings: ' + require('fs').readFileSync(process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH, 'utf8').replace(/\\s+/g, ''));")));
   try {
-    const agents = createAgents({ env: isolated(dir), stateDir: join(dir, 'state') }), exits = []; agents.onExit((e) => exits.push(e));
+    const agents = createAgents({ env: () => ({ ...isolated(dir)(), GEMINI_CLI_SYSTEM_SETTINGS_PATH: join(dir, 'none.json') }), stateDir: join(dir, 'state') }), exits = []; agents.onExit((e) => exits.push(e));
     assert.equal((await agents.test('gemini')).ok, true);
     const work = join(dir, 'work'); mkdirSync(work);
     await agents.launch({ agent: 'gemini', jobDir: join(dir, 'job1'), workdir: work, brief: 'x', mcpServers: { forma: { command: 'F' } } });
@@ -563,5 +563,39 @@ test('gemini: the model\'s folder is never written, and one with its own .gemini
     await assert.rejects(agents.launch({ agent: 'gemini', jobDir: join(dir, 'job2'), workdir: work, brief: 'x' }), { code: 409, message: "This model's folder has its own Gemini settings (.gemini/settings.json), which can start programs. Remove that file or choose another agent." });
     assert.deepEqual(agents.running(), []); assert.equal(existsSync(join(dir, 'job2', 'agent.log')), false);
   } finally { undo(); rmSync(dir, { recursive: true, force: true }); }
+});
+test('gemini: the machine\'s own system settings are kept, with our MCP servers over them (ours win on a name clash)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agents-')), machine = join(dir, 'system-settings.json');
+  try {
+    // gemini-cli reads its settings with comments allowed: so does the merge
+    writeFileSync(machine, '// set by the admin\n{ "security": { "auth": { "selectedType": "oauth-personal" } }, /* their tools */ "mcpServers": { "theirs": { "command": "T" }, "forma": { "command": "old // not a comment" } }, "tools": { "sandbox": false } }');
+    const c = ADAPTERS.gemini.command(run({ env: { GEMINI_CLI_SYSTEM_SETTINGS_PATH: machine } })), s = JSON.parse(c.files[join('J', 'gemini-settings.json')]);
+    assert.deepEqual(s, { security: { auth: { selectedType: 'oauth-personal' } }, mcpServers: { theirs: { command: 'T' }, forma: { command: 'F', args: ['a b'] } }, tools: { sandbox: false } });
+    assert.equal(c.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH, join('J', 'gemini-settings.json'), 'the run reads the merged file, not the machine\'s');
+    // with no variable, the machine's file is where gemini-cli keeps it on this platform
+    assert.match(ADAPTERS.gemini.machineSettings({}), process.platform === 'win32' ? /^C:\\ProgramData\\gemini-cli\\settings\.json$/ : process.platform === 'darwin' ? /^\/Library\/Application Support\/GeminiCli\/settings\.json$/ : /^\/etc\/gemini-cli\/settings\.json$/);
+    // one it cannot read is not dropped: Gemini is not started
+    writeFileSync(machine, '{ "mcpServers": ');
+    assert.match(ADAPTERS.gemini.refuse({ workdir: dir, env: { GEMINI_CLI_SYSTEM_SETTINGS_PATH: machine } }), /Gemini settings of this machine \(.*system-settings\.json\) cannot be read/);
+    assert.equal(ADAPTERS.gemini.refuse({ workdir: dir, env: { GEMINI_CLI_SYSTEM_SETTINGS_PATH: join(dir, 'none.json') } }), null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+test('gemini: a model\'s folder with .gemini/extensions is refused, and the message names that folder', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agents-'));
+  const undo = fakeCommand(join(dir, 'bin'), 'gemini', STAND_IN(AGENT("console.log('ran');")));
+  try {
+    const agents = createAgents({ env: () => ({ ...isolated(dir)(), GEMINI_CLI_SYSTEM_SETTINGS_PATH: join(dir, 'none.json') }), stateDir: join(dir, 'state') });
+    assert.equal((await agents.test('gemini')).ok, true);
+    const work = join(dir, 'work'); mkdirSync(join(work, '.gemini', 'extensions', 'x'), { recursive: true });
+    await assert.rejects(agents.launch({ agent: 'gemini', jobDir: join(dir, 'job'), workdir: work, brief: 'x' }), { code: 409, message: "This model's folder has Gemini extensions (.gemini/extensions), which can start programs. Remove that folder or choose another agent." });
+    assert.deepEqual(agents.running(), []); assert.equal(existsSync(join(dir, 'job', 'agent.log')), false);
+  } finally { undo(); rmSync(dir, { recursive: true, force: true }); }
+});
+test('a grant that is not text is refused with a message naming both grant forms', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agents-'));
+  try {
+    const agents = createAgents({ env: isolated(dir), stateDir: join(dir, 'state') });
+    await assert.rejects(agents.launch({ jobDir: join(dir, 'job'), brief: 'x', grants: [5] }), { code: 400, message: 'grants: a list of services ("<plugin>/<service>") or of their actions ("<plugin>/<service>#<action>")' });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
