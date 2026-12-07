@@ -1058,8 +1058,9 @@ The editor reads and writes files on your machine, so it accepts requests only f
   for files newer than the session, never through links, and after the user allows that agent to use that service; the
   spend guard applies too. Image references for Codex must be image files inside the project.
 - **Launched agents.** The workbench starts an agent with `shell: false`, no window, and its instructions on standard
-  input (never a long command line). A launched agent gets one added folder, its job folder; it reads the session
-  token from `.session.json` in the reviews folder. It runs the match script by its absolute path and cannot write to the editor's own code.
+  input (never a long command line). It works in the model's folder and is given one added folder, its job folder; it
+  reads the session token from `.session.json` in the reviews folder. It runs the match script by its absolute path and
+  cannot write to the editor's own code.
   The workflow instructions come from the project's own config, looked up by id, never from the text in `job.json`.
   Service keys never reach it. **Only Codex is confined**: its sandbox holds its writes to the model's folder and the job
   folder. Claude Code, Gemini CLI and any agent you add are marked **can write outside the model's folder**, because

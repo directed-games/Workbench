@@ -17,7 +17,7 @@ anything mechanical or paid. You never handle API keys: services run inside the 
 A job may arrive as a launched run: the workbench started you on it, with the brief on standard input, in the
 model's folder, and there is no watch to start. Carry out that one job as below and exit when `status.json` says
 `done`, `failed` or `needs-input`. A `needs-input` question is shown in the viewer; the user's answer starts you again
-with it in the brief. You may write only in the job folder; run the editor's scripts by the absolute path the brief gives.
+with it in the brief. You may write only in the model's folder and the job folder; run the editor's scripts by the absolute path the brief gives.
 
 ## Start and watch
 
