@@ -7,7 +7,10 @@
 //   forma-cycle wait <job> [--max-wait <minutes>]      keep waiting on the round that is still running
 //   forma-cycle finish <job> --summary <text> [--max-wait <minutes>]
 //   forma-cycle status <job>                           the cycles so far, read from status.json
-// All take [--project <dir>]: the folder holding .review (default: the one above the current folder).
+// All take [--project <dir>] [--config <file>]: the project folder (default: the nearest one above here holding .review or a
+// map-editor.config.mjs); its reviews folder is the project's own setting, as for the editor.
+// A result the agent did not see (the shell was killed, or --max-wait ran out first) is kept: wait, or the next round, prints it and writes
+// <request>.delivered beside the request. A request older than 45 minutes counts as given up.
 //
 // Exit codes: 0 an answer arrived (ok, or an error the service answered); 2 refused (bad stage, no token, a refused request,
 // nothing pending for wait); 3 the editor did not answer within 45 minutes of the request file's time; 4 still running after --max-wait.
@@ -15,47 +18,38 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, parse, resolve } from 'node:path';
+import { CONFIG_NAME, loadProject } from '../src/project.mjs';
 import { fileURLToPath } from 'node:url';
 import { STAGES } from '../plugins/forma-workflow/cycle.mjs';
 
 const SERVICE = 'nfgames.forma-workflow/forma', CLI = `node "${fileURLToPath(import.meta.url)}"`;
 const POLL = Number(process.env.FORMA_CYCLE_POLL_MS) || 2000, TOTAL = Number(process.env.FORMA_CYCLE_TOTAL_MS) || 45 * 60 * 1000;   // the env names are for the tests
 const REFUSED = /^(no valid session token|not JSON|a request is \{|the user said no)/;       // the request loop's own refusals
+const VALUE_FLAGS = ['project', 'config', 'stage', 'note', 'summary', 'max-wait'], STOP = 'NEXT: stop and write status.json with the error';
 const args = process.argv.slice(2), command = args.shift(), flags = {}, rest = [];
 for (let i = 0; i < args.length; i++) {
-  if (args[i].startsWith('--')) { const k = args[i].slice(2); flags[k] = args[i + 1] !== undefined && !args[i + 1].startsWith('--') ? args[++i] : true; } else rest.push(args[i]);
+  if (args[i].startsWith('--')) { const k = args[i].slice(2); flags[k] = args[i + 1] !== undefined && (VALUE_FLAGS.includes(k) || !args[i + 1].startsWith('--')) ? args[++i] : true; } else rest.push(args[i]);
 }
-const die = (text, code = 2) => { console.error(`forma-cycle: ${text}`); process.exit(code); };
-if (!['round', 'wait', 'finish', 'status'].includes(command)) die('commands: round, wait, finish, status (see the top of bin/forma-cycle.mjs)');
-const job = rest[0];
-if (!job) die(`${command} needs a job id`);
-if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(job)) die('the job id is a plain name');
-
-function findProject() {
-  if (typeof flags.project === 'string') return resolve(flags.project);
-  for (let d = resolve('.'); ; d = dirname(d)) { if (existsSync(join(d, '.review'))) return d; if (d === parse(d).root) die('no .review folder above here: say --project <dir>'); }
-}
+/** Prints the reason and a NEXT line (every way out ends with one) and ends with `code`. */
+const die = (text, code = 2, next = STOP) => { console.error(`forma-cycle: ${text}`); console.log(next); process.exitCode = code; throw new Done(); };
+class Done extends Error {}
 const plain = (f) => { try { const s = lstatSync(f); return s.isFile() && !s.isSymbolicLink(); } catch { return false; } };
 const plainDir = (f) => { try { const s = lstatSync(f); return s.isDirectory() && !s.isSymbolicLink(); } catch { return false; } };
 const readJson = (f) => { if (!plain(f)) return null; try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const reviews = join(findProject(), '.review'), jobDir = join(reviews, job), requests = join(jobDir, 'requests');
-if (!plainDir(jobDir)) die(`no job ${job} in ${reviews}`);
-
 const isRequest = (f) => /^(cycle|finish)-.*\.json$/.test(f) && !f.endsWith('.answer.json');
-const answerOf = (f) => f.replace(/\.json$/, '.answer.json');
-/** The newest request with no answer yet, or only a { waiting } one. */
-function pending() {
-  if (!plainDir(requests)) return null;
-  const files = readdirSync(requests).filter(isRequest).filter((f) => plain(join(requests, f))).map((f) => ({ f, t: lstatSync(join(requests, f)).mtimeMs })).sort((a, b) => b.t - a.t || (a.f < b.f ? 1 : -1));
-  for (const { f } of files) { const a = readJson(join(requests, answerOf(f))); if (!a || (a.waiting !== undefined && a.ok === undefined)) return join(requests, f); }
-  return null;
-}
+const answerOf = (f) => f.replace(/\.json$/, '.answer.json'), deliveredOf = (f) => f.replace(/\.json$/, '.delivered');
+const mtime = (f) => { try { return lstatSync(f).mtimeMs; } catch { return null; } };
+const isFinal = (a) => !!a && typeof a.ok === 'boolean';
 
+function findProject() {
+  if (typeof flags.project === 'string') return resolve(flags.project);
+  for (let d = resolve('.'); ; d = dirname(d)) { if (existsSync(join(d, '.review')) || existsSync(join(d, CONFIG_NAME))) return d; if (d === parse(d).root) die('no project above here (no .review folder or config): say --project <dir>'); }
+}
 const num = (x) => (typeof x === 'number' && Number.isFinite(x) ? Math.round(x * 1000) / 1000 : x);
 function show(result) {
   const { record: r, decision, pins = [], left } = result, lines = [];
-  if (!r) return [typeof result.text === 'string' ? result.text : JSON.stringify(result)];
+  if (!r) return [typeof result.text === 'string' ? result.text : JSON.stringify(result), STOP];
   const max = Number.isInteger(left) ? r.n + left : '?';
   lines.push(`cycle ${r.n} of ${max}, stage ${r.stage}${r.note ? `, note: ${r.note}` : ''}`);
   lines.push(r.built ? 'built' : `build failed:\n${r.error || 'no error text'}`);
@@ -69,18 +63,38 @@ function show(result) {
   return lines;
 }
 
-/** Waits on `file`'s answer; the 45 minutes count from the file's own time. Exits with the contract's codes. */
+let requests, maxWaitMs;
+/** The requests, newest first, each { file, t }. */
+function requestList() {
+  if (!plainDir(requests)) return [];
+  return readdirSync(requests).filter(isRequest).map((f) => join(requests, f)).filter(plain).map((file) => ({ file, t: mtime(file) })).filter((r) => r.t !== null).sort((a, b) => b.t - a.t || (a.file < b.file ? 1 : -1));
+}
+/** The newest request still being waited on: no answer yet, or only a { waiting } one, and not older than the total limit. */
+const pending = () => requestList().find(({ file, t }) => Date.now() - t <= TOTAL && !isFinal(readJson(answerOf(file))))?.file ?? null;
+/** The newest answered request whose answer was never shown: { file, answer }. */
+function undelivered() {
+  for (const { file } of requestList()) { const a = readJson(answerOf(file)); if (isFinal(a) && !existsSync(deliveredOf(file))) return { file, answer: a }; }
+  return null;
+}
+/** Prints an answer, marks the request delivered, and sets the exit code. */
+function deliver(file, a, finish) {
+  if (a.ok) console.log((finish ? [typeof a.result?.text === 'string' ? a.result.text : 'finish sent', 'NEXT: write nothing more and exit'] : show(a.result || {})).join('\n'));
+  else console.log(`ERROR: ${a.error}\n${STOP}`);
+  try { writeFileSync(deliveredOf(file), `${new Date().toISOString()}\n`, { flag: 'wx' }); } catch { /* marked already, or the folder is not writable */ }
+  process.exitCode = !a.ok && REFUSED.test(String(a.error)) ? 2 : 0;
+}
+
+/** Waits on `file`'s answer; the 45 minutes count from the file's own time. */
 async function waitFor(file, finish = false) {
-  const born = lstatSync(file).mtimeMs, maxWait = (flags['max-wait'] === undefined ? 8 : Number(flags['max-wait'])) * 60000, start = Date.now();
-  if (!(maxWait > 0)) die('--max-wait: minutes, a number above 0');
+  const born = mtime(file), start = Date.now(), finishing = finish || /^finish-/.test(file.slice(requests.length + 1));
+  if (born === null) die('the request file is gone');
   let said = '';
   for (;;) {
     const a = readJson(answerOf(file));
     if (a && a.waiting !== undefined && a.ok === undefined) { if (a.waiting !== said) { said = a.waiting; console.log(String(a.waiting)); } }
-    else if (a && a.ok === true) { console.log((finish ? [typeof a.result?.text === 'string' ? a.result.text : 'finish sent', 'NEXT: write nothing more and exit'] : show(a.result || {})).join('\n')); process.exit(0); }
-    else if (a && a.ok === false) { console.log(`ERROR: ${a.error}`); process.exit(REFUSED.test(String(a.error)) ? 2 : 0); }
+    else if (isFinal(a)) return deliver(file, a, finishing);
     if (Date.now() - born > TOTAL) die(`the editor did not answer within ${Math.round(TOTAL / 60000)} minutes. Is the workbench running?`, 3);
-    if (Date.now() - start >= maxWait) { console.log(`NEXT: still running, run "${CLI} wait ${job}" to keep waiting`); process.exit(4); }
+    if (Date.now() - start >= maxWaitMs) { console.log(`NEXT: still running, run "${CLI} wait ${job}" to keep waiting`); process.exitCode = 4; return; }
     await sleep(POLL);
   }
 }
@@ -88,8 +102,6 @@ async function waitFor(file, finish = false) {
 function send(action, input) {
   const session = readJson(join(reviews, '.session.json'));
   if (!session || typeof session.token !== 'string') die(`no session token: is the workbench running? (${join(reviews, '.session.json')})`);
-  const p = pending();
-  if (p) die(`A round is still running: run "${CLI} wait ${job}".`);
   if (!existsSync(requests)) mkdirSync(requests);
   else if (!plainDir(requests)) die('requests is a link or not a folder; refusing to write there');
   const n = readdirSync(requests).filter((f) => f.startsWith('cycle-') && isRequest(f)).length + 1;
@@ -98,19 +110,38 @@ function send(action, input) {
   return file;
 }
 
-if (command === 'round') {
-  if (!STAGES.includes(flags.stage)) die(`--stage is one of ${STAGES.join(', ')}`);
-  await waitFor(send('cycle', { job, stage: flags.stage, note: typeof flags.note === 'string' ? flags.note : '' }));
-} else if (command === 'finish') {
-  if (typeof flags.summary !== 'string') die('finish needs --summary <text>');
-  await waitFor(send('finish', { job, summary: flags.summary }), true);
-} else if (command === 'wait') {
-  const p = pending();
-  if (!p) die(`no round is pending for ${job}`);
-  await waitFor(p, /[\\/]finish-[^\\/]*$/.test(p));
-} else {
-  const s = readJson(join(jobDir, 'status.json'));
-  if (!s) die(`${job} has no status.json`);
-  console.log(`${job}: ${s.state || 'unknown'}${s.stage ? `, stage ${s.stage}` : ''}${s.question ? `\n${s.question}` : ''}`);
-  for (const c of Array.isArray(s.cycles) ? s.cycles : []) console.log(`  cycle ${c.n} ${c.stage}: ${c.built ? `built, mean ${c.mean === null || c.mean === undefined ? 'not scored' : num(c.mean)}` : `build failed: ${String(c.error || '').split('\n')[0]}`}${c.note ? ` (${c.note})` : ''}`);
-}
+let job, reviews;
+try {
+  if (!['round', 'wait', 'finish', 'status'].includes(command)) die('commands: round, wait, finish, status (see the top of bin/forma-cycle.mjs)');
+  job = rest[0];
+  if (!job) die(`${command} needs a job id`);
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(job)) die('the job id is a plain name');
+  // every flag is checked before anything is written
+  maxWaitMs = (flags['max-wait'] === undefined ? 8 : Number(flags['max-wait'])) * 60000;
+  if (!(maxWaitMs > 0)) die('--max-wait: minutes, a number above 0');
+  if (command === 'round' && !STAGES.includes(flags.stage)) die(`--stage is one of ${STAGES.join(', ')}`);
+  if (command === 'finish' && (typeof flags.summary !== 'string' || !flags.summary)) die('finish needs --summary <text>');
+  let project; try { project = await loadProject({ root: findProject(), config: typeof flags.config === 'string' ? flags.config : undefined }); } catch (e) { if (e instanceof Done) throw e; die(e.message); }
+  reviews = project.reviewsDir;
+  const jobDir = join(reviews, job); requests = join(jobDir, 'requests');
+  if (!plainDir(jobDir)) die(`no job ${job} in ${reviews}`);
+
+  if (command === 'status') {
+    const s = readJson(join(jobDir, 'status.json'));
+    if (!s) die(`${job} has no status.json`);
+    console.log(`${job}: ${s.state || 'unknown'}${s.stage ? `, stage ${s.stage}` : ''}${s.question ? `\n${s.question}` : ''}`);
+    for (const c of Array.isArray(s.cycles) ? s.cycles : []) console.log(`  cycle ${c.n} ${c.stage}: ${c.built ? `built, mean ${c.mean === null || c.mean === undefined ? 'not scored' : num(c.mean)}` : `build failed: ${String(c.error || '').split('\n')[0]}`}${c.note ? ` (${c.note})` : ''}`);
+  } else if (command === 'wait') {
+    const p = pending(), u = p ? null : undelivered();
+    if (p) await waitFor(p);
+    else if (u) { console.log("The last round's result was never shown; here it is."); deliver(u.file, u.answer, /^finish-/.test(u.file.slice(requests.length + 1))); }
+    else die(`no round is pending for ${job}`, 2, 'NEXT: run round for your next changes');
+  } else {
+    const p = pending();
+    if (p) die(`A round is still running: run "${CLI} wait ${job}".`, 2, `NEXT: run "${CLI} wait ${job}" to keep waiting`);
+    const u = undelivered();
+    if (u) { console.log("The last round's result was never shown; here it is."); deliver(u.file, u.answer, /^finish-/.test(u.file.slice(requests.length + 1))); }
+    else if (command === 'round') await waitFor(send('cycle', { job, stage: flags.stage, note: typeof flags.note === 'string' ? flags.note : '' }));
+    else await waitFor(send('finish', { job, summary: flags.summary }), true);
+  }
+} catch (e) { if (!(e instanceof Done)) { console.error(`forma-cycle: ${e.message}`); console.log(STOP); process.exitCode = 1; } }

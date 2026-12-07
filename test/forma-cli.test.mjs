@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { REPO } from './helpers.mjs';
@@ -146,4 +146,77 @@ test('the editor never answering ends with exit 3 once 45 minutes have passed si
 test('status prints the cycles', async () => {
   const t = setup();
   try { const r = await run(['status', JOB], t.project); assert.equal(r.code, 0, r.err); assert.match(r.out, /working/); assert.match(r.out, /cycle 3/); assert.match(r.out, /parts/); } finally { t.done(); }
+});
+
+const reqFiles = (t) => readdirSync(t.req).filter((f) => f.endsWith('.json') && !f.includes('.answer.'));
+
+test('a request older than the total limit is not pending: round sends a new one, wait ignores the old one', async () => {
+  const t = setup();
+  try {
+    const old = join(t.req, 'cycle-1-1-aaaa.json'); writeFileSync(old, '{}');
+    t.seen.push('cycle-1-1-aaaa.json'); const gone = new Date(Date.now() - 3600000); utimesSync(old, gone, gone);
+    const w = await run(['wait', JOB], t.project);
+    assert.equal(w.code, 2); assert.equal(w.last, 'NEXT: run round for your next changes');
+    const stop = t.answerer(() => okAnswer());
+    try { const r = await run(['round', JOB, '--stage', 'parts'], t.project); assert.equal(r.code, 0, r.err); assert.equal(reqFiles(t).length, 2); } finally { stop(); }
+  } finally { t.done(); }
+});
+
+test('a bad --max-wait is refused before anything is written', async () => {
+  const t = setup();
+  try {
+    for (const v of ['0', 'abc', '-3']) { const r = await run(['round', JOB, '--stage', 'parts', '--max-wait', v], t.project); assert.equal(r.code, 2, v); assert.match(r.last, /^NEXT: /); }
+    const bare = await run(['round', JOB, '--stage', 'parts', '--max-wait'], t.project);
+    assert.equal(bare.code, 2); assert.deepEqual(readdirSync(t.req), []);
+  } finally { t.done(); }
+});
+
+test('an answer that lands after exit 4 is shown by wait, once, and marked delivered', async () => {
+  const t = setup(); let late;
+  const stop = t.answerer((r, n, f) => { late = join(t.req, f.replace(/\.json$/, '.answer.json')); writeFileSync(late, JSON.stringify({ waiting: 'running' })); });
+  try {
+    const first = await run(['round', JOB, '--stage', 'parts', '--max-wait', '0.01'], t.project);
+    assert.equal(first.code, 4);
+    writeFileSync(late, JSON.stringify(okAnswer('checkpoint')));
+    const w = await run(['wait', JOB], t.project);
+    assert.equal(w.code, 0, w.err + w.out); assert.match(w.out, /never shown/); assert.equal(w.last, 'NEXT: checkpoint, write nothing more and exit');
+    assert.ok(readdirSync(t.req).some((f) => f.endsWith('.delivered')));
+    const again = await run(['wait', JOB], t.project);
+    assert.equal(again.code, 2);
+  } finally { stop(); t.done(); }
+});
+
+test('round shows an answer that was never shown instead of sending a new request', async () => {
+  const t = setup(); let late;
+  const stop = t.answerer((r, n, f) => { late = join(t.req, f.replace(/\.json$/, '.answer.json')); writeFileSync(late, JSON.stringify({ waiting: 'running' })); });
+  try {
+    assert.equal((await run(['round', JOB, '--stage', 'parts', '--max-wait', '0.01'], t.project)).code, 4);
+    writeFileSync(late, JSON.stringify(okAnswer()));
+    const r = await run(['round', JOB, '--stage', 'parts'], t.project);
+    assert.equal(r.code, 0, r.err); assert.match(r.out, /The last round's result was never shown; here it is\./); assert.equal(r.last, 'NEXT: continue');
+    assert.equal(reqFiles(t).length, 1, 'nothing new was sent');
+  } finally { stop(); t.done(); }
+});
+
+test('the reviews folder of the project config is honoured', async () => {
+  const t = setup();
+  try {
+    const custom = join(t.project, 'jobs'); mkdirSync(join(custom, JOB, 'requests'), { recursive: true });
+    writeFileSync(join(custom, '.session.json'), JSON.stringify({ token: 'other', startedAt: 1 })); writeFileSync(join(custom, JOB, 'job.json'), '{}');
+    writeFileSync(join(t.project, 'map-editor.config.mjs'), "export default { reviews: 'jobs' };\n");
+    let got; const dir = join(custom, JOB, 'requests'), seen = new Set();
+    const timer = setInterval(() => { for (const f of readdirSync(dir)) if (!f.includes('.answer.') && f.endsWith('.json') && !seen.has(f)) { seen.add(f); got = JSON.parse(readFileSync(join(dir, f), 'utf8')); writeFileSync(join(dir, f.replace(/\.json$/, '.answer.json')), JSON.stringify(okAnswer())); } }, 30);
+    try { const r = await run(['round', JOB, '--stage', 'parts'], t.project); assert.equal(r.code, 0, r.err); assert.equal(got.token, 'other'); } finally { clearInterval(timer); }
+  } finally { t.done(); }
+});
+
+test('every way out ends with a NEXT line', async () => {
+  const t = setup();
+  const stop = t.answerer(() => ({ ok: false, error: 'boom' }));
+  try {
+    const e = await run(['round', JOB, '--stage', 'parts'], t.project); assert.equal(e.code, 0); assert.match(e.last, /^NEXT: /);
+    const x = await run(['round', JOB, '--stage', 'polish'], t.project); assert.match(x.last, /^NEXT: /);
+  } finally { stop(); t.done(); }
+  const t3 = setup();
+  try { const r = await run(['round', JOB, '--stage', 'parts'], t3.project, { FORMA_CYCLE_TOTAL_MS: '200' }); assert.equal(r.code, 3); assert.match(r.last, /^NEXT: /); } finally { t3.done(); }
 });
