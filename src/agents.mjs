@@ -243,7 +243,7 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     child.stdin?.on('error', () => {}); if (c.stdin) child.stdin?.end(text);
     try { writeSafely(join(jd, 'run.json'), `${JSON.stringify({ runId, agent: id, pid: child.pid, startedAt }, null, 2)}
 `); }
-    catch (e) { stop(runId); finish(null); throw e; }   // the process is killed; the run is gone at once and the caller learns it did not start
+    catch (e) { stop(runId); finish(null); throw inTheWay(e, [[jd, 'the job folder'], [wd, "the model's folder"]]); }   // the process is killed; the run is gone at once and the caller learns it did not start, in plain words
     emit('agents/started', { runId, agent: id, label });
     return { runId, pid: child.pid };
   }

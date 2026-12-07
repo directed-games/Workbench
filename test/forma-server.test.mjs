@@ -610,6 +610,19 @@ describe('Build in Forma', () => {
     assert.equal((await build(newer.id)).resumable, true, 'the later build is the one to resume');
   });
 
+  it('an approve whose run.json cannot be written is a 409 in plain words, and the build still waits for the user', async () => {
+    const { id } = await start(FORM, [[{ round: 'blockout' }, { round: 'parts' }], []]);   // the agent started (and killed at once) has nothing to do
+    assert.equal((await settled(id)).status.state, 'needs-input');
+    const jobDir = join(reviews, id); mkdirSync(join(jobDir, 'run.json'));
+    const r = await post('/build/approve', { id, notes: 'go on' });
+    assert.equal(r.status, 409, JSON.stringify(r.body)); assert.equal(r.body.error, 'Something is in the way in the job folder (run.json is a folder): remove it and try again.');
+    const b = await build(id);
+    assert.equal(b.status.state, 'needs-input', 'the build is as it was'); assert.match(b.status.question, /^Checkpoint after blockout/); assert.equal(b.running, false);
+    assert.equal(JSON.parse(readFileSync(join(jobDir, 'status.json'), 'utf8')).state, 'needs-input');
+    rmSync(join(jobDir, 'run.json'), { recursive: true });
+    assert.equal((await post('/build/stop', { id })).status, 200);
+  });
+
   it('something in the way in the job folder is a 409 in plain words, and the plugin stays on', async () => {
     const { id } = await start(FORM, [[{ round: 'blockout' }, { round: 'parts' }]]);
     assert.equal((await settled(id)).status.state, 'needs-input');

@@ -69,6 +69,7 @@ export function activate(api) {
   const inFlight = new Map();                                          // build id -> the AbortController of its running cycle
   const busy = new Set();                                              // build ids the user is changing (approve, send back, settings, stop)
   const superseded = new Map();                                        // run id -> the start that waits for that run to end
+  const starting = new Set();                                          // build ids whose agent is being started (a failed start undoes its own changes)
   let settingUp = false;
   const engines = () => findEngines({ workflowDir: api.settings.get('workflowDir'), editorRoot: EDITOR_ROOT, python: api.settings.get('python') });
 
@@ -188,9 +189,14 @@ export function activate(api) {
       if (isObj(a) && typeof a.ok === 'boolean') markOne(b, dir, f);
     }
   }
-  /** Starts the build's agent: in the model's folder, given only the job folder, allowed the cycle and finish actions without asking. */
-  const launch = (b, brief, eng) => (markDelivered(b), api.agents.launch({ agent: b.job.form?.agent ?? null, jobDir: b.jobDir, workdir: join(root, ...b.job.model.dir.split('/')), addDirs: [b.jobDir],
-    mcpServers: mcpServers(eng), grants: GRANTS, brief, label: `Build: ${nameOf(b)}` }));
+  /** Starts the build's agent: in the model's folder, given only the job folder, allowed the cycle and finish actions without
+   *  asking. A start that fails is not a run that ended: its exit leaves the build to the caller, who undoes what it changed. */
+  async function launch(b, brief, eng) {
+    markDelivered(b); starting.add(b.id);
+    try { return await api.agents.launch({ agent: b.job.form?.agent ?? null, jobDir: b.jobDir, workdir: join(root, ...b.job.model.dir.split('/')), addDirs: [b.jobDir],
+      mcpServers: mcpServers(eng), grants: GRANTS, brief, label: `Build: ${nameOf(b)}` }); }
+    finally { starting.delete(b.id); }
+  }
 
   /** The steps as the one job, once the job slot is free: busy is retried every 3 s for up to 30 minutes, the run touched each time. */
   async function whenFree(label, steps, b, signal, say = () => {}) {
@@ -478,7 +484,7 @@ export function activate(api) {
     if (next) { superseded.delete(runId); next(); return; }
     if (!sameDir(dirname(jobDir), reviewsDir)) return;
     let b; try { b = open(basename(jobDir)); } catch { return; }
-    if (b.state.state !== 'working') return;
+    if (b.state.state !== 'working' || starting.has(b.id)) return;   // a start that failed (run.json not written, say) is undone by its caller
     inFlight.get(b.id)?.abort('The agent stopped.');
     save(b, { stage: b.state.stage, state: 'failed', summary: stoppedSummary(end) });
   });

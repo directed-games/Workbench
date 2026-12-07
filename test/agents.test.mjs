@@ -346,7 +346,7 @@ test('launch rejects when run.json cannot be written, leaving no live run and no
   const L = await launcher(SLEEP);
   try {
     const jobDir = L.job(); mkdirSync(join(jobDir, 'run.json'));   // a folder where the file goes
-    await assert.rejects(L.agents.launch({ agent: 'claude', jobDir, workdir: L.workdir, brief: 'x' }));
+    await assert.rejects(L.agents.launch({ agent: 'claude', jobDir, workdir: L.workdir, brief: 'x' }), { code: 409, message: 'Something is in the way in the job folder (run.json is a folder): remove it and try again.' });
     assert.deepEqual(L.agents.running(), []);
     assert.equal(L.exits.length, 1);   // onExit has been told
     assert.equal(L.exits[0].jobDir, resolvePath(jobDir));
