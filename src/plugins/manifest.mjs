@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, normalize } from 'node:path';
 import { satisfies, validVersion } from './semver.mjs';
 
-export const API_VERSION = '1.4.0';   // 1.2.x (api.agents) and 1.3.0 (api.agent, api.downloads) were made side by side: 1.4.0 has both
+export const API_VERSION = '1.4.0';   // 1.2.x (api.agents) and 1.3.0 (api.downloads) were made side by side: 1.4.0 has both
 export const ID = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/;               // reverse-domain style: "nfgames.model-review"
 const LOCAL = /^[a-z][a-zA-Z0-9-]*$/;                                       // a contribution's own id
 export const POINTS = ['tools', 'editors', 'panels', 'inspectors', 'commands', 'statusItems', 'workflows', 'services'];
@@ -25,7 +25,6 @@ export function checkManifest(m) {
   if (t.files !== undefined && (!Array.isArray(t.files) || !t.files.every((g) => inside(String(g).replace(/\*/g, 'x'))))) say('touches.files: project-relative globs');
   if (t.commands !== undefined && (!Array.isArray(t.commands) || !t.commands.every((c) => typeof c === 'string'))) say('touches.commands: a list of program names');
   if (t.network !== undefined && typeof t.network !== 'boolean') say('touches.network: true or false');
-  if (t.agent !== undefined && typeof t.agent !== 'boolean') say('touches.agent: true or false');
   for (const [point, list] of Object.entries(m.contributes || {})) {
     if (point === 'settings') { if (!list || typeof list !== 'object' || Array.isArray(list)) say('contributes.settings: { name: { type, default, title } }'); continue; }
     if (!POINTS.includes(point)) { say(`contributes.${point}: not an extension point (${[...POINTS, 'settings'].join(', ')})`); continue; }

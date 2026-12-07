@@ -1,3 +1,5 @@
+Removed on 2026-12-07: the code-built method was too slow and costly to keep.
+
 # New model: a model built in code by your agent (img2threejs)
 
 Date: 2026-12-01. Status: waiting for approval. Size: a project.

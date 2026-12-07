@@ -794,10 +794,8 @@ press a Generate button.
    own **Generate** makes it again. Pick one image per view, then **Approve views**.
 3. **③ Model.** Makes the 3D model from the approved views. **Build in Forma** (the first card, and the first choice)
    has your agent build it as a Forma script, cycle by cycle, scored and rendered by the workbench: see
-   [Build in Forma](#build-in-forma). The second card makes it one of two other ways, chosen under **Made by**:
-   **Generate with ComfyUI** generates it on the graphics card (see [Generating the model](#generating-the-model)),
-   and **Built in code, by your agent** has your agent rebuild it as Three.js code (see
-   [Building the model in code](#building-the-model-in-code)).
+   [Build in Forma](#build-in-forma). **Generate with ComfyUI** (the second card) generates it on the graphics card: see
+   [Generating the model](#generating-the-model).
 
 **Your own pictures.** If you already have drawings, nothing needs to be generated. **Use your own images**, beside
 Generate in step ①, lists the pictures you pick from your disk (PNG, JPEG or WebP) together with the draft's
@@ -818,7 +816,7 @@ it, and your notes; it is listed as "revised from" the picture, with what you as
 
 ### Generating the model
 
-Step ③'s second card, **Generate with ComfyUI** (its way unless **Made by** says otherwise), runs on your own computer, and needs things that do not come with the
+Step ③'s second card, **Generate with ComfyUI**, runs on your own computer, and needs things that do not come with the
 editor. Its box **What this step needs** checks each and says what to do about one that is missing:
 
 - **The workflows folder**: a checkout of
@@ -880,28 +878,6 @@ The editor runs one job at a time: while a map's Apply action or another generat
 running and does nothing else. With no `codex` on the PATH the Generate buttons are off and say why. On Windows that means `codex.exe` (the Codex
 installer puts its folder on the PATH; start the editor from a terminal opened after installing): an npm `.cmd` shim does
 not count, because the editor starts programs without a shell and Windows cannot run a shim that way.
-
-### Building the model in code
-
-**Built in code, by your agent** needs no graphics card. The approved views go to your agent's inbox as a build job;
-the session that takes it rebuilds the object as Three.js code with
-[img2threejs](https://github.com/img2threejs/img2threejs), exports a GLB and hands it to the editor, which checks its
-size and origin, saves it as `models/<slug>/<slug>.glb` with its references and its source (as
-`models/<slug>-code/<slug>-code.glb` when a Forma build is in `models/<slug>/`), and scores it with the editor's own
-scorer. The session never scores its own work. What it needs:
-
-- **img2threejs**: **Get it** fetches it (about 5 MB); or name your own checkout in Settings under
-  **3D model built in code (img2threejs)**.
-- **Python 3.10 or later**, found on the PATH (or where Settings says). The session runs img2threejs's scripts with it.
-- **An agent watching the inbox**: in your agent's terminal, say "watch the review inbox". The page notices by itself
-  when one starts. An agent the workbench started on another job does not count: it works only on its own job.
-
-Give the longest side in metres and **Send to your agent**. It uses your agent's tokens: about 80k to 180k for an
-object, by img2threejs's own estimate. The page then follows the job: **Waiting for your agent** with **Withdraw**
-(nobody has taken it: it is removed); **Working** with the pass it is on and **Give up** (the job is marked failed and
-the session is told to stop when it next reports); a question the session asks; a failure's reason; or the saved
-model with its triangles, pieces and score, and **Open in Models**. A job that ended while the tab was closed is
-settled when the draft is opened. Changing a view while a build is open asks first, and stops that build.
 
 ## Build in Forma
 
@@ -969,8 +945,7 @@ opens it again.
 **The folder rule.** A build goes to `models/<slug>/`: `<slug>.forma` (the script), `<slug>.glb` (the newest cycle that
 built), `<slug>.refs/` (the references, which the agent reads) and `<slug>.cycles/<n>/`. When another method's model is
 already in `models/<slug>/` (a `.glb` and no `<slug>.forma`), the build goes to `models/<slug>-forma/` instead, and when
-a Forma build is there, a ComfyUI model goes to `models/<slug>-comfy/` and a model built in code to
-`models/<slug>-code/`. Nothing is renamed or replaced. A model folder
+a Forma build is there, a ComfyUI model goes to `models/<slug>-comfy/`. Nothing is renamed or replaced. A model folder
 has one open build at a time; a new build of a model keeps the cycle folders of the one before and numbers its own
 after them. **Open a build** (⌘K) lists the builds, newest first; the model viewer shows a banner on a model being built,
 with **Open its build**, and its **Send** goes to the build.

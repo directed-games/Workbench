@@ -32,12 +32,14 @@ import { createSpend } from './spend.mjs';
 import { createServices } from './services.mjs';
 import { createRequestLoop, writeSafely } from './requests.mjs';
 import { createAgents } from './agents.mjs';
-import { agentStatus as watcherStatus, sendJob, jobsOf, withdrawJob, stopJob } from './inbox.mjs';
 
 /** The connected agent: the watcher's heartbeat (fresh, under 60 s, and its process alive), else a run the workbench launched. */
 function agentStatus(reviewsDir, agents) {
-  const watching = watcherStatus(reviewsDir);
-  if (watching.connected) return { ...watching, via: 'watcher' };
+  try {
+    const a = JSON.parse(readFileSync(join(reviewsDir, '.agent.json'), 'utf8'));
+    let alive = false; try { process.kill(a.pid, 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; }
+    if (Date.now() - a.at < 60000 && alive) return { connected: true, agent: String(a.agent || 'an agent'), via: 'watcher' };
+  } catch { /* no heartbeat */ }
   const run = agents.running()[0];
   return run ? { connected: true, agent: String(run.label || run.agent), via: 'launched' } : { connected: false, via: null };
 }
@@ -134,10 +136,7 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
     return agents.launch({ agent, jobDir: dir, workdir: asset ? dirname(asset.file) : project.root, addDirs: [dir], brief, grants: [], label: `review ${id}` });
   }
   let services;
-  // what a plugin that declares touches.agent may do with the open project's inbox. Its status is the watcher's heartbeat
-  // alone: a job in the inbox waits for a watching session, and a run the workbench launched works only on its own job
-  const inbox = { status: () => watcherStatus(project.reviewsDir), send: (job) => sendJob(project, job), jobs: (by) => jobsOf(project, by), withdraw: (id, by) => withdrawJob(project, id, by), stop: (id, by, why) => stopJob(project, id, by, why) };
-  const makePlugins = () => createPluginManager({ ...dirs, stateDir, project, jobs, events, providers, agents, services: () => services, agent: inbox, port, fetchImpl, log: (...a) => console.error('plugins:', ...a) });
+  const makePlugins = () => createPluginManager({ ...dirs, stateDir, project, jobs, events, providers, agents, services: () => services, port, fetchImpl, log: (...a) => console.error('plugins:', ...a) });
   let plugins = makePlugins();
   services = createServices({ listPlugins: () => plugins.list(), activate: (id) => plugins.activate(id), providers, vault, spend, events });
   const requestLoop = () => createRequestLoop({ reviewsDir: project.reviewsDir, services, events, interval: requestInterval, agentConnected: () => agentStatus(project.reviewsDir, agents).connected, grantsFor: (dir) => agents.grantsFor(dir) });
