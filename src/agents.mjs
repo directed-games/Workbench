@@ -68,22 +68,27 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
   const adapterFor = (id) => ADAPTERS[id] || (load().custom.filter((c) => c.id === id).map(customAdapter)[0] ?? null);
   // A version is asked of the program once per change of its file (path, size, modified time): CLIs can take seconds to start.
   const stamp = (p) => [p.file, ...p.args].map((f) => { try { const t = statSync(f); return `${f}:${t.size}:${t.mtimeMs}`; } catch { return f; } }).join('|');
-  const versionOf = (prog, a) => { const key = `${stamp(prog)}|${a.versionArgs}`; if (versions.has(key)) return versions.get(key);
-    const r = spawnSync(prog.file, [...prog.args, ...a.versionArgs], { encoding: 'utf8', timeout: 10000, windowsHide: true, env: E(), shell: false });
-    const v = r.status === 0 ? (String(r.stdout).trim().split(/\r?\n/)[0] || null) : null; versions.set(key, v); return v; };
+  // Asked without blocking the server (10 s limit, then the process is killed); the answer is kept in `versions`.
+  const versionOf = (prog, a) => { const key = `${stamp(prog)}|${a.versionArgs}`; if (versions.has(key)) return Promise.resolve(versions.get(key));
+    return new Promise((resolve) => { let out = '', done = false, child;
+      const end = (v) => { if (done) return; done = true; clearTimeout(timer); versions.set(key, v); resolve(v); };
+      const timer = setTimeout(() => { if (child) killTree(child); end(null); }, 10000);
+      try { child = spawn(prog.file, [...prog.args, ...a.versionArgs], { windowsHide: true, env: E(), shell: false, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return end(null); }
+      child.stdout.on('data', (d) => { out += d; }); child.on('error', () => end(null));
+      child.on('close', (code) => end(code === 0 ? (out.trim().split(/\r?\n/)[0] || null) : null)); }); };
   const chosen = (s, out) => (s.default && out.some((r) => r.id === s.default)) ? s.default : (out.find((r) => r.ready)?.id ?? null);
-  function rows(s) {
-    const out = adapters(s).map((a) => { const prog = resolveProgram(a, E()), t = s.tested[a.id], version = prog ? versionOf(prog, a) : null;
+  async function rows(s) {
+    const out = await Promise.all(adapters(s).map(async (a) => { const prog = resolveProgram(a, E()), t = s.tested[a.id], version = prog ? await versionOf(prog, a) : null;
       const tested = t ? { ok: !!t.ok, at: t.at, answer: t.answer, error: t.error } : null;
       return { id: a.id, label: a.label, found: !!prog, file: prog?.file ?? null, version, confined: a.confined, tested,
-        ready: !!(prog && t?.ok && t.file === prog.file && t.version === version), isDefault: false, custom: !!a.custom, help: prog ? '' : (HELP[a.id] || `Not found: ${a.program}`) }; });
+        ready: !!(prog && t?.ok && t.file === prog.file && t.version === version), isDefault: false, custom: !!a.custom, help: prog ? '' : (HELP[a.id] || `Not found: ${a.program}`) }; }));
     const d = chosen(s, out); for (const r of out) r.isDefault = r.id === d; return out;
   }
 
   async function test(id) {
     const a = adapterFor(id); if (!a) throw new Error(`unknown agent '${id}'`);
     const prog = resolveProgram(a, E()); if (!prog) return { ok: false, answer: '', error: HELP[id] || `Not found: ${a.program}` };
-    const dir = mkdtempSync(join(tmpdir(), 'agent-test-')), briefFile = join(dir, 'brief.md'), version = versionOf(prog, a);
+    const dir = mkdtempSync(join(tmpdir(), 'agent-test-')), briefFile = join(dir, 'brief.md'), version = await versionOf(prog, a);
     let result;
     try {
       writeFileSync(briefFile, 'Reply with the single word READY and nothing else.');
@@ -106,7 +111,7 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
   }
   return {
     list: () => rows(load()), test, adapterFor,
-    defaultAgent: () => { const s = load(); return chosen(s, rows(s)); },
+    defaultAgent: async () => { const s = load(); return chosen(s, await rows(s)); },
     setDefault(id) { const s = load(); if (!adapters(s).some((a) => a.id === id)) throw new Error(`unknown agent '${id}'`); s.default = id; save(s); },
     addCustom({ id, label, command }) {
       const s = load();

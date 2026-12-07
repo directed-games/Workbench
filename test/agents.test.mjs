@@ -84,7 +84,7 @@ function setup(body, version) {
 }
 // The environment as the test sees it, with only the stand-ins' folders on PATH and the install places (home, AppData) in an empty folder: a real agent CLI is never found or run.
 const isolated = (dir) => () => ({ ...process.env, PATH: process.env.PATH.split(delimiter).filter((p) => p.startsWith(dir)).join(delimiter), USERPROFILE: dir, HOME: dir, APPDATA: dir, LOCALAPPDATA: dir });
-const only = (agents, id) => agents.list().find((a) => a.id === id);
+const only = async (agents, id) => (await agents.list()).find((a) => a.id === id);
 
 test('test passes for a stand-in that prints READY and is remembered with its version', async () => {
   const t = setup("if (!s.includes('READY')) process.exit(2); console.log('READY');");
@@ -92,7 +92,7 @@ test('test passes for a stand-in that prints READY and is remembered with its ve
     const agents = createAgents({ env: isolated(t.dir), stateDir: t.stateDir });
     const r = await agents.test('claude');
     assert.equal(r.ok, true); assert.match(r.answer, /READY/);
-    const a = only(agents, 'claude');
+    const a = (await only(agents, 'claude'));
     assert.equal(a.found, true); assert.equal(a.version, '1.2.3'); assert.equal(a.ready, true); assert.equal(a.tested.ok, true); assert.equal(a.confined, false);
     const saved = JSON.parse(readFileSync(join(t.stateDir, 'agents.json'), 'utf8'));
     assert.equal(saved.tested.claude.version, '1.2.3'); assert.equal(saved.tested.claude.ok, true);
@@ -104,32 +104,32 @@ test('test fails with the program\'s own words when it exits 1', async () => {
     const agents = createAgents({ env: isolated(t.dir), stateDir: t.stateDir });
     const r = await agents.test('claude');
     assert.equal(r.ok, false); assert.match(r.error, /login/);
-    assert.equal(only(agents, 'claude').ready, false);
+    assert.equal((await only(agents, 'claude')).ready, false);
   } finally { t.done(); }
 });
 test('a tested agent is no longer ready once its version changes', async () => {
   const t = setup("console.log('READY');");
   try {
     const agents = createAgents({ env: isolated(t.dir), stateDir: t.stateDir });
-    await agents.test('claude'); assert.equal(only(agents, 'claude').ready, true);
+    await agents.test('claude'); assert.equal((await only(agents, 'claude')).ready, true);
     const undo = fakeCommand(join(t.dir, 'bin2'), 'claude', STAND_IN("console.log('READY');", '2.0.0'));
-    try { const a = only(agents, 'claude'); assert.equal(a.version, '2.0.0'); assert.equal(a.ready, false); assert.equal(a.tested.ok, true); } finally { undo(); }
+    try { const a = (await only(agents, 'claude')); assert.equal(a.version, '2.0.0'); assert.equal(a.ready, false); assert.equal(a.tested.ok, true); } finally { undo(); }
   } finally { t.done(); }
 });
 test('default is the first ready agent when none is chosen; setDefault keeps the choice', async () => {
   const t = setup("console.log('READY');");
   try {
     const agents = createAgents({ env: isolated(t.dir), stateDir: t.stateDir });
-    assert.equal(agents.defaultAgent(), null);
-    await agents.test('claude'); assert.equal(agents.defaultAgent(), 'claude');
+    assert.equal(await agents.defaultAgent(), null);
+    await agents.test('claude'); assert.equal(await agents.defaultAgent(), 'claude');
     agents.addCustom({ id: 'mine', label: 'Mine', command: ['mine-tool', '{brief}'] });
-    agents.setDefault('mine'); assert.equal(agents.defaultAgent(), 'mine'); assert.equal(only(agents, 'mine').isDefault, true);
-    assert.equal(createAgents({ env: isolated(t.dir), stateDir: t.stateDir }).defaultAgent(), 'mine');   // saved
-    agents.remove('mine'); assert.equal(agents.defaultAgent(), 'claude');
+    agents.setDefault('mine'); assert.equal(await agents.defaultAgent(), 'mine'); assert.equal((await only(agents, 'mine')).isDefault, true);
+    assert.equal(await createAgents({ env: isolated(t.dir), stateDir: t.stateDir }).defaultAgent(), 'mine');   // saved
+    agents.remove('mine'); assert.equal(await agents.defaultAgent(), 'claude');
     assert.throws(() => agents.setDefault('nope'));
   } finally { t.done(); }
 });
-test('addCustom refuses a built-in id and a command that is not a list of strings', () => {
+test('addCustom refuses a built-in id and a command that is not a list of strings', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agents-'));
   try {
     const agents = createAgents({ env: isolated(dir), stateDir: dir });
@@ -140,7 +140,7 @@ test('addCustom refuses a built-in id and a command that is not a list of string
     assert.throws(() => agents.addCustom({ id: 'ok', label: 'x', command: ['x', 3] }), /command/i);
     assert.throws(() => agents.remove('claude'));
     agents.addCustom({ id: 'ok', label: 'Ok', command: ['x', '{brief}'] });
-    assert.deepEqual(only(agents, 'ok'), { id: 'ok', label: 'Ok', found: false, file: null, version: null, confined: false, tested: null, ready: false, isDefault: false, custom: true, help: only(agents, 'ok').help });
+    assert.deepEqual((await only(agents, 'ok')), { id: 'ok', label: 'Ok', found: false, file: null, version: null, confined: false, tested: null, ready: false, isDefault: false, custom: true, help: (await only(agents, 'ok')).help });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 test('a custom agent substitutes whole-argument placeholders, is never confined, and gets an adapter by id', () => {
