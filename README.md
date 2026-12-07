@@ -1,24 +1,38 @@
 # Directed Workbench
 
-A map editor that runs in your browser and edits a game map's plan, seen from above. A plan is one
-JSON file per map (`layout.json`), plus an optional planting plan (`plants.json`). In the editor you
-can move, turn, size, add and remove pieces, and move where the player arrives, people, things to
-use and walkers' rounds. You can also write the text on doors and things, and place plants. Save
-checks the plan against a JSON Schema, writes it atomically and keeps the old file as a backup. A fit
-check warns about pieces standing in each other, things outside the map, blocked doors and similar. A
-**3D view** shows the same plan as boxes, where you lift pieces onto roofs and move them along x, y and z.
-A **model viewer** shows the game's models (GLB and FBX): inspect geometry stats, tint or isolate individual
-material slots, play and scrub animation clips, pin what is wrong on a model, add notes and reference images,
-and send it to a Claude Code session that fixes it and reports back (see [Model review](#model-review)). Both are
-tabs of one **workbench**, under one bar with **Open project…**, which browses your home folder for another project
-to open, and a project's models appear in the palette as kinds of piece by themselves.
+An open-source, agentic-first workflow engine for making games, starting with
+[three.js](https://threejs.org) and WebGPU games. You lay out the work in a visual editor and an agent does it:
+Claude Code, Codex, Gemini or a command of your own. You pick the reference images, how many cycles to run and where
+to stop and look. The workbench starts the agent with one button and measures each step. It shows you the result
+side by side with what you asked for, so you approve it or send it back. It runs on your machine, and the art it
+makes has no triangle, texture or size limit.
 
-The editor's core works for any game. Anything specific to one game lives in a **project config file**
-(`map-editor.config.mjs`): where its kinds of piece and their sizes come from, its own compile and
-checks, extra layers to draw, and **Apply** buttons that run the project's own build steps.
+What it does today:
+
+- **Make a model from pictures.** [New model](#new-model) takes you from a concept to approved reference views. Then
+  [Build in Forma](#build-in-forma) has your agent write the model as a script. Each cycle builds it, renders it and
+  scores it against the references, and checkpoints stop for your approval. ComfyUI is a second way to the same model.
+- **Review models.** The [model viewer](#model-review) opens a game's models (GLB and FBX). Inspect
+  stats, materials and animations, pin what is wrong, and send the notes to an agent that fixes the model and reports
+  back. You can also [match a model to its references](#matching-a-model-to-its-references) in a
+  loop.
+- **Plan maps.** The [map editor](#using-the-editor) edits a game map's plan from above (`layout.json`, plus an
+  optional `plants.json`). It has a 3D view, a fit check that warns about overlapping pieces and blocked doors, and
+  **Apply** buttons that run your project's own build steps.
+- **Grow with plugins.** [Plugins](#plugins) add views, model services and agent workflows. An agent is connected
+  once and then started from the editor, never from a terminal (see [Agents and services](#agents-and-services)).
+
+The core works for any game. Anything specific to one game lives in a **project config file**
+(`map-editor.config.mjs`): its kinds of piece and their sizes, its own compile and checks, extra layers to draw, and
+its Apply buttons.
 
 It runs on your machine only: the server listens on `127.0.0.1` and refuses everything else (see
 [Security model](#security-model)).
+
+> **Forma is now Sculta.** The modelling engine the build uses was renamed
+> [Sculta](https://github.com/wrong-nebula/sculta) upstream on 2026-12-07. The workbench still runs the `forma`
+> programs of our fork, [forma-directed](https://github.com/directed-games/forma-directed). The new name reaches the
+> editor when the fork moves to Sculta.
 
 ![The editor on the sample map](docs/editor.png)
 
@@ -1281,13 +1295,13 @@ example in place, so afterwards run `git checkout examples/sample`.
 
 ## Licence
 
-The NFGames Map Editor is **source-available**, under the Apache License 2.0 with the Commons Clause
-License Condition v1.0 (see `LICENSE` and `NOTICE`). In plain words:
+The Directed Workbench is **free software**, under the GNU General Public License, version 3 or (at your option)
+any later version (`GPL-3.0-or-later`, see `LICENSE` and `NOTICE`). In plain words:
 
-- It is free to use, including for making commercial games.
-- It is free to change, to share, and to contribute to (see `CONTRIBUTING.md`).
-- You may not sell the editor or a derivative of it. That includes a paid product or service whose value
-  comes mainly from the editor.
-- The maps and games you make with it are yours.
+- You may use it for anything, including making commercial games.
+- You may study it, change it, share it, and sell copies of it.
+- If you share it or a changed version of it, you share the source under the same licence.
+- The models, maps and games you make with it are yours. The GPL covers the Workbench, not what you make with it.
+- Contributions are welcome (see `CONTRIBUTING.md`).
 
 Copyright 2026 Directed Games
