@@ -177,7 +177,7 @@
 
   Then the whole text of `skills/forma-build/SKILL.md`.
 - `resumeText(job, status, { approved, notes, pins }) → string`. It holds the cycle history (n, stage, mean, note per cycle), the user's decision ("Approved: go on to the next stage" or "Sent back: more <stage>"), their notes, and the unread pins, each with its note, point, mesh and screenshot path.
-- `skills/forma-build/SKILL.md` is written from `forma-directed/workflow/README.md`, `forma-directed/skills/forma-reference-images/SKILL.md` and the memory of what took ship6 15+ cycles. It covers:
+- `skills/forma-build/SKILL.md` is written from `forma-directed/workflow/README.md`, `forma-directed/skills/forma-reference-images/SKILL.md` and the memory of what took an earlier ship 15+ cycles. It covers:
   - conventions;
   - the stages and their checks (blockout station by station: height at each y, width at each z from `forma-ref outline`/`grid`);
   - parts: one per moving thing, `COMPONENT__MATERIAL` names, insides of what opens;
