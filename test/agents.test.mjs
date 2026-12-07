@@ -29,6 +29,11 @@ test('codex adapter names each MCP server with -c overrides and reads the brief 
   assert.ok(c.args.includes('mcp_servers.forma.command="F"')); assert.ok(c.args.includes('mcp_servers.forma.args=["a b"]'));
   assert.equal(c.args[c.args.indexOf('mcp_servers.forma.command="F"') - 1], '-c');
 });
+test('codex adapter makes each added folder writable with --add-dir, as one argument', () => {
+  const c = ADAPTERS.codex.command(run({ addDirs: ['D 1', 'D2'] }));
+  assert.deepEqual(c.args.flatMap((x, i) => (c.args[i - 1] === '--add-dir' ? [x] : [])), ['D 1', 'D2']);
+  assert.deepEqual(ADAPTERS.codex.command(run({ addDirs: [] })).args.filter((x) => x === '--add-dir'), []);
+});
 test('adapters carry id, label, program and versionArgs', () => {
   for (const [id, a] of Object.entries(ADAPTERS)) { assert.equal(a.id, id); assert.equal(a.program, id); assert.ok(a.label); assert.deepEqual(a.versionArgs, ['--version']); }
 });

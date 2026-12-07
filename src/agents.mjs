@@ -23,7 +23,7 @@ export const ADAPTERS = {
       stdin: 'brief', files: { [join(workdir, '.gemini', 'settings.json')]: json({ mcpServers }) } }) },
   // Codex takes each MCP server as -c overrides (TOML values; a JSON string is a valid TOML string) and the brief on stdin (-).
   codex: { id: 'codex', label: 'Codex', program: 'codex', confined: true, versionArgs: ['--version'],
-    command: ({ workdir, mcpServers }) => ({ args: ['exec', '--json', '--skip-git-repo-check', '--sandbox', 'workspace-write', '-C', workdir,
+    command: ({ workdir, addDirs = [], mcpServers }) => ({ args: ['exec', '--json', '--skip-git-repo-check', '--sandbox', 'workspace-write', '-C', workdir, ...addDirs.flatMap((d) => ['--add-dir', d]),
       ...Object.entries(mcpServers).flatMap(([n, s]) => ['-c', `mcp_servers.${n}.command=${JSON.stringify(s.command)}`, '-c', `mcp_servers.${n}.args=${JSON.stringify(s.args || [])}`, ...Object.entries(s.env || {}).flatMap(([k, v]) => ['-c', `mcp_servers.${n}.env.${k}=${JSON.stringify(String(v))}`])]), '-'],
       stdin: 'brief', files: {} }) },
 };
