@@ -75,8 +75,9 @@ export async function findEngines({ workflowDir, editorRoot, python, platform = 
   if (!out.forma) say('forma', 'Forma is not built', want.forma);
   if (!out.formaRef) say('formaRef', 'forma-ref (the reference checker) is not built', want.formaRef);
   if (!out.jolteon) say('jolteon', 'Jolteon (the renderer) is not built', want.jolteon);
-  if (!out.bonedry) say('bonedry', 'BoneDry (rigging and motion) is not built', want.bonedry);
-  if (!out.hullyeah) say('hullyeah', 'hullyeah (the mesh finisher) is not built', want.hullyeah);
+  // BoneDry and hullyeah rig and finish a model: a build runs without them
+  if (!out.bonedry) say('bonedry', 'BoneDry (rigging and motion) is not built: needed for rig and finish, not for a build', want.bonedry, true);
+  if (!out.hullyeah) say('hullyeah', 'hullyeah (the mesh finisher) is not built: needed for rig and finish, not for a build', want.hullyeah, true);
   const gone = Object.values(out.scripts).filter((p) => !has(p));
   if (gone.length) say('scripts', `The workflow scripts are missing: ${gone.map((p) => basename(p)).join(', ')}`, dirname(out.scripts.litReview));
   // the MCP programs are optional: cycles use the command-line programs; an agent just gets no server for one that is not built

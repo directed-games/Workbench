@@ -20,7 +20,7 @@ import { inTheWay, writeSafely } from '../../src/requests.mjs';
 import { writeStatus } from '../../src/matchloop.mjs';
 import { findEngines, mcpServers } from './engines.mjs';
 import { STAGES, checkedDir, cycleSteps, decide } from './cycle.mjs';
-import { briefText, buildState, checkForm, createBuild, measure, resumeText, targetFolder } from './build.mjs';
+import { briefText, buildState, checkForm, createBuild, measure, modelsElsewhere, resumeText, targetFolder } from './build.mjs';
 
 const SERVICE = 'nfgames.forma-workflow/forma', GRANTS = [`${SERVICE}#cycle`, `${SERVICE}#finish`], SLUG = /^[a-z0-9][a-z0-9-]{0,45}$/;
 const BUSY_MS = 3000, BUSY_MAX_MS = 30 * 60 * 1000, TOUCH_MS = 60000, NOTES = 20000, MAX_PINS_BYTES = 4 * 1024 * 1024;
@@ -144,9 +144,22 @@ export function activate(api) {
   }
   /** A cycle waiting on the workbench prints nothing: its run is marked active so the idle limit leaves it alone. */
   const touch = (b) => { const r = runOf(b); if (r) api.agents.touch(r.runId); };
+  /** Marks every answered request in the job folder delivered: a new agent is told the history in its brief, so an answer the
+   *  last one never showed is not shown to it as its own (its first round sends a new request). Links are left alone. */
+  function markDelivered(b) {
+    const dir = join(b.jobDir, 'requests'); let names = [];
+    try { if (!lstatSync(dir).isDirectory()) return; names = readdirSync(dir); } catch { return; }
+    for (const f of names.filter((x) => /.json$/.test(x) && !x.endsWith('.answer.json'))) {
+      const a = plainJson(join(dir, f.replace(/.json$/, '.answer.json'))), to = join(dir, f.replace(/.json$/, '.delivered'));
+      if (!isObj(a) || typeof a.ok !== 'boolean') continue;
+      try { lstatSync(to); continue; } catch { /* not marked yet */ }
+      try { writeSafely(to, `${new Date().toISOString()}
+`); } catch (e) { api.log(`build ${b.id}: ${f} not marked delivered: ${e.message}`); }
+    }
+  }
   /** Starts the build's agent: in the model's folder, given only the job folder, allowed the cycle and finish actions without asking. */
-  const launch = (b, brief, eng) => api.agents.launch({ agent: b.job.form?.agent ?? null, jobDir: b.jobDir, workdir: join(root, ...b.job.model.dir.split('/')), addDirs: [b.jobDir],
-    mcpServers: mcpServers(eng), grants: GRANTS, brief, label: `Build: ${nameOf(b)}` });
+  const launch = (b, brief, eng) => (markDelivered(b), api.agents.launch({ agent: b.job.form?.agent ?? null, jobDir: b.jobDir, workdir: join(root, ...b.job.model.dir.split('/')), addDirs: [b.jobDir],
+    mcpServers: mcpServers(eng), grants: GRANTS, brief, label: `Build: ${nameOf(b)}` }));
 
   /** The steps as the one job, once the job slot is free: busy is retried every 3 s for up to 30 minutes, the run touched each time. */
   async function whenFree(label, steps, b, signal, say = () => {}) {
@@ -169,6 +182,7 @@ export function activate(api) {
     const b = buildFor(input, ctx), stage = input.stage, note = text(input.note, 'The note');
     if (!STAGES.includes(stage)) fail(400, `The stage is one of ${STAGES.join(', ')}.`);
     mustWork(b);
+    if (left(b) <= 0) fail(409, 'No cycles are left: write nothing more and exit.');
     const ac = new AbortController(); inFlight.set(b.id, ac); api.events.emit('changed', { id: b.id });   // the page says a cycle is running
     const ticker = setInterval(() => touch(b), TOUCH_MS); ticker.unref?.();
     // the agent's request hears how it is getting on, again and again (the same words), so its wait does not run out
@@ -201,7 +215,7 @@ export function activate(api) {
   /** finish { job, summary }: with checkpoints on, the last checkpoint (the user looks); off, the build is done. */
   function finish(input, ctx) {
     const b = buildFor(input, ctx), summary = text(input.summary, 'The summary').trim();
-    if (!summary) fail(400, 'finish needs a summary of what was matched and what is still a guess.');
+    if (!summary) fail(400, 'A finish needs a summary of what was matched and what is still a guess.');
     mustWork(b);
     if (b.job.checkpoints === true) { save(b, { stage: b.state.stage, state: 'needs-input', question: QUESTION.finish, final: 'finish', summary }); return { state: 'needs-input', text: 'Finish sent: the user will look at the model and decide.' }; }
     save(b, { stage: b.state.stage, state: 'done', summary }); return { state: 'done', text: 'Finish sent: the build is done.' };
@@ -256,7 +270,8 @@ export function activate(api) {
       const r = runOf(b); if (r) api.agents.stop(r.runId);              // one that lingers after its last round is not needed
       return { ok: true, id: b.id, state: 'done' };
     }
-    return resume(b, { approved: true, notes: said, max, more: b.state.final ? add : 0 });
+    // out of cycles: it carries on with every cycle there now is (added here, or by raising Max cycles first)
+    return resume(b, { approved: true, notes: said, max, more: b.state.final === 'out' ? max - b.cycles.length : b.state.final ? add : 0 });
   }
 
   // Every route answers a thing in the way (a folder where the job folder needs a file, a link) as a 409 in plain words: an
@@ -271,7 +286,7 @@ export function activate(api) {
     const known = [['forma', 'Forma is built'], ['formaRef', 'forma-ref (the reference checker) is built'], ['jolteon', `Jolteon (the renderer) is built${e.jolteonGpu ? ', for the GPU' : ''}`],
       ['bonedry', 'BoneDry (rigging and motion) is built'], ['hullyeah', 'hullyeah (the mesh finisher) is built'], ['scripts', 'The workflow scripts are there'], ['python', 'Python has numpy and Pillow']];
     // a missing engine also says where it was looked for: path, and where (from the model-workflow folder, dir)
-    const miss = (m) => ({ id: m.id, ok: false, text: m.text, help: m.help, ...(m.path ? { path: m.path, where: m.where } : {}) });
+    const miss = (m) => ({ id: m.id, ok: false, text: m.text, help: m.help, ...(m.optional ? { optional: true } : {}), ...(m.path ? { path: m.path, where: m.where } : {}) });
     const checks = known.map(([id, said]) => (missing.has(id) ? miss(missing.get(id)) : { id, ok: true, text: said, help: '' }));
     for (const m of e.missing) if (!known.some(([id]) => id === m.id)) checks.push({ ...miss(m), optional: true });
     return { ready: e.missing.every((m) => m.optional), checks, gpu: !!e.jolteonGpu, dir: e.dir };
@@ -311,6 +326,7 @@ export function activate(api) {
   routes.post('/build', async ({ body = {} }) => {
     if (typeof body.slug !== 'string' || !SLUG.test(body.slug)) fail(400, 'No such draft.');
     if (!isObj(body.form)) fail(400, 'The form is missing.');
+    const elsewhere = modelsElsewhere(opts.models); if (elsewhere) fail(409, elsewhere);   // a build writes to models/, as the ComfyUI step does
     const form = checkForm({ cycles: api.settings.get('cycles'), checkpoints: api.settings.get('checkpoints'), ...body.form });
     const eng = await engines(), needs = eng.missing.filter((m) => !m.optional);
     if (needs.length) fail(409, `Building in Forma needs: ${needs.map((m) => m.text).join('; ')}.`);
@@ -363,6 +379,8 @@ export function activate(api) {
     if (checkpoints !== undefined && typeof checkpoints !== 'boolean') fail(400, 'Stop at checkpoints must be on or off.');
     if (max !== undefined && (!Number.isInteger(max) || max < 1 || max > 60)) fail(400, 'Cycles must be between 1 and 60.');
     if (max !== undefined && max < b.cycles.length) fail(400, `Cycles cannot be fewer than the ${b.cycles.length} already used.`);
+    // a working build at its limit would work on with no cycle to run
+    if (max !== undefined && b.state.state === 'working' && max <= b.cycles.length) fail(400, `While the build works, Max cycles must be more than the ${b.cycles.length} cycle${b.cycles.length === 1 ? '' : 's'} already used.`);
     const off = checkpoints === false && b.job.checkpoints === true && b.state.state === 'needs-input';
     saveJob(b, { ...b.job, ...(checkpoints !== undefined ? { checkpoints } : {}), ...(max !== undefined ? { cycles: { ...b.job.cycles, max } } : {}) });
     api.events.emit('changed', { id: b.id });
@@ -385,7 +403,7 @@ export function activate(api) {
     const b = open(String(body.id ?? ''));
     if (!isOpen(b)) fail(409, ENDED_PINS);
     const note = text(body.note, 'The note').trim(), list = body.pins === undefined || body.pins === null ? [] : body.pins;
-    if (!Array.isArray(list)) fail(400, 'pins: a list');
+    if (!Array.isArray(list)) fail(400, 'The pins must be a list.');
     if (!list.length && !note) fail(400, 'Place a pin or write a note first.');
     const file = join(b.jobDir, 'pins.json'); let had = [];
     try { lstatSync(file); had = pinsOf(b); if (!had) fail(409, 'The pins file of this build is a link, too large or not readable, so nothing was added to it.'); } catch (e) { if (e.code === 409) throw e; }

@@ -62,6 +62,9 @@ describe('finding the forma workflow engines', () => {
     const ids = e.missing.map((m) => m.id);
     for (const id of ['formaRef', 'jolteon', 'bonedry', 'hullyeah', 'python']) assert.ok(ids.includes(id), id);
     assert.ok(!ids.includes('forma'));
+    // BoneDry and hullyeah are for rigging and finishing, not for a build: missing, they are listed as optional, saying so
+    for (const id of ['bonedry', 'hullyeah']) { const m = e.missing.find((x) => x.id === id); assert.equal(m.optional, true, id); assert.match(m.text, /needed for rig and finish, not for a build/); }
+    assert.ok(!e.missing.find((m) => m.id === 'jolteon').optional);
     const j = e.missing.find((m) => m.id === 'jolteon');
     assert.equal(j.help, `Not found at ${join(dir, 'jolteon', 'target', 'release', `jolteon${X}`)}. Set up the engines: use "Set up with my agent" (FOR-AGENTS.md), or build it with cargo as FOR-AGENTS.md says.`);
     assert.ok(j.text);

@@ -5,7 +5,7 @@
   "engines": { "nfgames": "^1.2.3" },
   "server": "server.mjs",
   "web": "web/index.js",
-  "touches": { "files": ["models/**", ".review/**", ".nfgames/drafts/**", ".nfgames/builds/**"], "commands": ["forma", "forma-ref", "jolteon", "python", "python3", "py"] },
+  "touches": { "files": ["models/**", "<the reviews folder, a project setting: .review by default>/**", ".nfgames/drafts/**", ".nfgames/builds/**"], "commands": ["forma", "forma-ref", "jolteon", "python", "python3", "py"] },
   "contributes": {
     "settings": {
       "workflowDir": { "type": "string", "default": "", "title": "The model-workflow folder (empty: found beside the workbench)" },

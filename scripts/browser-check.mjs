@@ -461,7 +461,10 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
       if (!/^Not ready: [0-9]+ engines are missing \(see What this step needs\) · no agent is ready · .*already being built/.test(why)) fail(`step 3: every reason Build is off, once each, in plain words (${why})`);
       // each missing engine once: its name and where it was looked for, from the model-workflow folder (the whole path in the title)
       const where = await card.locator('.mm-needs .mm-need.bad .mm-where').evaluateAll((es) => es.map((e) => [e.textContent, e.title]));
-      if (where.length !== 6 || where.some(([t, full]) => !full.endsWith(t.replace(/\//g, full.includes('\\') ? '\\' : '/')) || /Set up the engines/.test(t))) fail(`step 3: a missing engine shows where it was looked for, short, with the whole path in its title: ${JSON.stringify(where)}`);
+      // BoneDry and hullyeah are listed too, as not needed for a build (a !, not a ✕)
+      const optional = await card.locator('.mm-needs .mm-need.unknown').evaluateAll((es) => es.map((e) => e.textContent));
+      if (optional.filter((t) => /needed for rig and finish, not for a build/.test(t)).length !== 2) fail(`step 3: BoneDry and hullyeah are listed as not needed for a build: ${JSON.stringify(optional)}`);
+      if (where.length !== 4 || where.some(([t, full]) => !full.endsWith(t.replace(/\//g, full.includes('\\') ? '\\' : '/')) || /Set up the engines/.test(t))) fail(`step 3: a missing engine shows where it was looked for, short, with the whole path in its title: ${JSON.stringify(where)}`);
       if ((await card.locator('.mm-needs').first().textContent()).split('Set up with my agent').length > 3) fail('step 3: how to set up is said once, not on every row');
       const setup = card.locator('.mm-setup');
       if (!(await setup.isDisabled()) || !/Setup instructions are not installed yet\./.test(await card.locator('.mm-setup-why').textContent())) fail('step 3: Set up with my agent is off, and says why, while FOR-AGENTS.md is missing');

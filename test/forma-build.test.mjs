@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newDraft, startRound, settleRound, pickConcept, approveConcept, viewPrompt, pickView, approveViews } from '../plugins/model-maker/draft.mjs';
-import { briefText, buildState, createBuild, measure, resumeText, targetFolder } from '../plugins/forma-workflow/build.mjs';
+import { briefText, buildState, createBuild, measure, modelsElsewhere, resumeText, targetFolder } from '../plugins/forma-workflow/build.mjs';
 import { REPO, WINDOWS, fakeCommand } from './helpers.mjs';
 
 const PNG = (tag) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(tag)]);
@@ -261,5 +261,13 @@ process.stdout.write(JSON.stringify({ longest: a.includes('--longest') ? Number(
     assert.match(slow.error, /stopped/);
     assert.match((await measure({ formaRef: null }, top)).error, /not built/);
     assert.match((await measure({ formaRef: join(top, 'nothing-here.exe') }, top)).error, /could not start/);
+  });
+});
+
+describe('the project\'s models folder', () => {
+  it('a build writes to models/: a project that keeps its models elsewhere is refused in the ComfyUI step\'s words', () => {
+    for (const kept of [undefined, null, '', '.', 'models', './models', 'models/', 'models\\']) assert.equal(modelsElsewhere(kept), null, String(kept));
+    assert.equal(modelsElsewhere('assets/models'), 'This project keeps its models in assets/models; the model step writes to models/.');
+    assert.equal(modelsElsewhere(false), 'This project keeps its models in no folder; the model step writes to models/.');
   });
 });

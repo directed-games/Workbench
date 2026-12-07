@@ -20,7 +20,7 @@ const plainFile = (f) => { try { const s = lstatSync(f); return s.isFile() && !s
 export function killTree(c) {
   try { if (process.platform === 'win32') { if (c.pid) spawn('taskkill', ['/pid', String(c.pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' }).on('error', () => {}); } else process.kill(-c.pid, 'SIGKILL'); } catch { try { c.kill('SIGKILL'); } catch { /* gone already */ } }
 }
-const aborted = () => Object.assign(new Error('the cycle was stopped'), { name: 'AbortError' });
+const aborted = () => Object.assign(new Error('The cycle was stopped.'), { name: 'AbortError' });
 
 /** Runs a program (never through a shell, no input) and resolves { code, out, stdout } with `out` holding stdout and stderr in arrival order; a program that cannot start is code -1. Output also goes to `log`. When `signal` aborts, the program's whole tree is killed and this throws an AbortError. */
 function capture(command, cwd, log, signal) {
@@ -40,9 +40,9 @@ function capture(command, cwd, log, signal) {
 
 /** The script's bytes, read through one descriptor that was checked to be a regular file (no link followed where the platform can say so): what is built is what was checked. */
 function snapshot(file) {
-  if (!plainFile(file)) throw new Error(`${basename(file)} is not a regular file (a link?); refusing to build it`);
+  if (!plainFile(file)) throw new Error(`${basename(file)} is not a regular file (a link?), so it was not built.`);
   const fd = openSync(file, fsc.O_RDONLY | (fsc.O_NOFOLLOW || 0));
-  try { if (!fstatSync(fd).isFile()) throw new Error(`${basename(file)} is not a regular file; refusing to build it`); return readFileSync(fd); } finally { closeSync(fd); }
+  try { if (!fstatSync(fd).isFile()) throw new Error(`${basename(file)} is not a regular file, so it was not built.`); return readFileSync(fd); } finally { closeSync(fd); }
 }
 
 /** The missing and extra places forma-ref reports, as { view, kind, share, axes, lo, hi }: the 12 largest. */
@@ -59,10 +59,10 @@ export function checkedDir(root, parts, make) {
     p = join(p, part);
     let s = null; try { s = lstatSync(p); } catch { /* not there */ }
     if (!s) { if (!make) return null; mkdirSync(p); continue; }
-    if (s.isSymbolicLink() || !s.isDirectory()) throw new Error(`${parts.slice(0, parts.indexOf(part) + 1).join('/')} is a link or not a folder; refusing to write there`);
+    if (s.isSymbolicLink() || !s.isDirectory()) throw new Error(`${parts.slice(0, parts.indexOf(part) + 1).join('/')} is a link or not a folder, so nothing was written there.`);
   }
   const real = realpathSync(p), r = relative(top, real);
-  if (r.startsWith('..') || isAbsolute(r)) throw new Error('that folder leads outside the project; refusing to write there');
+  if (r.startsWith('..') || isAbsolute(r)) throw new Error('That folder leads outside the project, so nothing was written there.');
   return p;
 }
 const filesOf = (d) => (existsSync(d) ? readdirSync(d, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name).sort() : []);
@@ -126,7 +126,7 @@ export function cycleSteps({ engines, root, model: { dir, slug }, n, stage, note
       try {
         const dest = checkedDir(root, [...parts, `${slug}.cycles`], true), at = join(dest, String(folder));
         let old = null; try { old = lstatSync(at); } catch { /* none yet */ }
-        if (old) { if (old.isSymbolicLink() || !old.isDirectory()) throw new Error(`${cycle} is a link or not a folder; refusing to write there`); rmSync(at, { recursive: true, force: true }); }
+        if (old) { if (old.isSymbolicLink() || !old.isDirectory()) throw new Error(`${cycle} is a link or not a folder, so nothing was written there.`); rmSync(at, { recursive: true, force: true }); }
         mkdirSync(at);
         // only what this cycle made, from the private folder; a view that failed its check was not saved, so the list is what exists
         const copy = (from, to) => writeSafely(to, readFileSync(from));
@@ -145,7 +145,7 @@ export function cycleSteps({ engines, root, model: { dir, slug }, n, stage, note
         const glbSha256 = st.built ? createHash('sha256').update(readFileSync(P(`${slug}.glb`))).digest('hex') : null;
         if (st.built) {
           const to = join(root, ...parts, `${slug}.glb`);
-          try { if (lstatSync(to).isSymbolicLink()) throw new Error(`${slug}.glb is a link; refusing to replace it`); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+          try { if (lstatSync(to).isSymbolicLink()) throw new Error(`${slug}.glb is a link, so it was not replaced.`); } catch (e) { if (e.code !== 'ENOENT') throw e; }
           copy(P(`${slug}.glb`), to);
         }
         const record = { n, stage, note: st.notes.join(' - '), built: st.built, error: st.error, scores: st.scores, mean: st.mean, places: st.places, renders: st.renders, sheet: st.sheet, script: `${cycle}/${slug}.forma`,
@@ -153,7 +153,7 @@ export function cycleSteps({ engines, root, model: { dir, slug }, n, stage, note
         writeSafely(join(at, 'cycle.json'), `${JSON.stringify(record, null, 2)}\n`);
         log(`cycle ${n}: ${st.built ? `built, mean ${st.mean ?? 'not scored'}` : 'the build failed'}\n`);
         cleanup(); onRecord(record);
-      } catch (e) { if (e.name === 'AbortError') throw e; throw new Error(`could not keep cycle ${n}: ${e.message}`); }
+      } catch (e) { if (e.name === 'AbortError') throw e; throw new Error(`Cycle ${n} could not be kept: ${e.message}`); }
     }) },
   ];
 }

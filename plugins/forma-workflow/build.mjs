@@ -27,14 +27,14 @@ const tail = (text, n) => String(text).replace(/\r/g, '').trimEnd().split('\n').
 /** A file's bytes, refusing a link at the file itself. */
 function readPlain(file) {
   const s = lstatSync(file);
-  if (s.isSymbolicLink() || !s.isFile()) throw new Error(`${file} is a link or not a file`);
+  if (s.isSymbolicLink() || !s.isFile()) throw new Error(`${file} is a link or not a file.`);
   return readFileSync(file);
 }
 const isThere = (file) => { try { lstatSync(file); return true; } catch { return false; } };
 /** `folder`/`name`, which must be a file directly in `folder` (no separator, no `..`). */
 function child(folder, name) {
   const p = join(folder, name);
-  if (basename(name) !== name || resolve(dirname(p)) !== resolve(folder)) throw new Error(`${name} is not a file name in ${folder}; refusing it`);
+  if (basename(name) !== name || resolve(dirname(p)) !== resolve(folder)) throw new Error(`${name} is not a file name in ${folder}, so it was refused.`);
   return p;
 }
 
@@ -54,6 +54,14 @@ export function checkForm(form) {
   const agent = form.agent === undefined || form.agent === null || form.agent === '' ? null : form.agent;
   if (agent !== null && (typeof agent !== 'string' || !AGENT.test(agent))) bad('Agent must be one of your agents, or none for the default.');
   return { kind: form.kind, length, moves, notes, cycles, checkpoints, agent };
+}
+
+/** Why a build cannot go in this project, as the ComfyUI step says it: its models setting (project options.models) names a
+ *  folder other than models/, where a build writes. null when it is models/ (or not set). */
+export function modelsElsewhere(kept) {
+  if (kept === undefined || kept === null) return null;
+  if (kept !== false && (typeof kept !== 'string' || ['', '.', 'models'].includes(kept.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '')))) return null;
+  return `This project keeps its models in ${kept === false ? 'no folder' : kept}; the model step writes to models/.`;
 }
 
 /**

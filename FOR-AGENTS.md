@@ -28,7 +28,9 @@ the folder that holds the workbench folder (the *model-workflow folder*). When i
   interactive installer yourself. Run nothing as administrator or with `sudo`.
 - Commit nothing and push nothing.
 - When a step fails, **stop**. Say what failed, with the last lines of its output, and what the user should do. Never
-  guess around a failure (another branch, a skipped check, a changed file in an engine).
+  guess around a failure (another branch, a skipped check, a changed file in an engine). The one exception is BoneDry
+  and hullyeah: they rig and finish a model and a build does not need them, so when only their steps fail (the BoneDry
+  patch, or building either), skip them, carry on with Forma, forma-ref and Jolteon, and report what was not done.
 - Builds take minutes, often longer than a shell tool waits. Do not rely on one long shell call: run each build in the
   background (or with the longest timeout your tool allows) and check on it until it has ended, or run it again when it
   was cut off: cargo carries on where it stopped, so every build command here can be repeated safely.
@@ -116,7 +118,8 @@ Then BoneDry gets the quadruped gait fix, a patch that ships in forma-directed:
    succeeds when it is (applied before, or committed on a branch): go on to step 4. When it fails, that is expected
    and only means the patch is not in yet: go on to 3.
 3. Apply it: `git -C bonedry apply ../forma-directed/workflow/patches/bonedry-quadruped-gait.patch`.
-4. If that fails, stop and report its output. Do not edit BoneDry by hand.
+4. If that fails, do not edit BoneDry by hand and do not build BoneDry: note its output for the report (the patch step
+   was not done) and carry on with the rest. Forma, forma-ref and Jolteon do not need it; a build runs without BoneDry.
 
 ## 4. Build
 
@@ -127,8 +130,10 @@ Each in its own folder (`cd <folder>`, the command, then `cd ..`):
 | `forma-directed` | `cargo build --release` | `forma`, `forma-mcp` |
 | `forma-directed` | `cargo build --release -p forma-build` | `forma-build`, `forma-ref` |
 | `jolteon` | `cargo build --release` | `jolteon`, `jolteon-mcp` |
-| `bonedry` | `cargo build --release` | `bonedry` |
+| `bonedry` | `cargo build --release` (skip it when the patch step was not done) | `bonedry` |
 | `hullyeah` | `cargo build --release` | `hullyeah`, `hullyeah-mcp` |
+
+A failed BoneDry or hullyeah build is reported, not a reason to stop: build the others.
 
 On Windows each program ends in `.exe`.
 
@@ -156,8 +161,8 @@ These are the checks the workbench makes (**What this step needs**, in New model
 | Forma is built | `forma-directed/target/release/forma` exists |
 | forma-ref is built | `forma-directed/target/release/forma-ref` exists |
 | Jolteon is built | `jolteon/target/release/jolteon` exists (or `jolteon/target-gpu/release/jolteon`) |
-| BoneDry is built | `bonedry/target/release/bonedry` exists |
-| hullyeah is built | `hullyeah/target/release/hullyeah` exists |
+| BoneDry is built (for rig and finish, not for a build) | `bonedry/target/release/bonedry` exists |
+| hullyeah is built (for rig and finish, not for a build) | `hullyeah/target/release/hullyeah` exists |
 | The workflow scripts are there | `lit_review.py`, `glb_components.py`, `glb_yaw.py` and `gltf_motion.py` in `forma-directed/workflow/` |
 | Python has numpy and Pillow | `python -c "import numpy, PIL"` exits with 0 |
 | (for the agent, optional) | `forma-mcp`, `jolteon-mcp` and `hullyeah-mcp` exist beside their programs |
@@ -170,14 +175,16 @@ python forma-directed/workflow/examples/run_examples.py <temporary folder>
 ```
 
 Expect **7 lines starting with `PASS`** and exit code 0. A `FAIL` line, or `failed: …`, is a failure: stop and report
-it. (The creature needs the BoneDry patch of step 3; without it, `creature trot lints clean` fails.)
+it. (The creature needs the BoneDry patch of step 3; without it, `creature trot lints clean` fails. When the patch step
+or a BoneDry or hullyeah build was not done, the examples that rig or finish fail too: report them, and that Forma and
+Jolteon are ready for a build.)
 
 ## 6. Report
 
 Say, in a few lines:
 
 - what was cloned, what was reused (pulled, and whether that moved it, or only fetched), and whether the BoneDry patch
-  was applied or already in;
+  was applied, already in, or not done (with its output);
 - what was built, and whether Jolteon has a GPU build that renders;
 - the checks of step 5, and the `run_examples` result (how many `PASS`);
 - what failed, if anything, and exactly what the user should do about it.

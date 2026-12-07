@@ -63,6 +63,12 @@ reference images: `docs/superpowers/specs/2026-11-23-model-references-design.md`
       forma-directed's `expand_views` renders `hero` twice for `refs,hero`, and its top and bottom views are about 4.6°
       off the axis.
 - [ ] A first real run with Gemini CLI (the adapter's stream-json reading is from its documentation, not a run).
+- [ ] The hero rendered first in a cycle, so the Build tab has a picture before the six views are done (a change to
+      forma-directed's `lit_review.py`; the Build tab already shows how long each cycle's renders took).
+- [ ] Builds opened from the Jobs list, as well as from step ③ and the viewer's banner.
+- [ ] Step ③ after a build is Done: show its last scores and a way to open the build, instead of the form again.
+- [ ] Codex's real shell timeout for a long `round` (the brief asks for 600000 ms, which only Claude's Bash tool takes
+      for certain); measure it on a real Codex run and say it in the brief.
 
 ## Viewer
 

@@ -267,9 +267,15 @@ describe('Build in Forma', () => {
     const waiting = await call('cycle', { job: id, stage: 'parts', note: 'x' });
     assert.equal(waiting.status, 409); assert.equal(waiting.body.error, 'The build is waiting for the user.');
     writeFileSync(join(jobDir, 'pins.json'), JSON.stringify([{ n: 1, note: 'the hinge is on the wrong side', point: [0.1, 0, 0.3], mesh: 'door__brass', screenshot: 'pin-1.png' }]));
+    // the old agent may never have shown an answer (it was killed): the new one is told the history in its brief instead, so
+    // every answered request is marked delivered before it starts, and its first round sends a new request
+    const req = join(jobDir, 'requests'), answered = () => readdirSync(req).filter((f) => f.endsWith('.answer.json') && typeof JSON.parse(readFileSync(join(req, f), 'utf8')).ok === 'boolean');
+    for (const f of readdirSync(req).filter((x) => x.endsWith('.delivered'))) rmSync(join(req, f));
+    const had = answered(); assert.ok(had.length >= 2);
 
     const ap = await post('/build/approve', { id, notes: 'raise the roof a little' });
     assert.equal(ap.status, 200, JSON.stringify(ap.body)); assert.ok(ap.body.runId);
+    for (const f of had) assert.ok(existsSync(join(req, f.replace(/\.answer\.json$/, '.delivered'))), `${f} is marked delivered`);
     const brief = readFileSync(join(jobDir, 'brief.md'), 'utf8');
     for (const s of [`round ${id} --stage <stage>`, 'Cycles so far (2 of 12)', 'first masses', 'door split off', 'Approved: go on to the next stage', 'raise the roof a little', 'the hinge is on the wrong side', 'door__brass'])
       assert.ok(brief.includes(s), s);
@@ -325,7 +331,7 @@ describe('Build in Forma', () => {
   });
 
   it('out of cycles asks; more cycles carry on with the stage; approve finishes the job done', async () => {
-    const { id } = await start({ ...FORM, cycles: 2 }, [[{ round: 'blockout' }, { round: 'blockout' }, { round: 'blockout', note: 'never sent' }], [{ round: 'blockout', note: 'the added one' }]]);
+    const { id } = await start({ ...FORM, cycles: 2 }, [[{ round: 'blockout' }, { round: 'blockout' }, { round: 'blockout', note: 'never sent' }], [{ round: 'blockout', note: 'the added one' }], [{ round: 'blockout' }, { round: 'blockout' }]]);
     let b = await settled(id);
     assert.equal(b.status.state, 'needs-input'); assert.equal(b.status.question, 'Out of cycles: approve to finish, or add cycles.'); assert.equal(b.status.cycles.length, 2);
     assert.match(said(), /cycle 2 of 2/); assert.match(said(), /NEXT: out of cycles, write nothing more and exit/); assert.doesNotMatch(said(), /never sent/);
@@ -336,6 +342,12 @@ describe('Build in Forma', () => {
     assert.match(readFileSync(join(reviews, id, 'brief.md'), 'utf8'), /Approved: carry on with blockout, 1 more cycle\./);
     b = await settled(id);
     assert.equal(b.status.question, 'Out of cycles: approve to finish, or add cycles.'); assert.equal(b.status.cycles.length, 3); assert.match(said(), /cycle 3 of 3/);
+    // Max cycles raised first, then approve with none added: it carries on with the cycles there now are
+    assert.equal((await post('/build/settings', { id, max: 5 })).status, 200);
+    const raised = await post('/build/approve', { id });
+    assert.equal(raised.status, 200, JSON.stringify(raised.body)); assert.ok(raised.body.runId);
+    assert.match(readFileSync(join(reviews, id, 'brief.md'), 'utf8'), /Approved: carry on with blockout, 2 more cycles\./);
+    b = await settled(id); assert.equal(b.status.cycles.length, 5); assert.equal(b.status.question, 'Out of cycles: approve to finish, or add cycles.');
     const ap = await post('/build/approve', { id });
     assert.equal(ap.status, 200, JSON.stringify(ap.body)); assert.equal(ap.body.state, 'done');
     const after = await build(id); assert.equal(after.status.state, 'done'); assert.equal(after.running, false);
@@ -364,6 +376,15 @@ describe('Build in Forma', () => {
     const status = JSON.parse(readFileSync(join(jobDir, 'status.json'), 'utf8'));
     assert.deepEqual(status.cycles.map((c) => c.note), ['one', 'two']); assert.equal(status.stage, 'blockout');
     assert.ok(JSON.parse(readFileSync(join(jobDir, 'pins.json'), 'utf8'))[0].read);
+    // while it works, Max cycles cannot come down to the cycles used (that would leave it working with none left); and a
+    // build with none left (its record changed by hand) refuses a round in words
+    const low = await post('/build/settings', { id, max: 2 });
+    assert.equal(low.status, 400); assert.equal(low.body.error, 'While the build works, Max cycles must be more than the 2 cycles already used.');
+    const ownJob = JSON.parse(readFileSync(join(own, 'job.json'), 'utf8'));
+    writeFileSync(join(own, 'job.json'), JSON.stringify({ ...ownJob, cycles: { ...ownJob.cycles, max: 2 } }));
+    const none = await call('cycle', { job: id, stage: 'parts', note: 'none left' });
+    assert.equal(none.status, 409); assert.equal(none.body.error, 'No cycles are left: write nothing more and exit.');
+    writeFileSync(join(own, 'job.json'), JSON.stringify(ownJob));
     // a pins.json over 4 MB has no pins; the workbench's checkpoints hold though the agent's copy says off
     writeFileSync(join(jobDir, 'pins.json'), JSON.stringify([{ n: 2, note: 'x'.repeat(5 * 1024 * 1024) }]));
     const three = await call('cycle', { job: id, stage: 'parts', note: 'three' });
