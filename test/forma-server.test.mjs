@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path';
 import { createHost } from '../src/host.mjs';
 import { createAgents } from '../src/agents.mjs';
 import { newDraft, startRound, settleRound, pickConcept, approveConcept, viewPrompt, pickView, approveViews } from '../plugins/model-maker/draft.mjs';
-import { REPO, WINDOWS, fakeCommand, sampleCopy } from './helpers.mjs';
+import { REPO, WINDOWS, fakeCommand, removeWhenFree, sampleCopy } from './helpers.mjs';
 
 const X = WINDOWS ? '.exe' : '';
 const FORMA = `#!/usr/bin/env node
@@ -118,7 +118,7 @@ describe('Build in Forma', () => {
   const plan = (queue) => writeFileSync(join(top, 'plan.json'), JSON.stringify({ queue }));
   /** A new build of a draft (the lantern), in a fresh model folder unless `keep`; `queue` is what the agent does at each launch. */
   async function start(form, queue, { slug = 'lantern', keep = false } = {}) {
-    if (!keep) rmSync(join(root, 'models'), { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });   // Windows lets go of a stopped agent's folder a moment after it ends
+    if (!keep) await removeWhenFree(join(root, 'models'));   // Windows lets go of a stopped agent's folder a moment after it ends
     rmSync(join(top, 'agent-out.log'), { force: true }); plan(queue);
     const r = await post('/build', { slug, form });
     assert.equal(r.status, 200, JSON.stringify(r.body)); assert.ok(r.body.runId);
@@ -160,7 +160,7 @@ describe('Build in Forma', () => {
     await new Promise((d) => host.server.close(d));
     for (const u of undo.reverse()) u();
     for (const [k, v] of Object.entries(env)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
-    copy.done(); rmSync(top, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+    await removeWhenFree(copy.root); await removeWhenFree(top);
   });
 
   it('status says the engines are ready', async () => {

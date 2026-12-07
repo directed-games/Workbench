@@ -20,7 +20,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadProject } from '../src/project.mjs';
 import { createEditor } from '../src/server.mjs';
-import { fakeCommand } from '../test/helpers.mjs';
+import { fakeCommand, removeWhenFree } from '../test/helpers.mjs';
 import { writeFormaFixture } from './fixtures/forma-build.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -483,7 +483,7 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
       if (set.d.status !== 'ready' || set.d.views.list.join() !== 'front,back,left,right,three-quarter,top' || set.rounds.length !== 7 || !set.rounds.every((r) => r.own === true)) fail('New model: a whole set of your own pictures is ready at once, with its extra views listed');
       if (!isPng(join(set.dir, 'concept.png')) || !set.d.views.list.every((v) => isPng(join(set.dir, 'views', `${v}.png`)))) fail('New model: a set keeps concept.png and a file for each of its views');
     } catch (e) { fail(`New model: ${e.message}`); }
-    await wb.close(); restorePath(); rmSync(bin, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });   // Windows: a fake that is still exiting holds its .exe a moment
+    await wb.close(); restorePath(); await removeWhenFree(bin);   // Windows: a fake that is still exiting holds its .exe a moment
   }
 
   // New model's step 3 on a draft with approved views: Build in Forma first, Generate with ComfyUI second; the Build button

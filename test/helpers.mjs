@@ -80,6 +80,15 @@ export function fakeCommand(dir, name, source) {
   process.env.PATH = `${dir}${delimiter}${before.PATH}`;
   return () => { process.env.PATH = before.PATH; if (before.NODE_OPTIONS === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = before.NODE_OPTIONS; };
 }
+/** Removes `path` and all under it, trying again every 100 ms for up to `ms` while Windows still holds it (EBUSY, EPERM,
+ *  ENOTEMPTY: a stopped program that is still ending keeps its working folder or its .exe a moment). rmSync's own maxRetries
+ *  is no help there: Node 22.14 throws EBUSY at once, whatever it is given. */
+export async function removeWhenFree(path, ms = 15000) {
+  for (const end = Date.now() + ms; ;) {
+    try { rmSync(path, { recursive: true, force: true }); return; }
+    catch (e) { if (!['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(e.code) || Date.now() > end) throw e; await new Promise((r) => setTimeout(r, 100)); }
+  }
+}
 export const SAMPLE = join(REPO, 'examples', 'sample');
 export const samplePlan = () => JSON.parse(readFileSync(join(SAMPLE, 'maps', 'plaza', 'layout.json'), 'utf8'));
 export const samplePlants = () => JSON.parse(readFileSync(join(SAMPLE, 'maps', 'plaza', 'plants.json'), 'utf8'));
