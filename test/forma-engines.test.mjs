@@ -17,8 +17,9 @@ describe('finding the forma workflow engines', () => {
   const touch = (...p) => { const f = join(dir, ...p); mkdirSync(join(f, '..'), { recursive: true }); writeFileSync(f, ''); return f; };
   const layout = () => {
     touch('forma-directed', 'target', 'release', `forma${X}`); touch('forma-directed', 'target', 'release', `forma-ref${X}`); touch('forma-directed', 'target', 'release', `forma-mcp${X}`);
-    touch('jolteon', 'target', 'release', `jolteon${X}`); touch('bonedry', 'target', 'release', `bonedry${X}`);
+    touch('jolteon', 'target', 'release', `jolteon${X}`); touch('jolteon', 'target', 'release', `jolteon-mcp${X}`); touch('bonedry', 'target', 'release', `bonedry${X}`);
     touch('hullyeah', 'target', 'release', `hullyeah${X}`); touch('hullyeah', 'target', 'release', `hullyeah-mcp${X}`);
+    for (const n of ['lit_review', 'glb_components', 'glb_yaw', 'gltf_motion']) touch('forma-directed', 'workflow', `${n}.py`);
   };
   const find = (o = {}) => findEngines({ workflowDir: dir, editorRoot: join(top, 'nowhere'), python: '', env: { PATH: join(top, 'bin') }, ...o });
   beforeEach(() => { top = mkdtempSync(join(tmpdir(), 'nfgames-forma-eng-')); dir = join(top, 'model workflow'); mkdirSync(dir); undo = null; });
@@ -97,9 +98,34 @@ describe('finding the forma workflow engines', () => {
     const e3 = await find({ python: join(top, 'no', 'such', 'python') });
     assert.ok(e3.python, 'falls through to python on the PATH');
   });
-  it('mcpServers uses jolteon-mcp when it is built', async () => {
-    layout(); touch('jolteon', 'target', 'release', `jolteon-mcp${X}`);
-    assert.deepEqual(mcpServers(await find()).jolteon, { command: join(dir, 'jolteon', 'target', 'release', `jolteon-mcp${X}`), args: [] });
+  it('an MCP program that is not built is left out of mcpServers and listed as optional', async () => {
+    layout(); rmSync(join(dir, 'jolteon', 'target', 'release', `jolteon-mcp${X}`)); rmSync(join(dir, 'forma-directed', 'target', 'release', `forma-mcp${X}`));
+    undo = fakeCommand(join(top, 'bin'), 'python', PY_OK);
+    const e = await find(); const s = mcpServers(e);
+    assert.ok(!s.jolteon && !s.forma && s.bonedry && s.hullyeah);
+    assert.deepEqual(e.missing.map((m) => [m.id, m.optional]), [['forma-mcp', true], ['jolteon-mcp', true]]);
+    assert.match(e.missing[0].help, /^Not found at /);
+  });
+  it('a failed python probe is not remembered: installing numpy is seen on the next check', async () => {
+    layout(); const bin = join(top, 'bin');
+    undo = fakeCommand(bin, 'python', PY_NO_NUMPY);
+    assert.equal((await find()).python, null);
+    undo(); undo = fakeCommand(bin, 'python', PY_NO_NUMPY.replace('process.exit(1)', 'process.exit(0)'));   // same size and mtime is not needed: a failure is never cached
+    assert.ok((await find()).python);
+  });
+  it('a missing workflow script is listed', async () => {
+    layout(); rmSync(join(dir, 'forma-directed', 'workflow', 'glb_yaw.py')); undo = fakeCommand(join(top, 'bin'), 'python', PY_OK);
+    const m = (await find()).missing; assert.deepEqual(m.map((x) => x.id), ['scripts']); assert.match(m[0].text, /glb_yaw.py/); assert.ok(!m[0].optional);
+  });
+  it('without a folder the help says to set workflowDir', async () => {
+    const e = await find({ workflowDir: '', editorRoot: join(top, 'x') });
+    assert.match(e.missing.find((m) => m.id === 'forma').help, /workflowDir setting, or put the Workbench beside the engines/);
+  });
+  it('a python setting that does not exist is noted, and the next python is used', async () => {
+    layout(); undo = fakeCommand(join(top, 'bin'), 'python', PY_OK);
+    const bad = join(top, 'nope', 'python');
+    const e = await find({ python: bad });
+    assert.deepEqual(e.missing, [{ id: 'python-setting', optional: true, text: `The python setting points to ${bad}, which does not exist; using ${e.python} instead.`, help: 'Fix or clear the python setting.' }]);
   });
   it('mcpServers lists only the engines that were found', async () => {
     layout(); touch('jolteon', 'target-gpu', 'release', `jolteon${X}`);
@@ -108,8 +134,8 @@ describe('finding the forma workflow engines', () => {
     assert.deepEqual(s.forma, { command: e.formaMcp, args: [] });
     assert.deepEqual(s.bonedry, { command: e.bonedry, args: ['mcp'] });
     assert.deepEqual(s.hullyeah, { command: join(dir, 'hullyeah', 'target', 'release', `hullyeah-mcp${X}`), args: [] });
-    assert.equal(s.jolteon.command, e.jolteon);
-    assert.deepEqual(s.jolteon.args, ['mcp']);
+    assert.equal(s.jolteon.command, e.jolteonMcp);
+    assert.deepEqual(s.jolteon.args, []);
     assert.deepEqual(mcpServers({ forma: null, formaMcp: null, jolteon: null, bonedry: null, hullyeah: null }), {});
   });
 });
