@@ -5,6 +5,8 @@
 //   node scripts/browser-check.mjs                          a copy of examples/sample in a temporary folder, its own server
 //   node scripts/browser-check.mjs --screenshot docs/editor.png      also pictures of the sample map, before any edit
 //                                                           (docs/editor.png from above, docs/editor-3d.png in 3D)
+//   node scripts/browser-check.mjs --shots <folder>                 also pictures of New model's step 3 and of a Build tab
+//                                                           (step3.png, build-tab.png), from the fixture in scripts/fixtures/
 //   node scripts/browser-check.mjs --url http://127.0.0.1:8794/ --project examples/sample
 //                                                           a server already running (npm start -- --port 8794) on that project
 //
@@ -19,10 +21,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadProject } from '../src/project.mjs';
 import { createEditor } from '../src/server.mjs';
 import { fakeCommand } from '../test/helpers.mjs';
+import { writeFormaFixture } from './fixtures/forma-build.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2), value = (flag) => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
-const shot = value('--screenshot'), external = value('--url');
+const shot = value('--screenshot'), external = value('--url'), shots = value('--shots');
 const fail = (text) => { console.error(`browser check: FAILED: ${text}`); process.exitCode = 1; };
 
 async function playwright() {
@@ -35,12 +38,17 @@ async function playwright() {
 const CHROMES = [process.env.CHROME, 'C:/Program Files/Google/Chrome/Application/chrome.exe', '/usr/bin/google-chrome', '/usr/bin/chromium', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
 const statusOf = (port, headers, method = 'GET', path = '/api/state') => new Promise((done, no) => { const r = request({ host: '127.0.0.1', port, path, method, headers }, (res) => { res.resume(); done(res.statusCode); }); r.on('error', no); r.end(method === 'POST' ? '{}' : undefined); });
 
-let root, temp = null, server = null, url;
+let root, temp = null, server = null, url, fixture = null;
 if (external) { root = resolve(value('--project') || join(REPO, 'examples', 'sample')); url = external; }
 else {
   temp = mkdtempSync(join(tmpdir(), 'nfgames-map-editor-check-'));
   cpSync(join(REPO, 'examples', 'sample'), temp, { recursive: true, filter: (src) => !/[\\/]out([\\/]|$)|\.prev\.json$/.test(src) });
   root = temp;
+  // Build in Forma: a draft with approved views and a build with two cycles; the engines are looked for in an empty folder, so
+  // nothing real runs and step 3 says what is missing
+  fixture = writeFormaFixture(root);
+  mkdirSync(join(`${temp}-state`, 'no-engines'), { recursive: true });
+  writeFileSync(join(`${temp}-state`, 'plugin-settings.json'), JSON.stringify({ 'nfgames.forma-workflow': { workflowDir: join(`${temp}-state`, 'no-engines') } }));
   const port = Number(value('--port') || 18890);
   // its own state folder: the check must not read, or depend on, the settings of whoever runs it
   server = createEditor(await loadProject({ root }), { port, defaultMap: 'plaza', stateDir: `${temp}-state` });
@@ -62,7 +70,7 @@ try {
   await page.waitForTimeout(400);
   const state = await page.evaluate(() => ({ pieces: window.__map.plan.pieces.length, errors: window.__map.problems.errors.length, problems: window.__map.problems.problems.length, palette: document.querySelectorAll('#palette button').length, layers: document.querySelectorAll('#layers input').length, actions: document.querySelectorAll('#actions button').length }));
   console.log(`loaded: ${state.pieces} pieces, ${state.palette} palette buttons, ${state.layers} layers, ${state.actions} actions, ${state.errors} schema errors, ${state.problems} warnings`);
-  if (state.errors || state.problems) fail('the sample map should load with no errors and no warnings');
+  if (state.errors || state.problems) fail(`the sample map should load with no errors and no warnings: ${await page.evaluate(() => JSON.stringify(window.__map.problems.problems.slice(0, 3)))}`);
 
   if (shot) {
     await page.evaluate(() => window.__map.select(['piece:tower']));
@@ -344,6 +352,7 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
     const wb = await context.newPage();
     wb.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errors.push(`new model: ${m.text()}`); });
     wb.on('pageerror', (e) => errors.push(`new model: ${e}`));
+    wb.on('response', (r) => { if (r.status() >= 400) errors.push(`new model: ${r.status()} ${new URL(r.url()).pathname}`); });
     try {
       await wb.goto(new URL('?view=viewer', url).href);
       const side = (q) => wb.locator('#sideBody .lent').locator(q);
@@ -386,8 +395,10 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
       for (let i = 0; i < 4; i++) { await wb.locator('.mm-view').nth(i).locator('.mm-pick').first().click(); await wb.waitForFunction((n) => document.querySelectorAll('.mm-view .mm-pic.on').length === n, i + 1); }
       await wb.locator('.mm-btn', { hasText: 'Approve views' }).click();
       // step 3 says what it needs: here no workflows folder is set, so it names that and Generate model stays off
-      await wb.waitForSelector('.mm-needs .mm-need.bad', { timeout: 20000 });
-      if (!/workflows folder/i.test(await wb.locator('.mm-needs').textContent())) fail('New model: step 3 names the workflows folder as missing');
+      // (the ComfyUI card is step 3's second: Build in Forma, first, has its own needs)
+      const comfy = wb.locator('.mm-card').nth(1);
+      await comfy.locator('.mm-needs .mm-need.bad').first().waitFor({ timeout: 20000 });
+      if (!/workflows folder/i.test(await comfy.locator('.mm-needs').textContent())) fail('New model: step 3 names the workflows folder as missing');
       await wb.locator('.mm [data-key="length"]').fill('0.4');
       if (!(await wb.locator('.mm-go').isDisabled())) fail('New model: Generate model is off until everything it needs is there');
       // the views check sits under the views: off when Blender is missing, else pressing it ends in an answer (a warning, a note or "agree") and never in a generated model
@@ -411,7 +422,68 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
       await wb.waitForSelector('.mm-step.on');
       if (!/Model/.test(await wb.locator('.mm-step.on').textContent())) fail('New model: an approved draft reopens on its Model step');
     } catch (e) { fail(`New model: ${e.message}`); }
-    await wb.close(); restorePath(); rmSync(bin, { recursive: true, force: true });
+    await wb.close(); restorePath(); rmSync(bin, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });   // Windows: a fake that is still exiting holds its .exe a moment
+  }
+
+  // New model's step 3 on a draft with approved views: Build in Forma first, Generate with ComfyUI second; the Build button
+  // is off and says why. Then a Build tab on the fixture's build: its two cycles, the references beside the renders, the
+  // script's change, keyboard, and the whole picture on Enter.
+  if (fixture) {
+    const wb = await context.newPage();
+    wb.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errors.push(`build in forma: ${m.text()}`); });
+    wb.on('pageerror', (e) => errors.push(`build in forma: ${e}`));
+    wb.on('response', (r) => { if (r.status() >= 400) errors.push(`build in forma: ${r.status()} ${new URL(r.url()).pathname}`); });
+    try {
+      await wb.goto(new URL('?view=home', url).href);
+      await wb.waitForFunction(() => window.__workbench && window.__workbench.plugins.length, null, { timeout: 15000 });
+      await wb.evaluate((f) => window.__workbench.commands.execute('nfgames.model-maker/new-model', { slug: f.slug, name: f.name }), fixture);
+      await wb.waitForSelector('.mm-card .mm-card-title', { timeout: 20000 });
+      const cards = await wb.locator('.mm-card .mm-card-title').allTextContents();
+      console.log(`step 3: cards ${cards.join(', ')}`);
+      if (cards.join('|') !== 'Build in Forma|Generate with ComfyUI') fail(`step 3: Build in Forma comes first and Generate with ComfyUI second (${cards.join(', ')})`);
+      await wb.waitForFunction(() => /not built/.test(document.querySelector('.mm-card')?.textContent || '') && /forma-ref/.test(document.querySelector('.mm-card')?.textContent || '') && !document.querySelector('.mm-card .mm-wait'), null, { timeout: 30000 });
+      const card = wb.locator('.mm-card').first();
+      if (!(await card.locator('.mm-build').isDisabled())) fail('step 3: Build is off while the engines are missing');
+      const why = await card.locator('.mm-why').textContent();
+      console.log(`step 3: Build is off: ${why}`);
+      if (!/Not ready: .*Forma is not built/.test(why)) fail(`step 3: the reason Build is off is said in plain words (${why})`);
+      if (!(await card.locator('.mm-btn', { hasText: 'Set up with my agent' }).count())) fail('step 3: Set up with my agent is offered when an engine is missing');
+      const copyText = await card.locator('.mm-needs .mm-btn').nth(2).textContent();
+      if (!/Copy setup instructions|Setup instructions are not installed yet\./.test(copyText)) fail(`step 3: the copy button says what it copies, or that there is nothing yet (${copyText})`);
+      if ((await card.locator('#fw-kind').inputValue()) !== 'vehicle') fail('step 3: What it is is guessed from the description (a skiff is a vehicle)');
+      for (const id of ['fw-kind', 'fw-length', 'fw-moves', 'fw-notes', 'fw-cycles', 'fw-checkpoints', 'fw-agent']) if (!(await wb.locator(`label[for="${id}"]`).count())) fail(`step 3: ${id} has a label`);
+      if (shots) { mkdirSync(resolve(shots), { recursive: true }); await card.locator('#fw-length').fill('4.2'); await wb.locator('.mm h2').click(); await wb.waitForTimeout(500);
+        // the step scrolls inside its tab: the page is made tall enough to show it whole, then put back
+        const tall = await wb.evaluate(() => { const p = document.querySelector('.mm').closest('.doc-pane') || document.querySelector('.mm'); return p.scrollHeight - p.clientHeight; });
+        await wb.setViewportSize({ width: 1600, height: 900 + tall }); await wb.waitForTimeout(300);
+        await wb.screenshot({ path: join(resolve(shots), 'step3.png') }); await wb.setViewportSize({ width: 1600, height: 900 }); console.log(`screenshot: ${join(shots, 'step3.png')}`); }
+
+      await wb.evaluate((f) => window.__workbench.commands.execute('nfgames.forma-workflow/open-build', { id: f.id, name: f.name }), fixture);
+      await wb.waitForFunction(() => document.querySelectorAll('.fw-cycle').length === 2 && document.querySelector('.fw-line.add'), null, { timeout: 20000 });
+      const tab = await wb.evaluate(() => ({ title: [...document.querySelectorAll('.doc-tab')].map((t) => t.textContent).find((t) => /^Build:/.test(t)), state: document.querySelector('.fw-state').textContent,
+        top: document.querySelector('.fw-top').textContent, question: document.querySelector('.fw-question')?.textContent, first: document.querySelector('.fw-cycle.on b').textContent,
+        views: document.querySelectorAll('.fw-view').length, adds: document.querySelectorAll('.fw-line.add').length, dels: document.querySelectorAll('.fw-line.del').length }));
+      console.log(`build tab: ${JSON.stringify(tab)}`);
+      if (!/^Build: Check skiff/.test(tab.title || '')) fail('the Build tab is titled Build: <name>');
+      if (tab.state !== 'Waiting for you' || !/Cycle 2 of 15/.test(tab.top) || !/Stage: parts/.test(tab.top) || !/Mean 0\.848/.test(tab.top)) fail('the Build tab says the state in words, the stage, the cycle of the budget and the mean');
+      if (!/Checkpoint after blockout/.test(tab.question || '')) fail('a waiting build shows its question');
+      if (tab.first !== 'Cycle 2' || tab.views !== 4 || !tab.adds || !tab.dels) fail('the newest cycle is shown first, with its views and the script\'s change');
+      await wb.waitForFunction(() => [...document.querySelectorAll('.fw-detail img')].every((i) => i.complete && i.naturalWidth > 0), null, { timeout: 20000 });
+      const sized = await wb.evaluate(() => [...document.querySelectorAll('.fw-detail .fw-pic img')].map((i) => [i.naturalWidth, Math.round(i.getBoundingClientRect().width)]));
+      if (!sized.length || sized.some(([n, w]) => w > n + 1)) fail(`renders are never scaled up: ${JSON.stringify(sized)}`);
+      for (const b of await wb.locator('.fw-top button, .fw-ask button').all()) if (!((await b.getAttribute('aria-label')) || (await b.textContent()).trim())) fail('every button of the Build tab has a label');
+      await wb.locator('.fw-list').focus(); await wb.keyboard.press('ArrowDown');
+      if ((await wb.locator('.fw-cycle.on b').textContent()) !== 'Cycle 1') fail('↓ in the cycle list selects the cycle before');
+      if (!/first cycle/.test(await wb.locator('.fw-diff').textContent())) fail('the first cycle\'s script is shown whole, as new');
+      if (shots) { await wb.keyboard.press('ArrowUp'); await wb.waitForTimeout(600); await wb.screenshot({ path: join(resolve(shots), 'build-tab.png') }); console.log(`screenshot: ${join(shots, 'build-tab.png')}`); await wb.keyboard.press('ArrowDown'); }
+      await wb.keyboard.press('Enter');
+      await wb.waitForSelector('.fw-full img', { timeout: 5000 });
+      const whole = await wb.evaluate(() => { const i = document.querySelector('.fw-full img'); return [i.naturalWidth, Math.round(i.getBoundingClientRect().width), /hero/.test(i.src)]; });
+      if (whole[0] !== whole[1] || !whole[2]) fail(`Enter opens the cycle's render whole, at its own size: ${JSON.stringify(whole)}`);
+      await wb.keyboard.press('Escape');
+      if (await wb.locator('.fw-full').count()) fail('Esc closes the whole picture');
+    } catch (e) { fail(`Build in Forma: ${e.message}`); }
+    await wb.close();
   }
 
   // the Agents screen (🤖): one card per agent and the form to add another; the top bar says whether an agent is ready

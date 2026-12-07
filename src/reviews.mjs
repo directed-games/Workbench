@@ -81,6 +81,30 @@ const vec = (v, n) => Array.isArray(v) && v.length === n && v.every((x) => typeo
 const text = (v, max, what) => { if (v === undefined || v === null) return ''; if (typeof v !== 'string' || v.length > max) bad(`${what}: text of at most ${max} characters`); return v; };
 const label = (v, what) => (v === undefined || v === null || v === '' ? null : text(v, LIMITS.name, what));
 
+/** The viewer's pins, checked (at most LIMITS.pins; each a point, a normal, a camera, a screenshot and up to LIMITS.refs
+ *  reference images, all images by their bytes): { pins, files }. Pins are numbered from `from` + 1, and `files` are the
+ *  [name, bytes] to write beside them (pin-<n>.<ext>, pin-<n>-ref-<j>.<ext>). Throws (code 400) on a bad pin. */
+export function checkPins(pins, { from = 0 } = {}) {
+  if (!Array.isArray(pins)) bad('pins: a list');
+  if (pins.length > LIMITS.pins) bad(`at most ${LIMITS.pins} pins`);
+  const files = [];
+  const clean = pins.map((p, i) => {
+    const n = from + i + 1, w = `pin ${n}`;
+    if (!p || typeof p !== 'object') bad(`${w}: not a pin`);
+    if (!vec(p.position, 3) || !vec(p.normal, 3)) bad(`${w}: position and normal are three numbers each`);
+    if (p.uv !== null && p.uv !== undefined && !vec(p.uv, 2)) bad(`${w}: uv is two numbers`);
+    const cam = p.camera;
+    if (!cam || !vec(cam.position, 3) || !vec(cam.target, 3) || typeof cam.fov !== 'number' || !Number.isFinite(cam.fov)) bad(`${w}: camera needs position, target and fov`);
+    const shot = imageFromDataUrl(p.screenshot, `${w} screenshot`);
+    files.push([`pin-${n}.${shot.ext}`, shot.bytes]);
+    const refs = p.refs === undefined ? [] : Array.isArray(p.refs) ? p.refs : bad(`${w}: refs is a list`);
+    if (refs.length > LIMITS.refs) bad(`${w}: at most ${LIMITS.refs} reference images`);
+    const refNames = refs.map((r, j) => { const img = imageFromDataUrl(r, `${w} reference ${j + 1}`), name = `pin-${n}-ref-${j + 1}.${img.ext}`; files.push([name, img.bytes]); return name; });
+    return { n, note: text(p.note, LIMITS.note, `${w} note`), position: p.position, normal: p.normal, mesh: label(p.mesh, `${w} mesh`), material: label(p.material, `${w} material`), uv: p.uv ?? null, camera: { position: cam.position, target: cam.target, fov: cam.fov }, screenshot: `pin-${n}.${shot.ext}`, refs: refNames };
+  });
+  return { pins: clean, files };
+}
+
 /** A folder-safe name for a model file: "Light Cruiser_v2.glb" → "light-cruiser-v2". */
 export const slug = (file) => basename(String(file)).replace(/\.(glb|fbx)$/i, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'model';
 
@@ -113,21 +137,7 @@ export function createReview(project, job, { now = new Date(), matcher = null, a
     if (!scored) bad('measure the model against its references first (Match, Measure): a loop starts from its current scores');
   }
 
-  const files = [];
-  const cleanPins = pins.map((p, i) => {
-    const n = i + 1, w = `pin ${n}`;
-    if (!p || typeof p !== 'object') bad(`${w}: not a pin`);
-    if (!vec(p.position, 3) || !vec(p.normal, 3)) bad(`${w}: position and normal are three numbers each`);
-    if (p.uv !== null && p.uv !== undefined && !vec(p.uv, 2)) bad(`${w}: uv is two numbers`);
-    const cam = p.camera;
-    if (!cam || !vec(cam.position, 3) || !vec(cam.target, 3) || typeof cam.fov !== 'number' || !Number.isFinite(cam.fov)) bad(`${w}: camera needs position, target and fov`);
-    const shot = imageFromDataUrl(p.screenshot, `${w} screenshot`);
-    files.push([`pin-${n}.${shot.ext}`, shot.bytes]);
-    const refs = p.refs === undefined ? [] : Array.isArray(p.refs) ? p.refs : bad(`${w}: refs is a list`);
-    if (refs.length > LIMITS.refs) bad(`${w}: at most ${LIMITS.refs} reference images`);
-    const refNames = refs.map((r, j) => { const img = imageFromDataUrl(r, `${w} reference ${j + 1}`), name = `pin-${n}-ref-${j + 1}.${img.ext}`; files.push([name, img.bytes]); return name; });
-    return { n, note: text(p.note, LIMITS.note, `${w} note`), position: p.position, normal: p.normal, mesh: label(p.mesh, `${w} mesh`), material: label(p.material, `${w} material`), uv: p.uv ?? null, camera: { position: cam.position, target: cam.target, fov: cam.fov }, screenshot: `pin-${n}.${shot.ext}`, refs: refNames };
-  });
+  const { pins: cleanPins, files } = checkPins(pins);
   let match = null;
   if (loop) {
     const overlays = {};

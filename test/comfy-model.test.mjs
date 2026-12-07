@@ -301,6 +301,24 @@ describe('the model service', () => {
     assert.equal(fake.calls.uploads.length, 10); assert.equal(titles(fake.calls.prompts[1]).in_use_top_bottom_views.value, false);
     assert.ok(existsSync(inProject('models', 'lamp', 'lamp.refs', 'three-quarter.png')));   // kept as a reference, not sent
   });
+  it('ComfyUI saves to models/<slug>-comfy when a Forma build holds models/<slug>', async () => {
+    ready('skiff');
+    const forma = inProject('models', 'skiff'); mkdirSync(join(forma, 'skiff.refs'), { recursive: true });
+    writeFileSync(join(forma, 'skiff.forma'), '# built in Forma\n'); writeFileSync(join(forma, 'skiff.glb'), 'the Forma model'); writeFileSync(join(forma, 'skiff.refs', 'front.png'), 'its own');
+    const r = await call('generate', { draft: 'skiff', length: 3 });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.result.model, 'models/skiff-comfy/skiff-comfy.glb'); assert.equal(r.body.result.refs, 'models/skiff-comfy/skiff-comfy.refs');
+    assert.deepEqual(readFileSync(inProject('models', 'skiff-comfy', 'skiff-comfy.glb')), FAKE_GLB);
+    assert.deepEqual(readdirSync(inProject('models', 'skiff-comfy', 'skiff-comfy.refs')).sort(), ['back.png', 'concept.png', 'front.png', 'left.png', 'right.png']);
+    // the Forma build is as it was
+    assert.deepEqual(readdirSync(forma).sort(), ['skiff.forma', 'skiff.glb', 'skiff.refs']);
+    assert.equal(readFileSync(join(forma, 'skiff.glb'), 'utf8'), 'the Forma model'); assert.equal(readFileSync(join(forma, 'skiff.refs', 'front.png'), 'utf8'), 'its own');
+    // a second time it is there already: replaced only when told to, in its own folder
+    assert.match((await call('generate', { draft: 'skiff', length: 3 })).body.error, /models\/skiff-comfy\/skiff-comfy\.glb is already there/);
+    // a folder ComfyUI made itself (no .forma) is its own: it goes on saving there
+    ready('dory');
+    assert.equal((await call('generate', { draft: 'dory', length: 2 })).body.result.model, 'models/dory/dory.glb');
+  });
   it('generate: nothing is queued behind other ComfyUI work unless told to wait', async () => {
     ready('stool'); fake.set({ queue: 2 });
     const no = await call('generate', { draft: 'stool', length: 1 });

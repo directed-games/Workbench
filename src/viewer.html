@@ -28,6 +28,9 @@ textarea { width: 100%; resize: vertical; min-height: 48px; } select { width: 10
 h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 14px 0 6px; }
 #filter { width: 100%; margin-bottom: 8px; } #newModel { width: 100%; margin-bottom: 8px; }
 .draft-step { color: var(--dim); font-size: 11px; margin-left: 6px; }
+/* a model being built in Forma: its pins go to the build */
+.build-banner { margin: 10px 0 0; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 6px; color: var(--text); display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.build-banner b { color: var(--accent); } .build-banner .grow { flex: 1; }
 .model { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 3px 6px; border-radius: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .model:hover { background: #252a35; } .model.current { background: #33291c; color: var(--accent); }
 .pin { border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin: 8px 0; }
@@ -171,11 +174,12 @@ h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: v
       <p><button id="improve" class="primary" disabled title="Sends a job that rebuilds the model, re-measures and repeats until the target, with the workflow chosen below">Improve to target</button> <span id="improveState" class="dim"></span></p>
     </div>
   </div>
+  <div id="buildBanner" class="build-banner" role="status" hidden></div>
   <h2>Pins</h2><div id="pins" class="dim">Open a model, then use 📍 Pin (P).</div>
   <h2>Note</h2><textarea id="note" placeholder="What is wrong overall (optional)"></textarea>
-  <h2>Workflow</h2><select id="workflow"></select>
+  <h2 id="workflowHead">Workflow</h2><select id="workflow"></select>
   <p id="warn" class="bad"></p>
-  <p><label>Agent <select id="agentPick" title="The agent the workbench starts on the job"></select></label> <span id="agentNote" class="dim"></span></p>
+  <p id="agentRow"><label>Agent <select id="agentPick" title="The agent the workbench starts on the job"></select></label> <span id="agentNote" class="dim"></span></p>
   <p><button class="primary" id="send" disabled>Send to agent</button> <span id="sendState" class="dim"></span></p>
   <h2 id="jobsHead">Jobs</h2><div id="jobs" class="dim">none yet</div>
 </aside>
@@ -892,7 +896,7 @@ async function openModel(m, { keepCamera = false } = {}) {
   draft = kept || { note: '', workflow: $('workflow').value, pins: [] };
   $('note').value = draft.note || '';
   if (draft.workflow && [...$('workflow').options].some((o) => o.value === draft.workflow && !o.disabled)) $('workflow').value = draft.workflow;
-  rebuildMarkers(); drawPins(); updateSend(); loadRefs(m.path); loadMatch(m.path);
+  rebuildMarkers(); drawPins(); drawBuild(); updateSend(); loadRefs(m.path); loadMatch(m.path);
   const baseStatus = baseStatusText();
   say(maskOnlyMeshes > 0 && !preferredShading ? `${baseStatus} · loading project materials…` : baseStatus);
   const { resolved } = await resolveModelMaterials(model, token);
@@ -1188,7 +1192,45 @@ async function loadAgents() {
   $('agentNote').textContent = agentList.length ? '' : 'No agent is ready: open Agents to connect one.';
 }
 function updateSend() { $('send').disabled = !model || (!draft.pins.length && !draft.note.trim()); }
+
+// ---- a model being built in Forma: while its build is working or waiting, its pins and note go to the build (Build in
+// Forma's pins route), not to a new review job. The builds are asked for with the jobs; none when the plugin is off.
+let builds = [];
+const projectPath = (p) => (!info || !info.models || info.models === '.' ? p : `${info.models}/${p}`);   // the viewer's paths are from its models root
+const liveBuild = () => { if (!modelPath) return null; const dir = projectPath(modelPath).split('/').slice(0, -1).join('/'); return builds.find((b) => (b.state === 'working' || b.state === 'needs-input') && b.dir === dir) || null; };
+async function loadBuilds() {
+  try { const r = await fetch('/api/p/nfgames.forma-workflow/builds'); builds = r.ok ? await r.json() : []; if (!Array.isArray(builds)) builds = []; } catch { builds = []; }
+  drawBuild();
+}
+let shownBuild;
+function drawBuild() {
+  const b = liveBuild(), key = b ? `${b.id}|${b.state}` : null;
+  if (key === shownBuild) return;
+  shownBuild = key;
+  const banner = $('buildBanner'); banner.hidden = !b;
+  $('workflowHead').hidden = $('workflow').hidden = $('agentRow').hidden = !!b;
+  $('send').textContent = b ? 'Send to the build' : 'Send to agent';
+  $('send').title = b ? 'Your pins and note go to the build: the agent reads them at its next cycle' : '';
+  if (!b) { banner.replaceChildren(); return; }
+  const open = el('button', { textContent: 'Open its build', title: 'The cycles of the build, beside the references' });
+  open.onclick = () => { try { window.top.nfWorkbench.run('nfgames.forma-workflow/open-build', { id: b.id, name: b.name }); } catch { say('open the workbench to see the build', 'bad'); } };
+  banner.replaceChildren(el('b', { textContent: 'Building: pins go to the build' }), el('span', { className: 'dim', textContent: `${b.name} · ${b.state === 'needs-input' ? 'waiting for you' : 'working'} · cycle ${b.cycles} of ${b.max}` }), el('span', { className: 'grow' }), open);
+}
+async function sendToBuild(b) {
+  const btn = $('send'), said = $('sendState'); btn.disabled = true; said.textContent = 'sending…';
+  const body = { id: b.id, note: draft.note, pins: draft.pins.map((p) => ({ note: p.note, position: p.position, normal: p.normal, mesh: p.mesh, material: p.material, uv: p.uv, camera: p.camera, screenshot: p.screenshot, refs: p.refs })) };
+  const size = JSON.stringify(body).length;
+  if (size > 23.5 * MB) { said.textContent = `too big (${(size / MB).toFixed(1)} MB of 24): remove some reference images`; btn.disabled = false; return; }
+  try {
+    const r = await post('/api/p/nfgames.forma-workflow/build/pins', body);
+    await clearDraft(modelPath);
+    draft = { note: '', workflow: draft.workflow, pins: [] }; $('note').value = '';
+    rebuildMarkers(); drawPins(); updateSend();
+    said.textContent = `sent to the build: ${r.added.length} pin${r.added.length === 1 ? '' : 's'} for its next cycle`;
+  } catch (e) { said.textContent = ''; say(`not sent (your pins are kept): ${e.message}`, 'bad'); btn.disabled = false; updateSend(); loadBuilds(); }
+}
 async function send({ match = false } = {}) {
+  if (!match && liveBuild()) return sendToBuild(liveBuild());
   const btn = $(match ? 'improve' : 'send'), said = $(match ? 'improveState' : 'sendState'); btn.disabled = true; said.textContent = 'sending…';
   const job = { model: modelPath, note: draft.note, workflow: $('workflow').value, overview: screenshot(), agent: $('agentPick').value || 'none', ...(match ? { match: loopSettings() } : {}),
     pins: draft.pins.map((p) => ({ note: p.note, position: p.position, normal: p.normal, mesh: p.mesh, material: p.material, uv: p.uv, camera: p.camera, screenshot: p.screenshot, refs: p.refs })) };
@@ -1207,7 +1249,7 @@ async function pollJobs() {
   clearTimeout(pollTimer);
   try {
     const { reviews } = await api('/api/reviews');
-    drawJobs(reviews);
+    drawJobs(reviews); loadBuilds();
     for (const j of reviews) if (sent.has(j.id) && (j.state === 'done' || j.state === 'failed')) { sent.delete(j.id); if (T) rebuildMarkers(); }
   } catch { /* the editor may be restarting: the next poll tries again */ }
   pollTimer = setTimeout(pollJobs, 3000);
@@ -1243,7 +1285,7 @@ function drawJobs(reviews) {
       const ans = el('textarea', { placeholder: 'Your answer', value: answers.get(j.id) || '', oninput: () => answers.set(j.id, ans.value) }), btn = el('button', { textContent: 'Answer', className: 'primary' });
       // the agent carrying the answer on: the one that ran the job, unless another is picked here
       const ran = agentList.find((a) => a.id === j.agent), who = el('select', { className: 'answer-agent', title: 'The agent that carries your answer on', onchange: () => { if (who.value) answerAgents.set(j.id, who.value); else answerAgents.delete(j.id); } },
-        el('option', { value: '', textContent: `The agent that ran it${ran ? ` (${ran.label || ran.id})` : ''}` }), ...agentList.filter((a) => a.id !== j.agent).map(agentOption));
+        el('option', { value: '', textContent: `The agent that ran it${ran ? ` (${ran.label || ran.id})` : ''}${ran && !ran.confined ? " — can write outside the model's folder" : ''}` }), ...agentList.filter((a) => a.id !== j.agent).map(agentOption));
       if ([...who.options].some((o) => o.value === answerAgents.get(j.id))) who.value = answerAgents.get(j.id);
       btn.onclick = async () => { if (!ans.value.trim()) return; btn.disabled = true; try { await post('/api/review/answer', { id: j.id, answer: ans.value, ...(who.value ? { agent: who.value } : {}) }); answers.delete(j.id); answerAgents.delete(j.id); pollJobs(); } catch (e) { say(`not sent: ${e.message}`, 'bad'); btn.disabled = false; } };
       kids.push(el('div', {}, ans, who, btn));

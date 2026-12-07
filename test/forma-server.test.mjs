@@ -61,6 +61,7 @@ const m = /"([^"]+forma-cycle\\.mjs)" round (\\S+) --stage <stage>[^\\n]*--proje
 if (!m || !script) { log('the brief has no round command'); process.exit(9); }
 for (const s of steps) {
   if (s.write !== undefined) { fs.writeFileSync(script[1], s.write); continue; }
+  if (s.waitFor) { const f = path.join(path.dirname(planFile), s.waitFor), t = new Int32Array(new SharedArrayBuffer(4)); while (!fs.existsSync(f)) Atomics.wait(t, 0, 0, 50); continue; }
   if (s.hold) return hold();
   const args = s.finish ? ['finish', m[2], '--summary', s.finish] : ['round', m[2], '--stage', s.round, '--note', s.note || 'a change'];
   const r = spawnSync(process.execPath, [m[1], ...args, '--project', m[3]], { encoding: 'utf8', windowsHide: true });
@@ -70,6 +71,10 @@ for (const s of steps) {
 })();
 `;
 const PNG = (tag) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(tag)]);
+const SHOT = (tag) => `data:image/png;base64,${PNG(tag).toString('base64')}`;
+/** A pin as the viewer sends it. */
+const PIN = (note, tag = 'shot') => ({ note, position: [0.1, -0.2, 0.3], normal: [0, -1, 0], mesh: 'door__brass', material: 'brass', uv: null, camera: { position: [1, -2, 1], target: [0, 0, 0.3], fov: 45 }, screenshot: SHOT(tag), refs: [] });
+const ENDED_PINS = 'The build has ended: pins go to a review instead.';
 const FORM = { kind: 'object', length: 0.6, moves: 'the door hinges on its left side', notes: 'keep the glass clear', cycles: 12, checkpoints: true, agent: 'fake' };
 const GRANTS = ['nfgames.forma-workflow/forma#cycle', 'nfgames.forma-workflow/forma#finish'];
 const CHANGING = 'The build is changing: try again in a moment.';
@@ -197,7 +202,7 @@ describe('Build in Forma', () => {
     // builds are listed by the plugin, and left out of the review jobs
     const list = (await get('/builds')).body;
     assert.ok(Array.isArray(list)); const row = list.find((x) => x.id === id);
-    assert.deepEqual({ ...row }, { id, name: 'Brass lantern', slug: 'lantern', state: 'failed', cycles: 2, max: 12, stage: 'blockout', mean: 0.7 });
+    assert.deepEqual({ ...row }, { id, name: 'Brass lantern', slug: 'lantern', draft: 'lantern', dir: 'models/lantern', state: 'failed', cycles: 2, max: 12, stage: 'blockout', mean: 0.7 });
     assert.ok(!(await (await fetch(`${origin}/api/reviews`)).json()).reviews.some((r) => r.id === id));
   });
 
@@ -391,6 +396,68 @@ describe('Build in Forma', () => {
     assert.equal(ended.status, 409); assert.equal(ended.body.error, 'the build has ended');
     const again = await post('/build/stop', { id });
     assert.equal(again.status, 409); assert.equal(again.body.error, 'The build has ended.');
+  });
+
+  it('pins posted to a live build are kept unread and printed by the next cycle', async () => {
+    rmSync(join(top, 'go'), { force: true });
+    const { id } = await start({ ...FORM, checkpoints: false }, [[{ waitFor: 'go' }, { round: 'blockout', note: 'after the pins' }]]);
+    const jobDir = join(reviews, id);
+    await until(async () => (await build(id)).running, 'the agent to run');
+    writeFileSync(join(jobDir, 'pins.json'), JSON.stringify([{ n: 5, note: 'an old one', read: true }]));   // new pins are numbered after the highest there
+    // the viewer's checks: a screenshot that is not an image, too many pins, no pin and no note
+    assert.equal((await post('/build/pins', { id, pins: [{ ...PIN('x'), screenshot: 'data:image/png;base64,AAAA' }] })).status, 400);
+    assert.equal((await post('/build/pins', { id, pins: Array.from({ length: 41 }, () => PIN('x')) })).status, 400);
+    assert.equal((await post('/build/pins', { id, pins: [], note: ' ' })).status, 400);
+    assert.equal((await post('/build/pins', { id: 'nobody', pins: [PIN('x')] })).status, 404);
+    // a body over the plugin routes' usual 2 MB is taken: this route's limit is the reviews' 24 MB
+    const big = `data:image/png;base64,${Buffer.concat([PNG('big'), Buffer.alloc(3 * 1024 * 1024, 7)]).toString('base64')}`;
+    const r = await post('/build/pins', { id, pins: [PIN('the door is too thin'), { ...PIN('the handle is round'), screenshot: big }], note: 'the whole thing leans left' });
+    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.deepEqual(r.body, { ok: true, id, added: [6, 7, 8] });
+    const kept = JSON.parse(readFileSync(join(jobDir, 'pins.json'), 'utf8'));
+    assert.deepEqual(kept.map((p) => [p.n, p.note, p.read]), [[5, 'an old one', true], [6, 'the door is too thin', false], [7, 'the handle is round', false], [8, 'the whole thing leans left', false]]);
+    assert.equal(kept[1].screenshot, 'pin-6.png'); assert.deepEqual(kept[1].position, [0.1, -0.2, 0.3]); assert.equal(kept[1].mesh, 'door__brass');
+    assert.deepEqual(readFileSync(join(jobDir, 'pin-6.png')), PNG('shot')); assert.equal(readFileSync(join(jobDir, 'pin-7.png')).length, PNG('big').length + 3 * 1024 * 1024);
+    assert.equal(kept[3].screenshot, undefined, 'the note is a pin without a point');
+    writeFileSync(join(top, 'go'), '');
+    await until(() => /cycle 1 of 12/.test(said()), 'the round');
+    assert.match(said(), /unread pins from the user:/); assert.match(said(), /6\. the door is too thin \| mesh door__brass/); assert.match(said(), /8\. the whole thing leans left/);
+    assert.ok(said().includes(join(jobDir, 'pin-6.png')), 'the screenshot is named by its whole path');
+    assert.doesNotMatch(said(), /an old one/);
+    assert.ok(JSON.parse(readFileSync(join(jobDir, 'pins.json'), 'utf8')).every((p) => p.read === true), 'printed pins are marked read');
+    rmSync(join(top, 'go'), { force: true });
+    await settled(id);
+  });
+
+  it('pins on an ended build get 409', async () => {
+    const { id } = await start(FORM, [[{ hold: true }]]);
+    await until(async () => (await build(id)).running, 'the agent to run');
+    assert.equal((await post('/build/stop', { id })).status, 200); await stopped(id);
+    const r = await post('/build/pins', { id, pins: [PIN('too late')] });
+    assert.equal(r.status, 409); assert.equal(r.body.error, ENDED_PINS);
+    assert.ok(!existsSync(join(reviews, id, 'pins.json')) && !existsSync(join(reviews, id, 'pin-1.png')), 'nothing is written');
+  });
+
+  it('a pin added while a resume waits for the old agent is not lost: it stays unread for the next round', async () => {
+    const { id } = await start(FORM, [[{ round: 'blockout' }, { round: 'parts', linger: true }], [{ hold: true }]]);
+    await until(async () => { const x = await build(id); return x.status.state === 'needs-input' && x.running ? x : null; }, 'the checkpoint, with the agent still there');
+    const before = launches.length;
+    slowLaunch = 1500;                                                  // the new agent takes a moment to start: a pin arrives meanwhile
+    try {
+      const ap = await post('/build/approve', { id, notes: 'go on' });
+      assert.equal(ap.status, 200, JSON.stringify(ap.body)); assert.equal(ap.body.resuming, true);
+      await until(() => launches.length === before + 1, 'the new agent to be starting');
+      const p = await post('/build/pins', { id, pins: [], note: 'added while it restarts' });
+      assert.equal(p.status, 200, JSON.stringify(p.body));
+      await until(async () => (await build(id)).running, 'the new agent');
+    } finally { slowLaunch = 0; }
+    await until(() => existsSync(join(reviews, id, 'brief.md')), 'the brief');
+    const brief = readFileSync(join(reviews, id, 'brief.md'), 'utf8'), pin = JSON.parse(readFileSync(join(reviews, id, 'pins.json'), 'utf8')).find((x) => x.note === 'added while it restarts');
+    assert.ok(brief.includes('go on'));
+    assert.ok(!brief.includes('added while it restarts'), 'the brief was written before the pin came');
+    assert.notEqual(pin.read, true, 'a pin that is not in the brief is not marked read');
+    const next = await call('cycle', { job: id, stage: 'parts', note: 'x' });
+    assert.equal(next.status, 200, JSON.stringify(next.body)); assert.deepEqual(next.body.result.pins.map((x) => x.note), ['added while it restarts']);
+    assert.equal((await post('/build/stop', { id })).status, 200); await stopped(id);
   });
 
   it('setup is a page route: the default agent gets FOR-AGENTS.md in the model-workflow folder, one run at a time', async () => {

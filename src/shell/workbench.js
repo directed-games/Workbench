@@ -102,7 +102,9 @@ core('core/plugins', 'Plugins: manage', () => documents.open({ title: 'Plugins',
 core('core/settings', 'Settings', () => documents.open({ title: 'Settings', editor: 'core/settings', uri: 'settings' }));
 core('core/services', 'Services', () => documents.open({ title: 'Services', editor: 'core/services', uri: 'services' }));
 core('core/agents', 'Agents', () => documents.open({ title: 'Agents', editor: 'core/agents', uri: 'agents' }));
-core('core/close-document', 'Close the document', () => { const d = documents.active(); if (d) documents.close(d.id); }, 'Alt+W');
+// the Agent tab of the bottom panel, on one run's output when its id is given ({ runId }) and the page knows it
+core('core/show-agent', 'Show the Agent tab', (args) => { if (args && typeof args.runId === 'string' && runOf(args.runId)) agentSel = args.runId; bottomTab = 'core/agent'; togglePanel('bottom', false); renderBottom(); });
+core('core/close-document','Close the document', () => { const d = documents.active(); if (d) documents.close(d.id); }, 'Alt+W');
 core('core/open-project', 'Open project…', () => document.getElementById('nfOpen')?.click());
 core('core/home', 'Home', () => documents.open({ title: 'Home', editor: 'core/home', uri: 'home' }));
 

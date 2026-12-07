@@ -25,7 +25,7 @@ my-plugin/
   "id": "studio.terrain-tools",            // lower case, reverse-domain style; namespaces everything the plugin adds
   "name": "Terrain tools",
   "version": "1.2.0",                       // x.y.z
-  "engines": { "nfgames": "^1.0.0" },       // the plugin API it needs (this editor: 1.2.1); otherwise it stays off
+  "engines": { "nfgames": "^1.0.0" },       // the plugin API it needs (this editor: 1.2.2); otherwise it stays off
   "server": "server.mjs",                   // optional, a path inside the folder
   "web": "web/index.js",                    // optional
   "touches": {                              // shown when the user is asked to trust it
@@ -65,7 +65,7 @@ export function deactivate() {}   // optional
 | `project` | `{ root, name, options }` of the open project |
 | `files.read(rel)`, `.write(rel, data)`, `.exists(rel)`, `.list(rel)`, `.remove(rel)` | project files, **only** those matching `touches.files` and really in the project (a link that leads out of it is refused). `remove` takes a file, or a folder with what is in it; nothing there is not an error (since 1.1.0) |
 | `jobs.run(label, steps)` | one job (the editor runs one at a time); a step is `{ label, run: async (log) => … }` or `{ label, command: [program, …args] }` with the program in `touches.commands`. Returns `{ job, done }` |
-| `routes.get(path, fn)`, `.post(path, fn)` | served at `/api/p/<id><path>`; `fn({ query, body })` returns JSON. To refuse, throw an error whose `code` is 400 to 499: the page gets that status and `{ error }` (and `needsConfirm: true` when the error has it). Any other throw counts as the plugin failing and turns it off |
+| `routes.get(path, fn)`, `.post(path, fn, { limit })` | served at `/api/p/<id><path>`; `fn({ query, body })` returns JSON. A POST's JSON body is at most 2 MB, or `limit` bytes when the route gives one (since 1.2.2; a whole number up to 64 MB); a larger body is refused with 413 before `fn` runs. To refuse, throw an error whose `code` is 400 to 499: the page gets that status and `{ error }` (and `needsConfirm: true` when the error has it). Any other throw counts as the plugin failing and turns it off |
 | `routes.file(rel)` | for a route to return: the project file itself, sent as an image (`.png`, `.jpg`, `.webp`), JSON or text, anything else as bytes to save; a missing file is a 404 (since 1.1.0) |
 | `agents.list()`, `.defaultAgent()`, `.launch(options)`, `.stop(runId)`, `.running()`, `.touch(runId)`, `.onExit(fn)` | since 1.2.0: start a coding agent headless on a job folder of the reviews folder; see [Agents](#agents) below |
 | `events.emit(name, data)` | to the page's live stream, as `<id>/<name>` |

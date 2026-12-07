@@ -16,6 +16,8 @@ const readJson = (f, fallback) => { try { return JSON.parse(readFileSync(f, 'utf
 class FileAnswer { constructor(path, type) { this.path = path; this.type = type; } }
 // what a browser shows but does not run; anything else is sent as bytes to save
 const FILE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.json': 'application/json', '.txt': 'text/plain; charset=utf-8' };
+/** The largest body a plugin's POST route may ask for with { limit } (the server's default is smaller). */
+export const MAX_ROUTE_BODY = 64 * 1024 * 1024;
 const writeJson = (f, v) => { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, `${JSON.stringify(v, null, 2)}\n`); };
 
 export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir, project, jobs, events, providers = new Map(), agents = null, services = null, port = 0, fetchImpl = fetch, log = () => {} }) {
@@ -95,7 +97,12 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
       },
       routes: {
         get: (path, fn) => { rec.routes.set(`GET ${path}`, fn); return own(() => rec.routes.delete(`GET ${path}`)); },
-        post: (path, fn) => { rec.routes.set(`POST ${path}`, fn); return own(() => rec.routes.delete(`POST ${path}`)); },
+        // { limit }: the most bytes this route's JSON body may have (the server's default when not given), up to MAX_ROUTE_BODY
+        post: (path, fn, { limit } = {}) => {
+          if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > MAX_ROUTE_BODY)) throw new Error(`${p.id}: a route's limit is a whole number of bytes from 1 to ${MAX_ROUTE_BODY}`);
+          rec.routes.set(`POST ${path}`, fn); if (limit !== undefined) rec.limits.set(`POST ${path}`, limit);
+          return own(() => { rec.routes.delete(`POST ${path}`); rec.limits.delete(`POST ${path}`); });
+        },
         /** For a route to return: the project file `rel` itself, sent with its type (an image, JSON, text; else as bytes). */
         file: (rel) => new FileAnswer(inProject(rel), FILE_TYPES[extname(String(rel)).toLowerCase()] || 'application/octet-stream'),
       },
@@ -168,7 +175,7 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
     const p = find(id);
     if (!usable(p)) throw Object.assign(new Error(`${id} cannot be activated (${p ? stateOf(p) : 'unknown'})`), { code: 409 });
     if (live.has(id)) return live.get(id);
-    const rec = { disposers: [], routes: new Map(), hooks: new Map(), deactivate: null, runs: new Set() };   // runs: the ids of the agent runs it launched, while they live
+    const rec = { disposers: [], routes: new Map(), limits: new Map(), hooks: new Map(), deactivate: null, runs: new Set() };   // runs: the ids of the agent runs it launched, while they live; limits: a POST route's body limit, when it set one
     live.set(id, rec);
     if (p.manifest.server) {
       try {
@@ -194,14 +201,15 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
   async function fire(...names) {
     for (const p of plugins) if (usable(p) && !live.has(p.id) && (p.manifest.activation || []).some((e) => names.includes(e))) { try { await activate(p.id); } catch { /* recorded as failed */ } }
   }
-  /** /api/p/<id>/<rest>: activates the plugin if needed ("onRoute") and calls its handler with { query, body }. */
+  /** /api/p/<id>/<rest>: activates the plugin if needed ("onRoute") and calls its handler with { query, body }. `body(limit)`
+   *  reads the request's JSON: with the route's own limit when it set one, else the server's default. */
   async function route(id, method, rest, req, res, body) {
     const p = find(id);
     if (!usable(p)) return { status: 404, body: { error: 'no such plugin, or it is not on' } };
     try { await activate(id); } catch (e) { return { status: 500, body: { error: e.message } }; }
     const fn = live.get(id)?.routes.get(`${method} /${rest}`);
     if (!fn) return { status: 404, body: { error: 'not here' } };
-    const query = Object.fromEntries(new URL(req.url, 'http://x').searchParams), payload = method === 'POST' ? await body() : undefined;
+    const query = Object.fromEntries(new URL(req.url, 'http://x').searchParams), payload = method === 'POST' ? await body(live.get(id)?.limits.get(`${method} /${rest}`)) : undefined;
     try {
       const answer = await fn({ query, body: payload });
       if (answer instanceof FileAnswer) { let isFile = false; try { isFile = statSync(answer.path).isFile(); } catch { /* not there */ } return isFile ? { status: 200, file: { path: answer.path, type: answer.type } } : { status: 404, body: { error: 'not here' } }; }

@@ -1,11 +1,12 @@
 // The New model screen: ① Concept (describe it, generate candidates, pick one), ② Views (one image per side, made
-// from the approved concept), ③ Model (what the step needs, and the 3D model made from the approved views by the
-// model service: ComfyUI and Blender on this computer).
+// from the approved concept), ③ Model, two ways from the approved views: Build in Forma first (an agent builds it cycle by
+// cycle, build-card.js), then Generate with ComfyUI (the model service: ComfyUI and Blender on this computer).
 // The server part keeps the draft and its rules; this draws it and runs each generation through the image service.
 import { h, toast, confirmDialog } from '/shell/ui.js';
 import { shrink } from './shrink.js';
 import { openLarge } from './large.js';
 import { notesPanel } from './notes.js';
+import { createBuildCard } from './build-card.js';
 
 const SERVICE = 'nfgames.codex-image/image', MODEL = 'nfgames.comfy-model/model', BLENDER = 'https://www.blender.org/download/', AUTOREMESHER = 'https://github.com/huxingyi/autoremesher/releases', ALL_VIEWS = ['front', 'back', 'left', 'right', 'three-quarter', 'top', 'bottom'];
 const STEPS = [['concept', '① Concept'], ['views', '② Views'], ['model', '③ Model']];
@@ -19,6 +20,7 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
   let needs = null, checking = false, modelRun = { state: 'idle' }, elsewhere = null, viewsCheck = null;   // step 3: what it needs; this tab's run; a run this tab did not start; the views check ({ state, result, error })
   const running = new Set(), notes = {};   // steps generating in this tab; what went wrong, per step
   let closeLarge = null;   // the large view, while one is open
+  let forma = null;        // step 3's Build in Forma card, made when the step is first shown
 
   // ---- talking to the server
   const take = (r) => { draft = r.draft; prompts = r.prompts || prompts; made = r.model || made; return r; };
@@ -152,7 +154,8 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
       try { result = await api.services.call(MODEL, 'generate', input); }
       catch (e) {
         if (!/is already there/.test(e.message) || input.replace) throw e;   // a model from before this draft knew of one
-        if (!(await confirmDialog('Make the model again?', `models/${slug}/${slug}.glb is replaced by the new one.`, 'Replace it'))) { modelRun = { state: 'idle' }; return; }
+        const there = (/(\S+\.glb) is already there/.exec(e.message) || [])[1] || `models/${slug}/${slug}.glb`;   // beside a Forma build it is models/<slug>-comfy/
+        if (!(await confirmDialog('Make the model again?', `${there} is replaced by the new one.`, 'Replace it'))) { modelRun = { state: 'idle' }; return; }
         result = await api.services.call(MODEL, 'generate', { ...input, replace: true });
       }
       if (gone) return;
@@ -263,8 +266,11 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
     const v = draft.views, all = [['concept', draft.concept.approved], ...v.list.map((x) => [x, v.picks[x]])], unused = v.list.filter((x) => !made.views.includes(x));
     const busy = running.has('model') || !!elsewhere, can = !!needs && needs.ready && !made.missing.length && !busy && !checking;
     const r = modelRun.result, after = r && r.report && r.report.after, mesh = r && r.report && r.report.mesh;
+    if (!forma) { forma = createBuildCard({ api, form, draft: () => draft, redraw: () => draw() }); queueMicrotask(forma.start); }
     return [h('h2', { textContent: draft.name }),
       h('div', { className: 'mm-grid small' }, ...all.map(([title, path]) => pic(path, { title, group: all.map(([t, q]) => ({ path: q, src: src(q), caption: t })) }))),
+      h('div', { className: 'mm-cards' }, forma.render(), h('section', { className: 'mm-card' },
+      h('div', { className: 'mm-row' }, h('h3', { className: 'mm-card-title', textContent: 'Generate with ComfyUI' })),
       made.missing.length ? h('p', { className: 'mm-bad', textContent: `A model needs the front, left, back and right views. Missing: ${made.missing.join(', ')}. Add ${made.missing.length > 1 ? 'them' : 'it'} in Views.` })
         : h('p', { className: 'mm-note', textContent: `The model is made from ${made.views.join(', ')}.${unused.length ? ` Not used: ${unused.join(', ')}${unused.some((x) => x === 'top' || x === 'bottom') ? ' (top and bottom are used only as a pair)' : ''}.` : ''}` }),
       h('div', { className: 'mm-row' }, btn(viewsCheck && viewsCheck.state === 'running' ? 'Checking the views…' : 'Check the views against each other', checkViews,
@@ -290,7 +296,7 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
           .filter(([n]) => n > 0).map(([n, what, why]) => h('p', { className: 'mm-bad', textContent: `✕ ${n} ${what}${n === 1 ? '' : 's'}: ${why}` })) : []),
         r && r.report && r.report.inspectError ? h('p', { className: 'mm-note', textContent: `The mesh was not inspected: ${r.report.inspectError}` }) : null,
         Object.assign(h('a', { className: 'mm-btn primary', textContent: 'Open in the model viewer', href: `/viewer?model=${encodeURIComponent(draft.model.path)}`,
-          onclick: (e) => { if (window.nfWorkbench?.openView) { e.preventDefault(); window.nfWorkbench.openView('viewer', { model: draft.model.path }); } } }), { target: '_blank', rel: 'noopener' })) : null];
+          onclick: (e) => { if (window.nfWorkbench?.openView) { e.preventDefault(); window.nfWorkbench.openView('viewer', { model: draft.model.path }); } } }), { target: '_blank', rel: 'noopener' })) : null))];
   }
   function draw() {
     if (gone) return;
@@ -329,5 +335,5 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
     if (then && then.refs) { for (const data of then.refs) await call('/draft/ref', { name: 'reference', data }).catch((e) => { notes.concept = e.message; }); draw(); }
     if (then && then.generate) { form.count = then.count || form.count; generate('concept', conceptPrompt(), form.count); }
   })();
-  return () => { gone = true; if (closeLarge) closeLarge(); clearInterval(watch); for (const s of subs) s.dispose(); };
+  return () => { gone = true; if (closeLarge) closeLarge(); if (forma) forma.dispose(); clearInterval(watch); for (const s of subs) s.dispose(); };
 }

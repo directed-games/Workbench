@@ -4,7 +4,7 @@
 //   node scripts/viewer-check.mjs
 //
 // Needs playwright-core (npm i --no-save playwright-core) and three.js installed in vendor/.
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -13,6 +13,7 @@ import { createEditor } from '../src/server.mjs';
 import { vendorState } from '../src/vendor.mjs';
 import { createReview } from '../src/reviews.mjs';
 import { makeAnimatedGlb, makeFbx, makeGlb } from '../test/helpers.mjs';
+import { writeFormaFixture } from './fixtures/forma-build.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const fail = (text) => { console.error(`viewer check: FAILED: ${text}`); process.exitCode = 1; };
@@ -131,6 +132,22 @@ try {
   await page.waitForFunction((id) => { const c = document.querySelector(`#jobs .job[title="${id}"]`); return c && !c.querySelector('.stale-run') && c.querySelector('.state').textContent === 'failed'; }, stale, { timeout: 8000 });
   if (existsSync(join(dir(stale), 'run.json'))) fail('Clear should remove run.json');
   console.log('jobs: Clear removed the stale run and the job reads "failed"');
+
+  // a model whose folder a Forma build holds, while the build waits: the banner says pins go to the build, and Send puts
+  // them in the build's pins.json, unread, instead of starting a review job
+  const forma = writeFormaFixture(temp);
+  await page.goto(new URL(`viewer?alone&model=models/${forma.slug}/${forma.slug}.glb`, url).href);
+  await page.waitForFunction(() => window.__viewer && window.__viewer.ready && /check-skiff.glb$/.test(window.__viewer.modelPath || ''), null, { timeout: 20000 });
+  await page.waitForFunction(() => !document.getElementById('buildBanner').hidden, null, { timeout: 8000 });
+  const banner = await page.evaluate(() => ({ text: document.getElementById('buildBanner').textContent, send: document.getElementById('send').textContent, workflow: document.getElementById('workflow').hidden }));
+  console.log(`build: banner "${banner.text}"; send reads "${banner.send}"`);
+  if (!/^Building: pins go to the build/.test(banner.text) || banner.send !== 'Send to the build' || !banner.workflow) fail('a model being built shows "Building: pins go to the build", and Send sends to the build');
+  await page.fill('#note', 'the bow is too blunt');
+  await page.click('#send');
+  await page.waitForFunction(() => /sent to the build/.test(document.getElementById('sendState').textContent), null, { timeout: 8000 });
+  const kept = JSON.parse(readFileSync(join(temp, '.review', forma.id, 'pins.json'), 'utf8'));
+  if (!kept.some((p) => p.note === 'the bow is too blunt' && p.read === false)) fail(`the note went to the build's pins.json, unread: ${JSON.stringify(kept)}`);
+  else console.log('build: Send put the note in the pins.json of the build, unread');
 
   if (errors.length) fail(`console errors:\n  ${errors.join('\n  ')}`); else console.log('console: no errors or warnings');
   await context.close();
