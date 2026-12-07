@@ -40,10 +40,13 @@ export function createRequestLoop({ reviewsDir, services, events, agentConnected
     write(file, { waiting: `waiting for the user: ${reason}` });
     events.emit('services/confirm', { id, reason, service: s, action: req.action, kind });
   }
+  // A launch grants a whole service ("<plugin>/<service>") or one action of it ("<plugin>/<service>#<action>").
+  const granted = (jobDir, req) => { const g = grantsFor(jobDir); return g.has(req.service) || g.has(`${req.service}#${req.action}`); };
   async function run(file, req, confirmed) {
+    const jobDir = dirname(dirname(file));                               // the job folder the request was written in: the provider is told
     try {
-      if (!allowed.has(req.service) && !grantsFor(dirname(dirname(file))).has(req.service)) return ask(file, req, `Your agent wants to use ${req.service} (${req.action}). Allow it for this session?`, 'allow');
-      const r = await services.call(req.service, req.action, req.input || {}, { confirmed, by: 'agent' });
+      if (!allowed.has(req.service) && !granted(jobDir, req)) return ask(file, req, `Your agent wants to use ${req.service} (${req.action}). Allow it for this session?`, 'allow');
+      const r = await services.call(req.service, req.action, req.input || {}, { confirmed, by: 'agent', jobDir });
       if (r.needsConfirm) return ask(file, req, r.reason, 'spend');
       write(file, { ok: true, result: r.result });
     } catch (e) { write(file, { ok: false, error: e.message }); }

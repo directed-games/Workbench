@@ -45,7 +45,8 @@ for (const v of ['front', 'back', 'left', 'right', 'hero']) fs.writeFileSync(pat
 })();
 `;
 // The agent: READY for the agent test; otherwise it takes the next list of steps from plan.json and does them with the
-// commands its brief gives (write the script, a round, finish, or hold until it is stopped), stopping where NEXT says so.
+// commands its brief gives (write the script, a round, finish, or hold until it is stopped), stopping where NEXT says so
+// (or, with linger, staying alive there as a misbehaving agent would).
 const AGENT = `
 const fs = require('fs'), path = require('path'), { spawnSync } = require('child_process');
 (function () {
@@ -54,26 +55,30 @@ if (brief.includes('Reply with the single word')) { console.log('READY'); return
 const log = (t) => fs.appendFileSync(path.join(path.dirname(planFile), 'agent-out.log'), t + '\\n');
 const plan = JSON.parse(fs.readFileSync(planFile, 'utf8')), steps = plan.queue.shift() || []; fs.writeFileSync(planFile, JSON.stringify(plan));
 log('START in ' + process.cwd());
+const hold = () => setInterval(() => {}, 1000);
+if (steps[0] && steps[0].hold) return hold();
 const m = /"([^"]+forma-cycle\\.mjs)" round (\\S+) --stage <stage>[^\\n]*--project "([^"]+)"/.exec(brief), script = /Your script is "([^"]+)"/.exec(brief);
 if (!m || !script) { log('the brief has no round command'); process.exit(9); }
 for (const s of steps) {
   if (s.write !== undefined) { fs.writeFileSync(script[1], s.write); continue; }
-  if (s.hold) { setInterval(() => {}, 1000); return; }
+  if (s.hold) return hold();
   const args = s.finish ? ['finish', m[2], '--summary', s.finish] : ['round', m[2], '--stage', s.round, '--note', s.note || 'a change'];
   const r = spawnSync(process.execPath, [m[1], ...args, '--project', m[3]], { encoding: 'utf8', windowsHide: true });
   log(r.stdout + r.stderr); console.log(r.stdout.trim().split('\\n').at(-1));
-  if (s.finish || /NEXT: (checkpoint|out of cycles)/.test(r.stdout)) break;
+  if (s.finish || /NEXT: (checkpoint|out of cycles)/.test(r.stdout)) { if (s.linger) return hold(); break; }
 }
 })();
 `;
 const PNG = (tag) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(tag)]);
 const FORM = { kind: 'object', length: 0.6, moves: 'the door hinges on its left side', notes: 'keep the glass clear', cycles: 12, checkpoints: true, agent: 'fake' };
+const GRANTS = ['nfgames.forma-workflow/forma#cycle', 'nfgames.forma-workflow/forma#finish'];
+const CHANGING = 'The build is changing: try again in a moment.';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** A draft with an approved concept and views, as the New model step leaves it. */
-function fakeDraft(root) {
+function fakeDraft(root, slug = 'lantern', name = 'Brass lantern') {
   const img = (folder) => `.nfgames/images/${folder}/image-1.png`;
-  let d = newDraft({ slug: 'lantern', name: 'Brass lantern', description: 'a small brass street lantern' });
+  let d = newDraft({ slug, name, description: `a small ${name}` });
   ({ draft: d } = startRound(d, 'concept', { prompt: 'p', count: 1, folder: 'c1', at: 1 }));
   d = approveConcept(pickConcept(settleRound(d, 'concept', d.concept.rounds[0].id, { images: [img('c1')] }), img('c1')));
   for (const v of d.views.list) {
@@ -81,7 +86,7 @@ function fakeDraft(root) {
     d = pickView(settleRound(d, v, r.id, { images: [img(`v-${v}`)] }), v, img(`v-${v}`));
   }
   d = approveViews(d);
-  const dir = join(root, '.nfgames', 'drafts', 'lantern');
+  const dir = join(root, '.nfgames', 'drafts', slug);
   mkdirSync(join(dir, 'views'), { recursive: true });
   writeFileSync(join(dir, 'draft.json'), `${JSON.stringify(d, null, 2)}\n`);
   writeFileSync(join(dir, 'concept.png'), PNG('concept'));
@@ -90,8 +95,8 @@ function fakeDraft(root) {
 
 describe('Build in Forma', () => {
   const port = 25393 + (process.pid % 500), origin = `http://127.0.0.1:${port}`, P = '/api/p/nfgames.forma-workflow';
-  const launches = [], undo = [], env = {};
-  let top, copy, host, real, root, reviews;
+  const launches = [], touches = [], undo = [], env = {};
+  let top, copy, host, real, root, reviews, slowLaunch = 0;
   const json = async (r) => ({ status: r.status, body: await r.json().catch(() => ({})) });
   const get = (p) => fetch(`${origin}${P}${p}`).then(json);
   const post = (p, body, base = P) => fetch(`${origin}${base}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify(body) }).then(json);
@@ -102,15 +107,25 @@ describe('Build in Forma', () => {
   const build = async (id) => { const r = await get(`/build?id=${id}`); assert.equal(r.status, 200, JSON.stringify(r.body)); return r.body; };
   /** The build once its agent has gone and it no longer works. */
   const settled = (id) => until(async () => { const b = await build(id); return !b.running && b.status.state !== 'working' ? b : null; }, `build ${id} to settle`);
+  const stopped = (id) => until(async () => !(await build(id)).running, `the agent of ${id} to stop`);
   const said = () => (existsSync(join(top, 'agent-out.log')) ? readFileSync(join(top, 'agent-out.log'), 'utf8') : '');
-  const calls = () => readFileSync(join(top, 'calls.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  /** A new build of the lantern draft, in a fresh model folder; `queue` is what the agent does at each launch. */
-  async function start(form, queue) {
-    rmSync(join(root, 'models'), { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); rmSync(join(top, 'agent-out.log'), { force: true });   // Windows lets go of a stopped agent's folder a moment after it ends
-    writeFileSync(join(top, 'plan.json'), JSON.stringify({ queue }));
-    const r = await post('/build', { slug: 'lantern', form });
+  const calls = () => readFileSync(join(top, 'calls.log'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const plan = (queue) => writeFileSync(join(top, 'plan.json'), JSON.stringify({ queue }));
+  /** A new build of a draft (the lantern), in a fresh model folder unless `keep`; `queue` is what the agent does at each launch. */
+  async function start(form, queue, { slug = 'lantern', keep = false } = {}) {
+    if (!keep) rmSync(join(root, 'models'), { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });   // Windows lets go of a stopped agent's folder a moment after it ends
+    rmSync(join(top, 'agent-out.log'), { force: true }); plan(queue);
+    const r = await post('/build', { slug, form });
     assert.equal(r.status, 200, JSON.stringify(r.body)); assert.ok(r.body.runId);
     return r.body;
+  }
+  /** Writes a request in job `id`'s requests folder as forma-cycle does, and waits for an answer `done` accepts (by default, a final one). */
+  async function request(id, action, input, done = (a) => typeof a.ok === 'boolean') {
+    const token = JSON.parse(readFileSync(join(reviews, '.session.json'), 'utf8')).token, dir = join(reviews, id, 'requests');
+    mkdirSync(dir, { recursive: true });
+    const name = `${action}-t-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`, answer = join(dir, `${name}.answer.json`);
+    writeFileSync(join(dir, `${name}.json`), JSON.stringify({ token, service: 'nfgames.forma-workflow/forma', action, input }));
+    return until(() => { try { const a = JSON.parse(readFileSync(answer, 'utf8')); return done(a) ? a : null; } catch { return null; } }, `the answer to ${action}`);
   }
 
   before(async () => {
@@ -125,10 +140,10 @@ describe('Build in Forma', () => {
     for (const s of ['lit_review.py', 'glb_components.py', 'glb_yaw.py', 'gltf_motion.py']) writeFileSync(join(wf, 'forma-directed', 'workflow', s), '');
     const state = join(top, 'state'); mkdirSync(state, { recursive: true });
     writeFileSync(join(state, 'plugin-settings.json'), JSON.stringify({ 'nfgames.forma-workflow': { workflowDir: wf, python: join(top, 'py', `python${X}`) } }));
-    fakeDraft(root);
-    // the agents, with every launch's options kept for the tests to read
+    fakeDraft(root); fakeDraft(root, 'teapot', 'Teapot');
+    // the agents, with every launch's options and every touch kept for the tests to read, and a launch slowed when a test asks
     real = createAgents({ stateDir: state });
-    const agents = { ...real, launch: (o) => { launches.push(o); return real.launch(o); } };
+    const agents = { ...real, launch: async (o) => { launches.push(o); if (slowLaunch) await sleep(slowLaunch); return real.launch(o); }, touch: (runId) => { touches.push(runId); return real.touch(runId); } };
     writeFileSync(join(top, 'agent.cjs'), AGENT);
     real.addCustom({ id: 'fake', label: 'Fake agent', command: [process.execPath, join(top, 'agent.cjs'), join(top, 'plan.json'), '{brief}'] });
     assert.equal((await real.test('fake')).ok, true); real.setDefault('fake');
@@ -154,7 +169,7 @@ describe('Build in Forma', () => {
     const jobDir = join(reviews, id), own = join(root, '.nfgames', 'builds', id), l = launches.at(-1);
     // the agent gets the job folder and works in the model's folder; never the workbench's own copy of the references
     assert.equal(l.jobDir, jobDir); assert.equal(l.workdir, join(root, 'models', 'lantern')); assert.deepEqual(l.addDirs, [jobDir]);
-    assert.deepEqual(l.grants, ['nfgames.forma-workflow/forma']); assert.equal(l.label, 'Build: Brass lantern'); assert.equal(l.agent, 'fake');
+    assert.deepEqual(l.grants, GRANTS); assert.equal(l.label, 'Build: Brass lantern'); assert.equal(l.agent, 'fake');
     assert.ok(!l.brief.includes(own), 'the brief does not name the workbench\'s own folder');
     assert.equal(l.brief, JSON.parse(readFileSync(join(own, 'job.json'), 'utf8')).brief);
     assert.match(l.brief, /top: a test warning/, 'the reference check ran and its warnings are in the brief');
@@ -186,6 +201,17 @@ describe('Build in Forma', () => {
     assert.ok(!(await (await fetch(`${origin}/api/reviews`)).json()).reviews.some((r) => r.id === id));
   });
 
+  it('a new build of a model whose build has ended keeps the old cycle folders and numbers its own after them', async () => {
+    const first = await start({ ...FORM, checkpoints: false }, [[{ round: 'blockout', note: 'from the first build' }]]);
+    await settled(first.id);
+    const second = await start({ ...FORM, checkpoints: false }, [[{ round: 'blockout', note: 'from the second build' }]], { keep: true });
+    const b = await settled(second.id);
+    assert.equal(b.status.cycles.length, 1); assert.equal(b.status.cycles[0].n, 1); assert.match(said(), /cycle 1 of 12/);
+    assert.equal(b.status.cycles[0].script, 'models/lantern/lantern.cycles/2/lantern.forma'); assert.equal(b.job.cycles.offset, 1);
+    const note = (n) => JSON.parse(readFileSync(join(root, 'models', 'lantern', 'lantern.cycles', String(n), 'cycle.json'), 'utf8')).note;
+    assert.equal(note(1), 'from the first build'); assert.equal(note(2), 'from the second build');
+  });
+
   it('a cycle after blockout with a new stage sets needs-input and approve resumes the agent with the history', async () => {
     const { id } = await start(FORM, [[{ round: 'blockout', note: 'first masses' }, { round: 'parts', note: 'door split off' }], [{ finish: 'matched the outline' }]]);
     const jobDir = join(reviews, id);
@@ -203,7 +229,7 @@ describe('Build in Forma', () => {
     for (const s of [`round ${id} --stage <stage>`, 'Cycles so far (2 of 12)', 'first masses', 'door split off', 'Approved: go on to the next stage', 'raise the roof a little', 'the hinge is on the wrong side', 'door__brass'])
       assert.ok(brief.includes(s), s);
     assert.ok(brief.indexOf('Cycles so far') > brief.indexOf(`round ${id}`), 'the brief again, then what happened');
-    assert.deepEqual(launches.at(-1).addDirs, [jobDir]); assert.deepEqual(launches.at(-1).grants, ['nfgames.forma-workflow/forma']);
+    assert.deepEqual(launches.at(-1).addDirs, [jobDir]); assert.deepEqual(launches.at(-1).grants, GRANTS);
     assert.ok(JSON.parse(readFileSync(join(jobDir, 'pins.json'), 'utf8')).every((p) => p.read === true), 'the pins handed on are marked read');
 
     b = await settled(id);
@@ -213,6 +239,34 @@ describe('Build in Forma', () => {
     assert.equal(done.status, 200, JSON.stringify(done.body)); assert.equal(done.body.state, 'done');
     b = await build(id); assert.equal(b.status.state, 'done'); assert.equal(b.running, false);
     assert.equal(JSON.parse(readFileSync(join(jobDir, 'status.json'), 'utf8')).state, 'done');
+    const ended = await post('/build/settings', { id, max: 20 });
+    assert.equal(ended.status, 409); assert.equal(ended.body.error, 'The build has ended.');
+  });
+
+  it('two approves at once start one agent, and the build ends up working', async () => {
+    const { id } = await start(FORM, [[{ round: 'blockout' }, { round: 'parts' }], [{ hold: true }]]);
+    assert.equal((await settled(id)).status.state, 'needs-input');
+    const before = launches.length;
+    slowLaunch = 1000;                                                  // the first approve holds the build while the second arrives
+    const both = await Promise.all([post('/build/approve', { id }), post('/build/approve', { id })]).finally(() => { slowLaunch = 0; });
+    assert.deepEqual(both.map((r) => r.status).sort(), [200, 409], JSON.stringify(both.map((r) => r.body)));
+    assert.equal(both.find((r) => r.status === 409).body.error, CHANGING, 'the second is refused while the first holds the build');
+    const b = await until(async () => { const x = await build(id); return x.running ? x : null; }, 'the agent to run');
+    assert.equal(b.status.state, 'working'); assert.equal(launches.length, before + 1);
+    assert.equal((await post('/build/stop', { id })).status, 200); await stopped(id);
+  });
+
+  it('an agent that lingers after its checkpoint is replaced on approve, and the build does not fail', async () => {
+    const { id } = await start(FORM, [[{ round: 'blockout' }, { round: 'parts', linger: true }], [{ finish: 'done after the one that lingered' }]]);
+    await until(async () => { const x = await build(id); return x.status.state === 'needs-input' && x.running ? x : null; }, 'the checkpoint, with the agent still there');
+    const before = launches.length;
+    const ap = await post('/build/approve', { id, notes: 'go on' });
+    assert.equal(ap.status, 200, JSON.stringify(ap.body)); assert.deepEqual(ap.body, { ok: true, id, resuming: true });
+    await until(() => launches.length === before + 1, 'the new agent');
+    const b = await settled(id);
+    assert.equal(b.status.state, 'needs-input'); assert.match(b.status.question, /approve to finish/); assert.equal(b.status.summary, 'done after the one that lingered');
+    assert.match(readFileSync(join(reviews, id, 'brief.md'), 'utf8'), /go on/);
+    assert.equal((await post('/build/approve', { id })).body.state, 'done');
   });
 
   it('turning checkpoints off while waiting resumes the build', async () => {
@@ -223,16 +277,20 @@ describe('Build in Forma', () => {
     for (const f of [join(reviews, id, 'job.json'), join(root, '.nfgames', 'builds', id, 'job.json')]) assert.equal(JSON.parse(readFileSync(f, 'utf8')).checkpoints, false, f);
     const b = await settled(id);
     assert.equal(b.status.state, 'done'); assert.equal(b.status.cycles.length, 3); assert.equal(b.status.summary, 'all of it');
-    assert.equal((await post('/build/settings', { id, max: 61 })).status, 400);
   });
 
-  it('out of cycles asks; approve finishes the job done', async () => {
-    const { id } = await start({ ...FORM, cycles: 2 }, [[{ round: 'blockout' }, { round: 'blockout' }, { round: 'blockout', note: 'never sent' }]]);
-    const b = await settled(id);
+  it('out of cycles asks; more cycles carry on with the stage; approve finishes the job done', async () => {
+    const { id } = await start({ ...FORM, cycles: 2 }, [[{ round: 'blockout' }, { round: 'blockout' }, { round: 'blockout', note: 'never sent' }], [{ round: 'blockout', note: 'the added one' }]]);
+    let b = await settled(id);
     assert.equal(b.status.state, 'needs-input'); assert.equal(b.status.question, 'Out of cycles: approve to finish, or add cycles.'); assert.equal(b.status.cycles.length, 2);
     assert.match(said(), /cycle 2 of 2/); assert.match(said(), /NEXT: out of cycles, write nothing more and exit/); assert.doesNotMatch(said(), /never sent/);
     const back = await post('/build/send-back', { id, notes: 'more' });
     assert.equal(back.status, 409, 'nothing to send back to with no cycles left');
+    const more = await post('/build/approve', { id, addCycles: 1 });
+    assert.equal(more.status, 200, JSON.stringify(more.body)); assert.ok(more.body.runId);
+    assert.match(readFileSync(join(reviews, id, 'brief.md'), 'utf8'), /Approved: carry on with blockout, 1 more cycle\./);
+    b = await settled(id);
+    assert.equal(b.status.question, 'Out of cycles: approve to finish, or add cycles.'); assert.equal(b.status.cycles.length, 3); assert.match(said(), /cycle 3 of 3/);
     const ap = await post('/build/approve', { id });
     assert.equal(ap.status, 200, JSON.stringify(ap.body)); assert.equal(ap.body.state, 'done');
     const after = await build(id); assert.equal(after.status.state, 'done'); assert.equal(after.running, false);
@@ -243,7 +301,7 @@ describe('Build in Forma', () => {
     const jobDir = join(reviews, id), own = join(root, '.nfgames', 'builds', id);
     await until(async () => (await build(id)).running, 'the agent to run'); writeFileSync(join(top, 'calls.log'), '');
     writeFileSync(join(jobDir, 'pins.json'), JSON.stringify([{ n: 1, note: 'nose too long', point: [0, -0.3, 0.2], mesh: 'body__brass', screenshot: 'pin-1.png' }]));
-    const one = await call('cycle', { job: id, stage: 'blockout', note: 'one' });
+    const one = await call('cycle', { job: id, stage: 'parts', note: 'one' });
     assert.equal(one.status, 200, JSON.stringify(one.body));
     assert.equal(one.body.result.record.n, 1); assert.equal(one.body.result.left, 11); assert.equal(one.body.result.decision.next, 'continue');
     assert.deepEqual(one.body.result.pins.map((p) => p.note), ['nose too long']);
@@ -252,18 +310,64 @@ describe('Build in Forma', () => {
     writeFileSync(join(jobDir, 'job.json'), JSON.stringify({ ...job, cycles: { max: 60 }, checkpoints: false }));
     writeFileSync(join(jobDir, 'status.json'), JSON.stringify({ state: 'working', stage: 'detail', cycles: Array.from({ length: 9 }, (_, i) => ({ n: i + 1, stage: 'detail' })) }));
     writeFileSync(join(root, 'models', 'lantern', 'lantern.refs', 'front.png'), '0.99');
+    // a stage that goes backwards (parts, then blockout) is only recorded
     const two = await call('cycle', { job: id, stage: 'blockout', note: 'two' });
     assert.equal(two.status, 200, JSON.stringify(two.body));
-    assert.equal(two.body.result.record.n, 2); assert.equal(two.body.result.left, 10); assert.deepEqual(two.body.result.pins, []);
+    assert.equal(two.body.result.record.n, 2); assert.equal(two.body.result.left, 10); assert.deepEqual(two.body.result.pins, []); assert.equal(two.body.result.decision.next, 'continue');
     assert.equal(two.body.result.record.scores.front, 0.8, 'scored against the workbench\'s copy of the references');
     assert.ok(calls().filter((c) => c[0] === 'forma-ref' && c[1] === 'compare').every((c) => c[2] === join(own, 'refs')));
     const status = JSON.parse(readFileSync(join(jobDir, 'status.json'), 'utf8'));
     assert.deepEqual(status.cycles.map((c) => c.note), ['one', 'two']); assert.equal(status.stage, 'blockout');
     assert.ok(JSON.parse(readFileSync(join(jobDir, 'pins.json'), 'utf8'))[0].read);
-    // a stage that goes backwards is only recorded
-    assert.equal((await call('cycle', { job: id, stage: 'parts', note: 'three' })).body.result.decision.next, 'checkpoint');
-    assert.equal((await post('/build/stop', { id })).status, 200);
-    await until(async () => !(await build(id)).running, 'the agent to stop');
+    // a pins.json over 4 MB has no pins; the workbench's checkpoints hold though the agent's copy says off
+    writeFileSync(join(jobDir, 'pins.json'), JSON.stringify([{ n: 2, note: 'x'.repeat(5 * 1024 * 1024) }]));
+    const three = await call('cycle', { job: id, stage: 'parts', note: 'three' });
+    assert.deepEqual(three.body.result.pins, []); assert.equal(three.body.result.decision.next, 'checkpoint');
+    assert.equal((await post('/build/stop', { id })).status, 200); await stopped(id);
+  });
+
+  it('a cycle waiting for the job slot keeps its agent from being idle', async () => {
+    const { id, runId } = await start(FORM, [[{ hold: true }]]);
+    await until(async () => (await build(id)).running, 'the agent to run');
+    let release; const blocker = host.server.jobs.runSteps({ kind: 'test', label: 'something else', steps: [{ label: 'hold the slot', run: () => new Promise((r) => { release = r; }) }] });
+    touches.length = 0;
+    const pending = call('cycle', { job: id, stage: 'blockout', note: 'after a wait' });
+    await sleep(3600);                                                  // past one busy retry (every 3 s)
+    assert.ok(touches.filter((t) => t === runId).length >= 3, `touched at the start, when refused and at the retry: ${JSON.stringify(touches)}`);
+    release(); await blocker.done;
+    const r = await pending;
+    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.result.record.n, 1);
+    assert.equal((await post('/build/stop', { id })).status, 200); await stopped(id);
+  });
+
+  it('an agent\'s request is about its own build: naming another is refused, and only cycle and finish are granted', async () => {
+    const holds = [[{ hold: true }], [{ hold: true }]];                  // either agent may read the plan first
+    const a = await start(FORM, holds);
+    const twice = await post('/build', { slug: 'lantern', form: FORM });
+    assert.equal(twice.status, 409); assert.equal(twice.body.error, 'This model is already being built: open its build.');
+    const b = await start(FORM, holds, { slug: 'teapot', keep: true });
+    await until(async () => (await build(a.id)).running && (await build(b.id)).running, 'both agents to run');
+    const ownB = join(root, '.nfgames', 'builds', b.id), was = ['cycles.json', 'state.json'].map((f) => readFileSync(join(ownB, f), 'utf8'));
+    for (const [action, input] of [['cycle', { job: b.id, stage: 'blockout' }], ['finish', { job: b.id, summary: 'it is done' }]]) {
+      const answer = await request(a.id, action, input);
+      assert.equal(answer.ok, false, action); assert.equal(answer.error, `this round is for build ${a.id}, not ${b.id}`, action);
+    }
+    assert.deepEqual(['cycles.json', 'state.json'].map((f) => readFileSync(join(ownB, f), 'utf8')), was, 'build B is as it was');
+    const mine = await request(a.id, 'cycle', { stage: 'blockout', note: 'its own' });   // no job named: its own build
+    assert.equal(mine.ok, true, JSON.stringify(mine)); assert.equal(mine.result.record.n, 1);
+    // status is not granted: the user is asked
+    const asked = await request(a.id, 'status', {}, (x) => x.waiting !== undefined);
+    assert.match(asked.waiting, /waiting for the user/);
+    const pend = (await (await fetch(`${origin}/api/services/requests`)).json()).requests;
+    assert.deepEqual(pend.map((x) => x.action), ['status']);
+    assert.equal((await post('/services/requests/answer', { id: pend[0].id, approve: false }, '/api')).status, 200);
+    // setup is no service action: even allowed, a request cannot reach it
+    await request(a.id, 'setup', {}, (x) => x.waiting !== undefined);
+    const ask = (await (await fetch(`${origin}/api/services/requests`)).json()).requests.find((x) => x.action === 'setup');
+    await post('/services/requests/answer', { id: ask.id, approve: true }, '/api');
+    const refused = await request(a.id, 'setup', {}, (x) => x.ok === false);
+    assert.match(refused.error, /no action setup/);
+    for (const x of [a, b]) { assert.equal((await post('/build/stop', { id: x.id })).status, 200); await stopped(x.id); }
   });
 
   it('stop ends the agent, aborts its round and fails the job; a second round meanwhile is refused', async () => {
@@ -285,17 +389,30 @@ describe('Build in Forma', () => {
     await until(() => existsSync(req) && readdirSync(req).some((f) => f.endsWith('.answer.json') && JSON.parse(readFileSync(join(req, f), 'utf8')).error === 'stopped by the user'), 'the stopped answer');
     const ended = await call('cycle', { job: id, stage: 'blockout' });
     assert.equal(ended.status, 409); assert.equal(ended.body.error, 'the build has ended');
-    assert.equal((await post('/build/stop', { id })).status, 409);
+    const again = await post('/build/stop', { id });
+    assert.equal(again.status, 409); assert.equal(again.body.error, 'The build has ended.');
   });
 
-  it('setup gives the default agent FOR-AGENTS.md in the model-workflow folder, or says it is not there', async () => {
-    const r = await call('setup');
-    if (!existsSync(join(REPO, 'FOR-AGENTS.md'))) { assert.equal(r.status, 400); assert.match(r.body.error, /FOR-AGENTS\.md/); return; }
-    assert.equal(r.status, 200, JSON.stringify(r.body));
-    const l = launches.at(-1);
-    assert.equal(l.workdir, dirname(REPO)); assert.deepEqual(l.grants, []); assert.equal(dirname(l.jobDir), reviews);
-    assert.equal(JSON.parse(readFileSync(join(l.jobDir, 'job.json'), 'utf8')).kind, 'setup');
-    assert.ok(!(await (await fetch(`${origin}/api/reviews`)).json()).reviews.some((x) => x.id === r.body.result.id));
-    await until(async () => !real.running().length, 'the setup run to end');
+  it('setup is a page route: the default agent gets FOR-AGENTS.md in the model-workflow folder, one run at a time', async () => {
+    const file = join(REPO, 'FOR-AGENTS.md'), made = !existsSync(file);
+    if (made) {                                                         // until FOR-AGENTS.md is written (Task 8): refused in plain words, then a stand-in for the rest
+      const none = await post('/setup', {});
+      assert.equal(none.status, 400); assert.match(none.body.error, /FOR-AGENTS\.md/);
+      writeFileSync(file, '# Setting up the engines (a stand-in that test/forma-server.test.mjs writes and removes)\n');
+    }
+    try {
+      plan([[{ hold: true }]]);
+      const r = await post('/setup', {});
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      const l = launches.at(-1);
+      assert.equal(l.workdir, dirname(REPO)); assert.deepEqual(l.grants, []); assert.equal(dirname(l.jobDir), reviews); assert.equal(l.agent, null);
+      assert.ok(l.brief.startsWith(readFileSync(file, 'utf8')));
+      assert.equal(JSON.parse(readFileSync(join(l.jobDir, 'job.json'), 'utf8')).kind, 'setup');
+      const again = await post('/setup', {});
+      assert.equal(again.status, 409, 'one setup at a time');
+      assert.ok(!(await (await fetch(`${origin}/api/reviews`)).json()).reviews.some((x) => x.id === r.body.id));
+      real.stop(r.body.runId);
+      await until(() => !real.running().length, 'the setup run to end');
+    } finally { if (made) rmSync(file, { force: true }); }
   });
 });

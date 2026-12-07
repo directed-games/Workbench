@@ -251,16 +251,18 @@ const fmtPoint = (p) => (Array.isArray(p) && p.length === 3 && p.every((x) => ty
  * What the agent is told when it is started again after a checkpoint: the cycles so far (n, stage, mean, note), the user's
  * decision, their notes, and the pins not yet read, each with its note, point, mesh and screenshot (by its path,
  * in `jobDir` when relative). Sent back means more of the stage that was being looked at: the one before the last cycle's,
- * when the last cycle began a new stage.
+ * when the last cycle began a new stage. `more`, the cycles the user added to a build that had finished or run out, makes an
+ * approval "carry on with" the stage it was in instead of the next one.
  */
-export function resumeText(job, status, { approved, notes = '', pins = [], jobDir = null } = {}) {
+export function resumeText(job, status, { approved, notes = '', pins = [], jobDir = null, more = 0 } = {}) {
   const cycles = Array.isArray(status?.cycles) ? status.cycles.filter((c) => c && typeof c === 'object') : [];
   const last = cycles.at(-1)?.stage ?? status?.stage ?? STAGES[0], before = cycles.at(-2)?.stage;
   const looked = before && before !== last ? before : last;
   const next = looked !== last ? last : STAGES[STAGES.indexOf(last) + 1];
   const out = [`You are started again on build ${job.id}, after the user looked at it. Carry on from the files: the script, ${job.model?.slug ?? 'the model'}.cycles/ and what follows.`];
   out.push([`Cycles so far (${cycles.length} of ${job.cycles?.max ?? '?'}):`, ...cycles.map((c) => `  ${c.n}  ${c.stage}  ${fmtMean(c)}  ${linesOf(c.note).join(' ') || '(no note)'}`)].join('\n'));
-  out.push(approved ? `Approved: go on to the next stage${next ? ` (${next})` : ''}.` : `Sent back: more ${looked}.`);
+  out.push(approved && more > 0 ? `Approved: carry on with ${last}, ${more} more cycle${more === 1 ? '' : 's'}.`
+    : approved ? `Approved: go on to the next stage${next ? ` (${next})` : ''}.` : `Sent back: more ${looked}.`);
   const said = String(notes ?? '').trim();
   out.push(said ? `The user's notes:\n${said}` : 'The user added no notes.');
   const unread = (Array.isArray(pins) ? pins : []).filter((p) => p && p.read !== true);

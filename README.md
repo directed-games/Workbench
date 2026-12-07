@@ -1069,7 +1069,9 @@ The editor reads and writes files on your machine, so it accepts requests only f
   Service keys never reach it. **Only Codex is confined**: its sandbox holds its writes to the model's folder, the job
   folder and the temporary folders. Claude Code, Gemini CLI and any agent you add are marked **can write outside the
   model's folder** (in the Agents screen and in every agent picker), because their command lines have no way to stop
-  it; run them only on projects you trust. The workbench refuses to write through links in a job folder: an agent
+  it; run them only on projects you trust. A request an agent writes is about the job folder it was written in: a Forma
+  build agent can run and finish only its own build's rounds, whatever build the request names. That binds a confined
+  agent; an unconfined one can write in another job's folder too. The workbench refuses to write through links in a job folder: an agent
   that leaves a link there (to `agent.log`, `status.json`, `answer.json` and the like) cannot make the workbench write
   outside it. Gemini gets its tools from a settings file in the job folder and is not started on a model whose folder
   carries its own `.gemini/settings.json`, which could start programs.

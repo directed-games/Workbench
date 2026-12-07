@@ -145,7 +145,7 @@ describe('the forma-workflow manifest', () => {
     const r = readManifest(join(REPO, 'plugins', 'forma-workflow'));
     assert.deepEqual(r.errors, []); assert.ok(r.compatible);
     assert.equal(r.manifest.id, 'nfgames.forma-workflow');
-    assert.deepEqual(r.manifest.contributes.services[0].actions.map((a) => a.id), ['status', 'cycle', 'finish', 'measure', 'setup']);
+    assert.deepEqual(r.manifest.contributes.services[0].actions.map((a) => a.id), ['status', 'cycle', 'finish', 'measure']);   // setup is a page route: no agent request reaches it
     assert.equal(r.manifest.server, 'server.mjs');
   });
 });

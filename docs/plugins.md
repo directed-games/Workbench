@@ -25,7 +25,7 @@ my-plugin/
   "id": "studio.terrain-tools",            // lower case, reverse-domain style; namespaces everything the plugin adds
   "name": "Terrain tools",
   "version": "1.2.0",                       // x.y.z
-  "engines": { "nfgames": "^1.0.0" },       // the plugin API it needs (this editor: 1.2.0); otherwise it stays off
+  "engines": { "nfgames": "^1.0.0" },       // the plugin API it needs (this editor: 1.2.1); otherwise it stays off
   "server": "server.mjs",                   // optional, a path inside the folder
   "web": "web/index.js",                    // optional
   "touches": {                              // shown when the user is asked to trust it
@@ -90,8 +90,9 @@ stops it.
   - `workdir`: the folder the agent works in (default: `jobDir`).
   - `addDirs`: more folders it may write (`--add-dir`), as absolute paths. The job folder is not added for you.
   - `brief`: the instructions, given on its standard input (or as `{brief}` for a custom agent).
-  - `grants`: a list of service names (`"<plugin>/<service>"`) the run may use without the user being asked first;
-    anything but a list of strings is 400. The spend guard still applies.
+  - `grants`: what the run may use without the user being asked first: a service (`"<plugin>/<service>"`, every action)
+    or one action of it (`"<plugin>/<service>#<action>"`, since 1.2.1). Anything but a list of strings is 400. The spend
+    guard still applies.
   - `mcpServers`: `{ name: { command, args, env } }`, the MCP servers it gets.
   - `label`: what the Agent tab calls it (default: the plugin id).
   - `idleMs`: how long it may be silent before it is stopped (default 20 minutes). Output, a change to the job's
@@ -182,8 +183,10 @@ server part:
 ```js
 // server.mjs
 export function activate(api) {
-  api.services.provide('image', 'generate', async ({ prompt }, { secret }) => {
+  api.services.provide('image', 'generate', async ({ prompt }, { secret, by, jobDir }) => {
     // secret('HF_TOKEN') reads this service's own key from the vault; nothing else can be read
+    // by: 'you' (the page or the Services screen), 'agent' (a request file) or the calling plugin's id; jobDir (since 1.2.1):
+    // for an agent, the job folder its request was written in, else null. A service that acts on a job should act on that one.
     return { images: ['…'], cost: 0.04 };   // `cost` (dollars), when known, is what the spend guard records
   });
 }

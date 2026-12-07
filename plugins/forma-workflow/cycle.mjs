@@ -77,9 +77,10 @@ const filesOf = (d) => (existsSync(d) ? readdirSync(d, { withFileTypes: true }).
  * <slug>.glb, after every folder on the way is checked not to be a link. The record lists what this cycle made.
  * `signal` stops it: the running program's tree is killed, nothing is recorded and the old .glb stays. `onRecord(record)` gets the record once it is written.
  * `refsDir` is the folder scored against (default <model>/<slug>.refs): a build passes the workbench's own copy, which no agent can change.
+ * `folder` is the number of its folder under <slug>.cycles/ (default `n`): a later build of the same model numbers its folders after the earlier build's.
  */
-export function cycleSteps({ engines, root, model: { dir, slug }, n, stage, note = '', signal, refsDir = null }, onRecord = () => {}) {
-  const parts = dir.split('/').filter(Boolean), cycle = [...parts, `${slug}.cycles`, String(n)].join('/'), started = Date.now();
+export function cycleSteps({ engines, root, model: { dir, slug }, n, stage, note = '', signal, refsDir = null, folder = n }, onRecord = () => {}) {
+  const parts = dir.split('/').filter(Boolean), cycle = [...parts, `${slug}.cycles`, String(folder)].join('/'), started = Date.now();
   const script = join(root, ...parts, `${slug}.forma`), refs = refsDir || join(root, ...parts, `${slug}.refs`);
   const st = { priv: null, built: false, error: null, scores: {}, mean: null, places: [], notes: [], renders: [], sheet: null, bytes: null };
   if (typeof note === 'string' && note) st.notes.push(note);
@@ -118,7 +119,7 @@ export function cycleSteps({ engines, root, model: { dir, slug }, n, stage, note
     }) },
     { label: 'Record the cycle', run: guard((log) => {
       try {
-        const dest = checkedDir(root, [...parts, `${slug}.cycles`], true), at = join(dest, String(n));
+        const dest = checkedDir(root, [...parts, `${slug}.cycles`], true), at = join(dest, String(folder));
         let old = null; try { old = lstatSync(at); } catch { /* none yet */ }
         if (old) { if (old.isSymbolicLink() || !old.isDirectory()) throw new Error(`${cycle} is a link or not a folder; refusing to write there`); rmSync(at, { recursive: true, force: true }); }
         mkdirSync(at);

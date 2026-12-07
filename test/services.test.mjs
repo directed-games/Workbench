@@ -88,6 +88,22 @@ describe('services', () => {
     assert.match(out('costly').waiting, /about \$1/);                           // granted, but the spend guard still asks
     assert.ok(seenDirs.every((d) => d === join(reviews, 'j1')));
   });
+  it('a grant can name one action; the service is told the job folder the request came from', async () => {
+    const { createRequestLoop } = await import('../src/requests.mjs');
+    const reviews = join(top, 'unit-action-grants', '.review'), job = join(reviews, 'j2', 'requests'); mkdirSync(job, { recursive: true });
+    const calls = [];
+    const loop = createRequestLoop({ reviewsDir: reviews, services: { call: async (s, a, input, ctx) => { calls.push([s, a, ctx]); return { result: a }; } }, events: { emit() {} }, interval: 3600000,
+      agentConnected: () => true, grantsFor: () => new Set(['p/build#cycle']) });
+    const token = JSON.parse(readFileSync(join(reviews, '.session.json'), 'utf8')).token;
+    for (const a of ['cycle', 'status']) writeFileSync(join(job, `${a}.json`), JSON.stringify({ token, service: 'p/build', action: a }));
+    loop.scan();
+    const out = (n) => JSON.parse(readFileSync(join(job, `${n}.answer.json`), 'utf8'));
+    await until(() => existsSync(join(job, 'cycle.answer.json')) && existsSync(join(job, 'status.answer.json')));
+    loop.stop();
+    assert.deepEqual(out('cycle'), { ok: true, result: 'cycle' });
+    assert.match(out('status').waiting, /waiting for the user/);                 // the other actions of the service are asked about
+    assert.deepEqual(calls, [['p/build', 'cycle', { confirmed: false, by: 'agent', jobDir: join(reviews, 'j2') }]]);
+  });
   it('lists services with what they need; the key stays in the editor', async () => {
     const { services, vault } = await ask('/api/services');
     const words = services.find((s) => s.key === 'test.words/words');

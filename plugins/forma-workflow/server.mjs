@@ -7,6 +7,10 @@
 // budget, the checkpoints, the brief's inputs), refs/ (what cycles are scored against), cycles.json and state.json. The job
 // folder's job.json and status.json are copies for the agent and the page: the agent can write them, so nothing is read
 // back from them, and they are written with writeSafely and read only when they are plain files.
+//
+// An agent's request is about the build of the job folder it was written in (the request loop says which), whatever its
+// input names; a build agent is granted only the cycle and finish actions. That holds an agent that keeps to its folders
+// (a confined one); an unconfined agent can write anywhere, as the agent picker warns.
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { EDITOR_ROOT } from '../../src/project.mjs';
@@ -15,22 +19,22 @@ import { writeSafely } from '../../src/requests.mjs';
 import { writeStatus } from '../../src/matchloop.mjs';
 import { findEngines, mcpServers } from './engines.mjs';
 import { STAGES, checkedDir, cycleSteps, decide } from './cycle.mjs';
-import { briefText, buildState, checkForm, createBuild, measure, resumeText } from './build.mjs';
+import { briefText, buildState, checkForm, createBuild, measure, resumeText, targetFolder } from './build.mjs';
 
-const SERVICE = 'nfgames.forma-workflow/forma', SLUG = /^[a-z0-9][a-z0-9-]{0,45}$/;
-const BUSY_MS = 3000, BUSY_MAX_MS = 30 * 60 * 1000, TOUCH_MS = 60000, NOTES = 20000;
+const SERVICE = 'nfgames.forma-workflow/forma', GRANTS = [`${SERVICE}#cycle`, `${SERVICE}#finish`], SLUG = /^[a-z0-9][a-z0-9-]{0,45}$/;
+const BUSY_MS = 3000, BUSY_MAX_MS = 30 * 60 * 1000, TOUCH_MS = 60000, NOTES = 20000, MAX_PINS_BYTES = 4 * 1024 * 1024;
 const QUESTION = {
   checkpoint: (stage) => `Checkpoint after ${stage}: approve to go on, or send back with notes.`,
   out: 'Out of cycles: approve to finish, or add cycles.',
   finish: 'Finished: approve to finish, or send back with notes.',
 };
-const STILL_RUNNING = 'The agent is still finishing its round: try again in a moment.';
+const CHANGING = 'The build is changing: try again in a moment.', ENDED = 'The build has ended.';
 const fail = (code, text) => { throw Object.assign(new Error(text), { code }); };
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const json = (v) => `${JSON.stringify(v, null, 2)}\n`;
 const q = (p) => `"${p}"`;
-/** A JSON file's value when it is a plain file (never through a link), else null. */
-const plainJson = (file) => { try { const s = lstatSync(file); if (!s.isFile() || s.isSymbolicLink()) return null; return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
+/** A JSON file's value when it is a plain file (never through a link) of at most `max` bytes, else null. */
+const plainJson = (file, max = Infinity) => { try { const s = lstatSync(file); if (!s.isFile() || s.isSymbolicLink() || s.size > max) return null; return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
 const sameDir = (a, b) => { const f = (p) => { const r = resolve(p); return process.platform === 'win32' ? r.toLowerCase() : r; }; return f(a) === f(b); };
 const text = (v, what) => { if (v === undefined || v === null) return ''; if (typeof v !== 'string' || v.length > NOTES) fail(400, `${what} must be text of at most ${NOTES} characters.`); return v; };
 /** Waits `ms`, or less when `signal` aborts. */
@@ -41,6 +45,9 @@ export function activate(api) {
   const reviewsDir = resolve(root, typeof opts.reviews === 'string' && opts.reviews ? opts.reviews : '.review');   // as src/project.mjs reads it
   const project = { root, reviewsDir, ctx: { editorRoot: EDITOR_ROOT } };
   const inFlight = new Map();                                          // build id -> the AbortController of its running cycle
+  const busy = new Set();                                              // build ids the user is changing (approve, send back, settings, stop)
+  const superseded = new Map();                                        // run id -> the start that waits for that run to end
+  let settingUp = false;
   const engines = () => findEngines({ workflowDir: api.settings.get('workflowDir'), editorRoot: EDITOR_ROOT, python: api.settings.get('python') });
 
   /** Build `id` as the workbench keeps it: { id, dir, refsDir, jobDir, job, cycles, state }. 404 when there is none. */
@@ -50,9 +57,19 @@ export function activate(api) {
     if (!isObj(job) || job.kind !== 'forma-build' || job.id !== id) fail(404, 'No such build.');
     return { id, ...st, jobDir: join(reviewsDir, id), job, cycles: Array.isArray(cycles) ? cycles : [], state: isObj(state) ? state : { state: 'working', stage: STAGES[0] } };
   }
+  /** The build an agent's request is about: the one whose job folder the request was written in, never what its input names. Others name it by `job`. */
+  function buildFor(input, ctx = {}) {
+    if (ctx.by !== 'agent') return open(input.job);
+    const dir = typeof ctx.jobDir === 'string' ? ctx.jobDir : '';
+    if (!dir || !sameDir(dirname(dir), reviewsDir)) fail(403, 'this request was not written in a build\'s job folder');
+    const own = basename(dir);
+    if (input.job !== undefined && input.job !== own) fail(403, `this round is for build ${own}, not ${input.job}`);
+    return open(own);
+  }
   const buildIds = () => { try { return readdirSync(join(root, '.nfgames', 'builds')).sort().reverse(); } catch { return []; } };
   const left = (b) => Math.max(0, b.job.cycles.max - b.cycles.length);
   const nameOf = (b) => b.job.draft?.name || b.job.model.slug;
+  const isOpen = (b) => ['working', 'needs-input'].includes(b.state.state);
 
   /** The status.json the agent, the page and the server's run bookkeeping read: the workbench's record, over what the file held. */
   function mirror(b) {
@@ -60,31 +77,37 @@ export function activate(api) {
     for (const k of ['question', 'summary']) { if (s[k]) out[k] = s[k]; else delete out[k]; }
     try { writeStatus(b.jobDir, out); } catch (e) { api.log(`build ${b.id}: status.json not written: ${e.message}`); }
   }
-  /** Records the build's new state (and cycles), mirrors it into status.json and tells the page. */
+  /** Records the build's new state (and cycles), mirrors it into status.json and tells the page. Returns the state saved. */
   function save(b, next, cycles = null) {
     const state = { stage: next.stage, state: next.state, ...(next.question ? { question: next.question } : {}), ...(next.final ? { final: next.final } : {}), ...(next.summary ? { summary: next.summary } : {}), updatedAt: new Date().toISOString() };
     if (cycles) { writeSafely(join(b.dir, 'cycles.json'), json(cycles)); b.cycles = cycles; }
     writeSafely(join(b.dir, 'state.json'), json(state)); b.state = state;
     mirror(b); api.events.emit('changed', { id: b.id, state: state.state });
+    return state;
   }
   /** The job, kept in both places: the workbench's copy counts, the job folder's is for display. */
   function saveJob(b, job) {
     writeSafely(join(b.dir, 'job.json'), json(job)); b.job = job;
     try { writeSafely(join(b.jobDir, 'job.json'), json(job)); } catch (e) { api.log(`build ${b.id}: job.json not copied: ${e.message}`); }
   }
-  /** The pins the user placed that the agent has not been given (<jobDir>/pins.json, appended to by the page). */
-  const unreadPins = (b) => { const all = plainJson(join(b.jobDir, 'pins.json')); return Array.isArray(all) ? all.filter((p) => isObj(p) && p.read !== true) : []; };
+  /** The pins the user placed (<jobDir>/pins.json, appended to by the page): a plain file of at most 4 MB, else none. */
+  function pinsOf(b) {
+    const file = join(b.jobDir, 'pins.json');
+    try { if (lstatSync(file).size > MAX_PINS_BYTES) { api.log(`build ${b.id}: pins.json is larger than 4 MB; its pins are left out`); return null; } } catch { return null; }
+    const all = plainJson(file, MAX_PINS_BYTES); return Array.isArray(all) ? all : null;
+  }
+  const unreadPins = (b) => (pinsOf(b) || []).filter((p) => isObj(p) && p.read !== true);
   function markPinsRead(b) {
-    const file = join(b.jobDir, 'pins.json'), all = plainJson(file);
-    if (Array.isArray(all) && all.some((p) => isObj(p) && p.read !== true)) { try { writeSafely(file, json(all.map((p) => (isObj(p) ? { ...p, read: true } : p)))); } catch (e) { api.log(`build ${b.id}: pins not marked read: ${e.message}`); } }
+    const all = pinsOf(b);
+    if (all && all.some((p) => isObj(p) && p.read !== true)) { try { writeSafely(join(b.jobDir, 'pins.json'), json(all.map((p) => (isObj(p) ? { ...p, read: true } : p)))); } catch (e) { api.log(`build ${b.id}: pins not marked read: ${e.message}`); } }
   }
 
   const runOf = (b) => api.agents.running().find((r) => sameDir(r.jobDir, b.jobDir)) ?? null;
   /** A cycle waiting on the workbench prints nothing: its run is marked active so the idle limit leaves it alone. */
   const touch = (b) => { const r = runOf(b); if (r) api.agents.touch(r.runId); };
-  /** Starts the build's agent: in the model's folder, given only the job folder, allowed the forma service without asking. */
+  /** Starts the build's agent: in the model's folder, given only the job folder, allowed the cycle and finish actions without asking. */
   const launch = (b, brief, eng) => api.agents.launch({ agent: b.job.form?.agent ?? null, jobDir: b.jobDir, workdir: join(root, ...b.job.model.dir.split('/')), addDirs: [b.jobDir],
-    mcpServers: mcpServers(eng), grants: [SERVICE], brief, label: `Build: ${nameOf(b)}` });
+    mcpServers: mcpServers(eng), grants: GRANTS, brief, label: `Build: ${nameOf(b)}` });
 
   /** The steps as the one job, once the job slot is free: busy is retried every 3 s for up to 30 minutes, the run touched each time. */
   async function whenFree(label, steps, b, signal) {
@@ -103,8 +126,8 @@ export function activate(api) {
   }
 
   /** cycle { job, stage, note } -> { record, decision, pins, left }: the next cycle, numbered and decided by the workbench's own record. */
-  async function cycle(input) {
-    const b = open(input.job), stage = input.stage, note = text(input.note, 'The note');
+  async function cycle(input, ctx) {
+    const b = buildFor(input, ctx), stage = input.stage, note = text(input.note, 'The note');
     if (!STAGES.includes(stage)) fail(400, `The stage is one of ${STAGES.join(', ')}.`);
     mustWork(b);
     const ac = new AbortController(); inFlight.set(b.id, ac);
@@ -113,8 +136,9 @@ export function activate(api) {
       touch(b);
       const eng = await engines(), gone = eng.missing.filter((m) => ['forma', 'formaRef', 'jolteon', 'python', 'scripts'].includes(m.id));
       if (gone.length) fail(409, `The engines are not ready, so the round did not run: ${gone.map((m) => m.text).join('; ')}.`);
-      const n = b.cycles.length + 1; let record = null;
-      const steps = cycleSteps({ engines: eng, root, model: b.job.model, n, stage, note, signal: ac.signal, refsDir: b.refsDir }, (r) => { record = r; });
+      // n counts this build's cycles; its folder comes after those an earlier build of the same model left
+      const n = b.cycles.length + 1, folder = (Number.isInteger(b.job.cycles.offset) ? b.job.cycles.offset : 0) + n; let record = null;
+      const steps = cycleSteps({ engines: eng, root, model: b.job.model, n, folder, stage, note, signal: ac.signal, refsDir: b.refsDir }, (r) => { record = r; });
       const run = await whenFree(`Build ${nameOf(b)}: cycle ${n}`, steps, b, ac.signal), job = await run.done;
       if (ac.signal.aborted) throw new Error(String(ac.signal.reason));
       if (!record) throw new Error(`cycle ${n} could not run: ${job.log.trim().split('\n').slice(-3).join(' ')}`);
@@ -131,29 +155,48 @@ export function activate(api) {
   }
 
   /** finish { job, summary }: with checkpoints on, the last checkpoint (the user looks); off, the build is done. */
-  function finish(input) {
-    const b = open(input.job), summary = text(input.summary, 'The summary').trim();
+  function finish(input, ctx) {
+    const b = buildFor(input, ctx), summary = text(input.summary, 'The summary').trim();
     if (!summary) fail(400, 'finish needs a summary of what was matched and what is still a guess.');
     mustWork(b);
     if (b.job.checkpoints === true) { save(b, { stage: b.state.stage, state: 'needs-input', question: QUESTION.finish, final: 'finish', summary }); return { state: 'needs-input', text: 'Finish sent: the user will look at the model and decide.' }; }
     save(b, { stage: b.state.stage, state: 'done', summary }); return { state: 'done', text: 'Finish sent: the build is done.' };
   }
 
-  /** Starts the agent again on a build that waited: the brief again (a new run remembers nothing), then what happened and what the user said. */
-  async function resume(b, { approved, notes = '', max }) {
-    const eng = await engines(), prev = { job: b.job, state: b.state };
-    const job = max !== undefined && max !== b.job.cycles.max ? { ...b.job, cycles: { ...b.job.cycles, max } } : b.job, pins = unreadPins(b);
-    const brief = `${briefText(job, { root, editorRoot: EDITOR_ROOT, jobDir: b.jobDir, engines: eng })}\n\n${resumeText(job, { cycles: b.cycles, stage: b.state.stage }, { approved, notes, pins, jobDir: b.jobDir })}`;
-    if (job !== b.job) saveJob(b, job);
-    save(b, { stage: b.state.stage, state: 'working' });                // before the start: the agent's first round must find the build working
-    try { const { runId } = await launch(b, brief, eng); markPinsRead(b); return { id: b.id, state: 'working', runId }; }
-    catch (e) { if (prev.job !== b.job) saveJob(b, prev.job); save(b, prev.state); throw e; }
+  /** Runs `fn(build)` while build `id` is held, so two changes cannot cross; a second is refused. `fn` may keep the hold
+   *  (returning { keep: true, answer }) for a start that waits on the old run, which lets it go when it is done. */
+  async function changing(id, fn) {
+    if (typeof id === 'string' && busy.has(id)) fail(409, CHANGING);
+    const b = open(id); busy.add(b.id); let keep = false;
+    try { const r = await fn(b); keep = r?.keep === true; return keep ? r.answer : r; } finally { if (!keep) busy.delete(b.id); }
   }
-  function mustWait(b) {
-    if (b.state.state !== 'needs-input') fail(409, 'This build is not waiting for you.');
-    if (runOf(b)) fail(409, STILL_RUNNING);
+  /** Starts the agent again on a build that waited: the brief again (a new run remembers nothing), then what happened and what
+   *  the user said. A run still alive there (told to exit at the checkpoint, but lingering) is stopped first, and the new one
+   *  starts when it has ended: the answer is then { resuming: true } and the hold is kept until that start. */
+  async function resume(b, { approved, notes = '', max, more = 0 }) {
+    const eng = await engines(), job = max !== undefined && max !== b.job.cycles.max ? { ...b.job, cycles: { ...b.job.cycles, max } } : b.job;
+    const brief = `${briefText(job, { root, editorRoot: EDITOR_ROOT, jobDir: b.jobDir, engines: eng })}\n\n${resumeText(job, { cycles: b.cycles, stage: b.state.stage }, { approved, notes, pins: unreadPins(b), jobDir: b.jobDir, more })}`;
+    const start = async () => {
+      const now = open(b.id), prev = { job: now.job, state: now.state };
+      if (now.state.state !== 'needs-input') fail(409, 'This build is not waiting for you.');
+      if (job !== b.job) saveJob(now, job);
+      const saved = save(now, { stage: now.state.stage, state: 'working' });   // before the start: the agent's first round must find the build working
+      try { const { runId } = await launch(now, brief, eng); markPinsRead(now); return runId; }
+      catch (e) {
+        if (prev.job !== now.job) saveJob(now, prev.job);
+        if (plainJson(join(now.dir, 'state.json'))?.updatedAt === saved.updatedAt) save(now, prev.state);   // only what this start wrote is undone
+        throw e;
+      }
+    };
+    const old = runOf(b);
+    if (!old) return { ok: true, id: b.id, state: 'working', runId: await start() };
+    superseded.set(old.runId, () => start().catch((e) => { api.log(`build ${b.id}: the agent did not start again: ${e.message}`); api.events.emit('changed', { id: b.id, error: e.message }); }).finally(() => busy.delete(b.id)));
+    api.agents.stop(old.runId);
+    return { keep: true, answer: { ok: true, id: b.id, resuming: true } };
   }
-  /** Approve: a finished build, or one out of cycles with none added, is done; otherwise the agent goes on to the next stage. */
+  const mustWait = (b) => { if (b.state.state !== 'needs-input') fail(409, 'This build is not waiting for you.'); };
+  /** Approve: a finished build, or one out of cycles with none added, is done; otherwise the agent goes on (to the next stage, or
+   *  with more cycles where it was). */
   async function approve(b, { notes, addCycles } = {}) {
     mustWait(b);
     const said = text(notes, 'Notes'), add = addCycles === undefined || addCycles === null || addCycles === 0 ? 0 : addCycles;
@@ -162,9 +205,10 @@ export function activate(api) {
     if (max - b.cycles.length <= 0 || (b.state.final === 'finish' && !add)) {
       if (add) saveJob(b, { ...b.job, cycles: { ...b.job.cycles, max } });
       save(b, { stage: b.state.stage, state: 'done', summary: b.state.summary || `Approved by you after ${b.cycles.length} cycles.` });
-      return { id: b.id, state: 'done' };
+      const r = runOf(b); if (r) api.agents.stop(r.runId);              // one that lingers after its last round is not needed
+      return { ok: true, id: b.id, state: 'done' };
     }
-    return resume(b, { approved: true, notes: said, max });
+    return resume(b, { approved: true, notes: said, max, more: b.state.final ? add : 0 });
   }
 
   api.services.provide('forma', 'status', async () => {
@@ -183,20 +227,26 @@ export function activate(api) {
     const longest = Number(length) > 0 && Number.isFinite(Number(length)) ? Number(length) : null;
     return measure(await engines(), views, { longest });
   });
-  api.services.provide('forma', 'cycle', (input) => cycle(input));
-  api.services.provide('forma', 'finish', async (input) => finish(input));
-  // setup: the default agent follows FOR-AGENTS.md in the model-workflow folder (it clones and builds the engines there), from
-  // a job folder of kind 'setup', with no services granted
-  api.services.provide('forma', 'setup', async () => {
+  api.services.provide('forma', 'cycle', (input, ctx) => cycle(input, ctx));
+  api.services.provide('forma', 'finish', async (input, ctx) => finish(input, ctx));
+
+  // POST /setup (the page only, never an agent's request): the default agent follows FOR-AGENTS.md in the model-workflow folder (it
+  // clones and builds the engines there), from a job folder of kind 'setup', with no services granted; one at a time
+  const setupLive = () => api.agents.running().some((r) => plainJson(join(r.jobDir, 'job.json'))?.kind === 'setup');
+  api.routes.post('/setup', async () => {
+    if (settingUp || setupLive()) fail(409, 'The engines are already being set up: wait for that run to end, or stop it.');
     let words; try { words = readFileSync(join(EDITOR_ROOT, 'FOR-AGENTS.md'), 'utf8'); } catch { fail(400, 'The setup instructions (FOR-AGENTS.md) are not in the workbench folder, so there is nothing to give an agent. Update the workbench, or set up the engines by hand.'); }
-    const workdir = dirname(EDITOR_ROOT), now = new Date();
-    mkdirSync(reviewsDir, { recursive: true });
-    const id = jobId(reviewsDir, 'setup', now), dir = join(reviewsDir, id), tmp = `${dir}.tmp`;
-    try { mkdirSync(tmp); writeSafely(join(tmp, 'job.json'), json({ id, kind: 'setup', createdAt: now.toISOString(), workdir })); writeStatus(tmp, { state: 'working', updatedAt: now.toISOString() }); renameSync(tmp, dir); }
-    catch (e) { rmSync(tmp, { recursive: true, force: true }); throw e; }
-    const brief = `${words}\n\nThe NFGames Workbench started you to do this in ${q(workdir)}. When you have finished, write ${q(join(dir, 'status.json'))} as {"state": "done" or "failed", "summary": "<what was done; what failed and what the user should do>"}, then exit.`;
-    try { const { runId } = await api.agents.launch({ agent: null, jobDir: dir, workdir, addDirs: [dir], grants: [], mcpServers: {}, brief, label: 'Set up the engines' }); return { id, runId }; }
-    catch (e) { rmSync(dir, { recursive: true, force: true }); throw e; }
+    settingUp = true;
+    try {
+      const workdir = dirname(EDITOR_ROOT), now = new Date();
+      mkdirSync(reviewsDir, { recursive: true });
+      const id = jobId(reviewsDir, 'setup', now), dir = join(reviewsDir, id), tmp = `${dir}.tmp`;
+      try { mkdirSync(tmp); writeSafely(join(tmp, 'job.json'), json({ id, kind: 'setup', createdAt: now.toISOString(), workdir })); writeStatus(tmp, { state: 'working', updatedAt: now.toISOString() }); renameSync(tmp, dir); }
+      catch (e) { rmSync(tmp, { recursive: true, force: true }); throw e; }
+      const brief = `${words}\n\nThe NFGames Workbench started you to do this in ${q(workdir)}. When you have finished, write ${q(join(dir, 'status.json'))} as {"state": "done" or "failed", "summary": "<what was done; what failed and what the user should do>"}, then exit.`;
+      try { const { runId } = await api.agents.launch({ agent: null, jobDir: dir, workdir, addDirs: [dir], grants: [], mcpServers: {}, brief, label: 'Set up the engines' }); return { id, runId }; }
+      catch (e) { rmSync(dir, { recursive: true, force: true }); throw e; }
+    } finally { settingUp = false; }
   });
 
   // POST /build { slug, form }: checks the engines, checks the draft's views, makes the build and starts the agent
@@ -205,12 +255,22 @@ export function activate(api) {
     if (!isObj(body.form)) fail(400, 'The form is missing.');
     const form = checkForm({ cycles: api.settings.get('cycles'), checkpoints: api.settings.get('checkpoints'), ...body.form });
     const eng = await engines(), needs = eng.missing.filter((m) => !m.optional);
-    if (needs.length) fail(409, `This step needs: ${needs.map((m) => m.text).join('; ')}.`);
+    if (needs.length) fail(409, `Building in Forma needs: ${needs.map((m) => m.text).join('; ')}.`);
     let views = null; try { views = checkedDir(root, ['.nfgames', 'drafts', body.slug, 'views'], false); } catch { /* createBuild refuses it */ }
-    const made = createBuild(project, { draft: body.slug, form, measure: views ? await measure(eng, views, { longest: form.length }) : null, engines: eng, log: (line) => api.log(line) });
+    const checked = views ? await measure(eng, views, { longest: form.length }) : null;
+    // from here to the save nothing waits, so two builds cannot both pass this check: one open build per model folder
+    const target = targetFolder(root, body.slug);
+    if (buildIds().some((id) => { try { const o = open(id); return isOpen(o) && o.job.model.dir === target.dir; } catch { return false; } })) fail(409, 'This model is already being built: open its build.');
+    const made = createBuild(project, { draft: body.slug, form, measure: checked, engines: eng, log: (line) => api.log(line) });
     const b = open(made.id);
-    try { save(b, { stage: STAGES[0], state: 'working' }, []); const { runId } = await launch(b, b.job.brief, eng); return { id: b.id, runId }; }
-    catch (e) { rmSync(b.jobDir, { recursive: true, force: true }); rmSync(b.dir, { recursive: true, force: true }); throw e; }   // not started: no build waits for nobody
+    try {
+      // the cycle folders an earlier build of this model left are kept: this build's are numbered after the highest
+      let names = []; try { names = readdirSync(join(root, ...b.job.model.dir.split('/'), `${b.job.model.slug}.cycles`)); } catch { /* none yet */ }
+      const offset = Math.max(0, ...names.filter((x) => /^\d+$/.test(x)).map(Number));
+      if (offset) saveJob(b, { ...b.job, cycles: { ...b.job.cycles, offset } });
+      save(b, { stage: STAGES[0], state: 'working' }, []);
+      const { runId } = await launch(b, b.job.brief, eng); return { id: b.id, runId };
+    } catch (e) { rmSync(b.jobDir, { recursive: true, force: true }); rmSync(b.dir, { recursive: true, force: true }); throw e; }   // not started: no build waits for nobody
   });
   api.routes.get('/builds', () => buildIds().flatMap((id) => { let b; try { b = open(id); } catch { return []; }
     const scored = b.cycles.filter((c) => isObj(c) && typeof c.mean === 'number').at(-1);
@@ -219,37 +279,38 @@ export function activate(api) {
     const b = open(String(query.id ?? '')), s = b.state;
     return { job: b.job, status: { state: s.state, stage: s.stage, question: s.question ?? null, summary: s.summary ?? null, cycles: b.cycles, updatedAt: s.updatedAt ?? null }, running: !!runOf(b), max: b.job.cycles.max, left: left(b) };
   });
-  api.routes.post('/build/approve', async ({ body = {} }) => approve(open(body.id), { notes: body.notes, addCycles: body.addCycles }));
-  api.routes.post('/build/send-back', async ({ body = {} }) => {
-    const b = open(body.id); mustWait(b);
+  api.routes.post('/build/approve', ({ body = {} }) => changing(body.id, (b) => approve(b, { notes: body.notes, addCycles: body.addCycles })));
+  api.routes.post('/build/send-back', ({ body = {} }) => changing(body.id, (b) => {
+    mustWait(b);
     const notes = text(body.notes, 'Notes');
     if (left(b) <= 0) fail(409, 'No cycles are left: add cycles first, or approve to finish.');
     return resume(b, { approved: false, notes });
-  });
+  }));
   // POST /build/settings { id, checkpoints?, max? }: both copies of the job; checkpoints switched off while the build waits approves it
-  api.routes.post('/build/settings', async ({ body = {} }) => {
-    const b = open(body.id), { checkpoints, max } = body;
+  api.routes.post('/build/settings', ({ body = {} }) => changing(body.id, async (b) => {
+    const { checkpoints, max } = body;
+    if (!isOpen(b)) fail(409, ENDED);
     if (checkpoints !== undefined && typeof checkpoints !== 'boolean') fail(400, 'Stop at checkpoints must be on or off.');
     if (max !== undefined && (!Number.isInteger(max) || max < 1 || max > 60)) fail(400, 'Cycles must be between 1 and 60.');
     if (max !== undefined && max < b.cycles.length) fail(400, `Cycles cannot be fewer than the ${b.cycles.length} already used.`);
     const off = checkpoints === false && b.job.checkpoints === true && b.state.state === 'needs-input';
-    if (off && runOf(b)) fail(409, STILL_RUNNING);
     saveJob(b, { ...b.job, ...(checkpoints !== undefined ? { checkpoints } : {}), ...(max !== undefined ? { cycles: { ...b.job.cycles, max } } : {}) });
     api.events.emit('changed', { id: b.id, state: b.state.state });
-    return off ? { job: b.job, ...(await approve(b, {})) } : { id: b.id, job: b.job, state: b.state.state };
-  });
+    if (!off) return { ok: true, id: b.id, job: b.job, state: b.state.state };
+    const r = await approve(b, {});
+    return r?.keep ? { keep: true, answer: { ...r.answer, job: b.job } } : { ...r, job: b.job };
+  }));
   // POST /build/stop { id }: the round in flight is stopped, the agent with it, and the build fails
-  api.routes.post('/build/stop', ({ body = {} }) => {
-    const b = open(body.id);
-    if (!['working', 'needs-input'].includes(b.state.state)) fail(409, 'the build has ended');
+  api.routes.post('/build/stop', ({ body = {} }) => changing(body.id, (b) => {
+    if (!isOpen(b)) fail(409, ENDED);
     inFlight.get(b.id)?.abort('stopped by the user');
     const r = runOf(b); if (r) api.agents.stop(r.runId);
     save(b, { stage: b.state.stage, state: 'failed', summary: 'Stopped by you.' });
-    return { id: b.id, state: 'failed' };
-  });
+    return { ok: true, id: b.id, state: 'failed' };
+  }));
   // GET /build/file ?id=&path=: a PNG or a .forma under the build's <slug>.cycles/ or <slug>.refs/, by its path from the project; no link anywhere on the way
   api.routes.get('/build/file', ({ query }) => {
-    const b = open(String(query.id ?? '')), path = String(query.path ?? ''), m = b.job.model, notHere = () => fail(404, 'not here');
+    const b = open(String(query.id ?? '')), path = String(query.path ?? ''), m = b.job.model, notHere = () => fail(404, 'Not here.');
     const base = [`${m.dir}/${m.slug}.cycles/`, `${m.dir}/${m.slug}.refs/`].find((p) => path.startsWith(p));
     if (!base || !/\.(png|forma)$/i.test(path)) notHere();
     const rest = path.slice(base.length).split('/');
@@ -259,8 +320,11 @@ export function activate(api) {
     return api.routes.file(path);
   });
 
-  // A run that ends while its build works (it exited, was idle, or the workbench closed) leaves the build failed; a round still running stops.
-  api.agents.onExit(({ jobDir, ...end }) => {
+  // A run that ends while its build works (it exited, was idle, or the workbench closed) leaves the build failed; a round still
+  // running stops. A run the user replaced (approve or send back while it lingered) is not a failure: its successor starts.
+  api.agents.onExit(({ runId, jobDir, ...end }) => {
+    const next = superseded.get(runId);
+    if (next) { superseded.delete(runId); next(); return; }
     if (!sameDir(dirname(jobDir), reviewsDir)) return;
     let b; try { b = open(basename(jobDir)); } catch { return; }
     if (b.state.state !== 'working') return;
