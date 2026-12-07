@@ -30,10 +30,11 @@ export function readableText(parse, raw) {
 // parse(line) → string | null: the readable words of one line of its output (agent.log keeps the raw lines).
 export const ADAPTERS = {
   // Not confined: its Bash tool is unrestricted and can write anywhere (only codex's sandbox holds writes to the work folder).
+  // Its Bash tool gets 10 minutes by default and at most (Claude's own default is 2): a build round waits on the workbench that long.
   claude: { id: 'claude', label: 'Claude Code', program: 'claude', confined: false, versionArgs: ['--version'],
     command: ({ addDirs, mcpServers, jobDir }) => { const mcp = join(jobDir, 'mcp.json');
       return { args: ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--allowedTools', TOOLS, '--mcp-config', mcp, '--strict-mcp-config', ...addDirs.flatMap((d) => ['--add-dir', d])],
-        stdin: 'brief', files: { [mcp]: json({ mcpServers }) } }; },
+        stdin: 'brief', files: { [mcp]: json({ mcpServers }) }, env: { BASH_DEFAULT_TIMEOUT_MS: '600000', BASH_MAX_TIMEOUT_MS: '600000' } }; },
     // the text of assistant messages, and the final result
     parse: words((o) => (o.type === 'assistant' ? texts(o.message && o.message.content) : o.type === 'result' ? o.result : null)) },
   // Gemini cannot confine its writes. Its MCP servers go in a settings file of the job folder that it reads as its system

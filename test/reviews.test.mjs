@@ -102,6 +102,16 @@ describe('review jobs', () => {
     const later = new Date(Date.now() + 60000); utimesSync(join(copy.root, 'models', MODEL), later, later);
     assert.equal(listReviews(project).find((j) => j.id === a).modelChanged, true);
   });
+  it('builds and setup runs are not review jobs: the list leaves them out', () => {
+    const before = listReviews(project).map((j) => j.id), made = [['2026-12-07T000000-a-build', 'forma-build'], ['2026-12-07T000001-setup', 'setup']];
+    for (const [id, kind] of made) {
+      mkdirSync(join(inbox, id), { recursive: true });
+      writeFileSync(join(inbox, id, 'job.json'), JSON.stringify({ id, kind, createdAt: '2026-12-07T00:00:00.000Z' }));
+      writeFileSync(join(inbox, id, 'status.json'), JSON.stringify({ state: 'working' }));
+    }
+    try { assert.ok(before.length > 0); assert.deepEqual(listReviews(project).map((j) => j.id), before); assert.deepEqual(listReviews(project, { limit: 1 }).map((j) => j.id), before.slice(0, 1)); }
+    finally { for (const [id] of made) rmSync(join(inbox, id), { recursive: true, force: true }); }
+  });
   it('the watcher sees each waiting job once, oldest first, never a .tmp one', () => {
     const seen = new Set();
     mkdirSync(join(inbox, '2099-01-01T000000-half.tmp'));

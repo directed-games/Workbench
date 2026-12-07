@@ -3,7 +3,8 @@
   "name": "Build in Forma",
   "version": "1.0.0",
   "engines": { "nfgames": "^1.2.0" },
-  "touches": { "files": ["models/**", ".review/**", ".nfgames/drafts/**"], "commands": ["forma", "forma-ref", "jolteon", "python", "python3", "py"] },
+  "server": "server.mjs",
+  "touches": { "files": ["models/**", ".review/**", ".nfgames/drafts/**", ".nfgames/builds/**"], "commands": ["forma", "forma-ref", "jolteon", "python", "python3", "py"] },
   "contributes": {
     "settings": {
       "workflowDir": { "type": "string", "default": "", "title": "The model-workflow folder (empty: found beside the workbench)" },
@@ -19,6 +20,7 @@
       "actions": [
         { "id": "status", "title": "Check the engines", "cost": { "estimate": 0 } },
         { "id": "cycle", "title": "Run a build cycle", "cost": { "estimate": 0 } },
+        { "id": "finish", "title": "Finish a build", "cost": { "estimate": 0 } },
         { "id": "measure", "title": "Measure a model against its references", "cost": { "estimate": 0 } },
         { "id": "setup", "title": "Set up the engines", "cost": { "estimate": 0 } }
       ]

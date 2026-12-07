@@ -168,9 +168,12 @@ const jobDirs = (reviewsDir) => (existsSync(reviewsDir)
   ? readdirSync(reviewsDir, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.endsWith('.tmp') && !e.name.startsWith('.') && existsSync(join(reviewsDir, e.name, 'job.json'))).map((e) => e.name).sort().reverse()
   : []);
 
+/** Jobs that live in the reviews folder but are not review jobs: a Forma build and an engine setup run have their own pages. */
+const NOT_REVIEWS = ['forma-build', 'setup'];
 /** The jobs for the page, newest first: what was asked, and how far a session has got. `staleRun(dir)` names an agent from before a restart ({ pid }), or null. */
 export function listReviews(project, { limit = 50, staleRun = () => null } = {}) {
-  return jobDirs(project.reviewsDir).slice(0, limit).map((id) => {
+  const isReview = (id) => !NOT_REVIEWS.includes(readJsonOr(join(project.reviewsDir, id, 'job.json'), null)?.kind);
+  return jobDirs(project.reviewsDir).filter(isReview).slice(0, limit).map((id) => {
     const dir = join(project.reviewsDir, id), job = readJsonOr(join(dir, 'job.json'), null);
     if (!job) return { id, state: 'unknown', summary: 'job.json cannot be read', pins: 0, changedFiles: [], modelChanged: false };
     const hasStatus = existsSync(join(dir, 'status.json')), status = hasStatus ? readJsonOr(join(dir, 'status.json'), null) : null;

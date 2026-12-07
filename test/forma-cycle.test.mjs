@@ -33,8 +33,9 @@ const refs = a[1], out = at('--out');
 if (!fs.readdirSync(refs).some((f) => /^(front|back|left|right|top|bottom)\\.png$/.test(f))) { process.stderr.write('ERR: no reference views in ' + refs + ': expected front.png, back.png, left.png, right.png, top.png or bottom.png, or a refs.json\\n'); process.exit(2); }
 fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(out, 'sheet.png'), 'png');
 const at1 = (share, lo, hi) => ({ share, axes: ['x', 'z'], lo, hi });
+const said = fs.existsSync(path.join(refs, 'front.png')) ? Number(fs.readFileSync(path.join(refs, 'front.png'), 'utf8')) : NaN;   // a number in front.png is the front score it gets
 process.stdout.write(JSON.stringify({ views: [
-  { name: 'front', iou: 0.8, missing: 0.1, extra: 0.1, missing_at: [at1(0.1, [-1, 0.5], [0.5, 1.5]), at1(0.02, [0, 0], [1, 1])], extra_at: [at1(0.05, [0.6, 1.4], [1, 1.5])], hint: null },
+  { name: 'front', iou: Number.isFinite(said) ? said : 0.8, missing: 0.1, extra: 0.1, missing_at: [at1(0.1, [-1, 0.5], [0.5, 1.5]), at1(0.02, [0, 0], [1, 1])], extra_at: [at1(0.05, [0.6, 1.4], [1, 1.5])], hint: null },
   { name: 'top', iou: 0.6, missing: 0.3, extra: 0, missing_at: [at1(0.3, [-1, -2], [1, 2]), ...Array.from({ length: 12 }, (_, i) => at1(0.001 * (i + 1), [0, 0], [1, 1]))], extra_at: [], hint: null }],
   mean_iou: 0.7, min_iou: 0.6, sheet: out + '/sheet.png' }));
 `;
@@ -100,6 +101,21 @@ describe('a forma build cycle', () => {
     assert.equal(r.built, true); assert.deepEqual(r.scores, {}); assert.equal(r.mean, null); assert.deepEqual(r.places, []);
     assert.equal(r.note, 'no front/back/left/right/top/bottom references to score'); assert.equal(r.sheet, null);
     assert.ok(r.renders.length > 0); assert.ok(calls().every((c) => c[0] !== 'forma-ref'));
+  });
+
+  it('with refsDir, the cycle scores against that folder: references changed in the model folder change nothing', async () => {
+    const m = model(), own = join(top, 'own refs'); mkdirSync(own); writeFileSync(join(own, 'front.png'), '0.8');
+    const first = await runCycle({ engines, root, model: m, n: 1, stage: 'blockout', refsDir: own, log: () => {} });
+    writeFileSync(join(root, m.dir, 'ship.refs', 'front.png'), '0.99');                              // the agent "improves" its copy
+    const second = await runCycle({ engines, root, model: m, n: 2, stage: 'blockout', refsDir: own, log: () => {} });
+    assert.equal(first.scores.front, 0.8); assert.deepEqual(second.scores, first.scores); assert.equal(second.mean, first.mean);
+    assert.ok(calls().filter((c) => c[0] === 'forma-ref').every((c) => c[2] === own), 'forma-ref compared against the given folder');
+    // without it, the model folder's copy is what is scored (as before)
+    assert.equal((await runCycle({ engines, root, model: m, n: 3, stage: 'blockout', log: () => {} })).scores.front, 0.99);
+    // a refsDir with no views is answered as no references, whatever the model folder holds
+    const empty = join(top, 'empty'); mkdirSync(empty);
+    const none = await runCycle({ engines, root, model: m, n: 4, stage: 'blockout', refsDir: empty, log: () => {} });
+    assert.deepEqual(none.scores, {}); assert.equal(none.note, 'no front/back/left/right/top/bottom references to score');
   });
 
   it('paths with spaces', async () => {

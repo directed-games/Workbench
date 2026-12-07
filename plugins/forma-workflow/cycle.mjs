@@ -76,10 +76,11 @@ const filesOf = (d) => (existsSync(d) ? readdirSync(d, { withFileTypes: true }).
  * built, scored and rendered in a private temporary folder, and only then moved into <slug>.cycles/<n>/ (made fresh) and over
  * <slug>.glb, after every folder on the way is checked not to be a link. The record lists what this cycle made.
  * `signal` stops it: the running program's tree is killed, nothing is recorded and the old .glb stays. `onRecord(record)` gets the record once it is written.
+ * `refsDir` is the folder scored against (default <model>/<slug>.refs): a build passes the workbench's own copy, which no agent can change.
  */
-export function cycleSteps({ engines, root, model: { dir, slug }, n, stage, note = '', signal }, onRecord = () => {}) {
+export function cycleSteps({ engines, root, model: { dir, slug }, n, stage, note = '', signal, refsDir = null }, onRecord = () => {}) {
   const parts = dir.split('/').filter(Boolean), cycle = [...parts, `${slug}.cycles`, String(n)].join('/'), started = Date.now();
-  const script = join(root, ...parts, `${slug}.forma`), refs = join(root, ...parts, `${slug}.refs`);
+  const script = join(root, ...parts, `${slug}.forma`), refs = refsDir || join(root, ...parts, `${slug}.refs`);
   const st = { priv: null, built: false, error: null, scores: {}, mean: null, places: [], notes: [], renders: [], sheet: null, bytes: null };
   if (typeof note === 'string' && note) st.notes.push(note);
   const cleanup = () => { if (st.priv) { try { rmSync(st.priv, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* the temporary folder is the system's to clear */ } st.priv = null; } };

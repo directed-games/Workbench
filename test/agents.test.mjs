@@ -15,6 +15,9 @@ test('claude adapter passes the brief on stdin and the MCP config as a file', ()
   assert.equal(c.args[c.args.indexOf('--add-dir') + 1], 'D 1');   // a path with a space is one argument
   assert.ok(c.args.includes('--strict-mcp-config')); assert.equal(ADAPTERS.claude.confined, false);   // its Bash tool can write anywhere
 });
+test('claude adapter gives its Bash tool 10 minutes by default and at most (a build round can take minutes)', () => {
+  assert.deepEqual(ADAPTERS.claude.command(run()).env, { BASH_DEFAULT_TIMEOUT_MS: '600000', BASH_MAX_TIMEOUT_MS: '600000' });
+});
 test('gemini adapter puts the MCP servers in a settings file of the job folder, read as its system settings, and is not confined', () => {
   const c = ADAPTERS.gemini.command(run({ addDirs: ['D1', 'D2'] }));
   assert.equal(c.stdin, 'brief'); assert.equal(ADAPTERS.gemini.confined, false);
