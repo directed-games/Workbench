@@ -97,7 +97,7 @@ describe('the model viewer over HTTP', () => {
     assert.equal((await ask('/models/cruiser.refs/concept.png')).status, 404);   // only through the route: no file of the project is served by its path
   });
   it('takes a review from this page only, and lists it', async () => {
-    const job = { model: 'cruiser.glb', workflow: 'auto', note: 'check the nose', pins: [{ note: 'x', position: [0, 0, 0], normal: [0, 1, 0], camera: { position: [1, 1, 1], target: [0, 0, 0], fov: 50 }, screenshot: JPEG_SIG }] };
+    const job = { model: 'cruiser.glb', workflow: 'auto', agent: 'none', note: 'check the nose', pins: [{ note: 'x', position: [0, 0, 0], normal: [0, 1, 0], camera: { position: [1, 1, 1], target: [0, 0, 0], fov: 50 }, screenshot: JPEG_SIG }] };
     assert.equal((await post('/api/review', job, { 'Content-Type': 'text/plain', Origin: origin })).status, 403);
     const r = await post('/api/review', job);
     assert.equal(r.status, 200);
@@ -107,7 +107,7 @@ describe('the model viewer over HTTP', () => {
     assert.equal((await post('/api/review', { ...job, workflow: 'comfyui' })).status, 400);
   });
   it('a review may be bigger than 2 MB, but not than 24 MB; other routes keep 2 MB', async () => {
-    const big = (mb) => ({ model: 'cruiser.glb', workflow: 'auto', note: 'x', padding: 'y'.repeat(mb * 1024 * 1024) });
+    const big = (mb) => ({ model: 'cruiser.glb', workflow: 'auto', agent: 'none', note: 'x', padding: 'y'.repeat(mb * 1024 * 1024) });
     assert.equal((await post('/api/review', big(3))).status, 200);
     assert.equal((await post('/api/review', big(25))).status, 413);
     assert.equal((await post('/api/save', { padding: 'y'.repeat(3 * 1024 * 1024) })).status, 413);

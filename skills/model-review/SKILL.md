@@ -6,8 +6,14 @@ description: Use when the user says "watch the review inbox", or when a "NEW JOB
 # Model review jobs
 
 The NFGames map editor's model viewer (`http://127.0.0.1:<port>/viewer`) writes a **job** when the user pins
-problems on a model and presses **Send to Claude**. A job is a folder in the game project's review folder
-(`.review/`, unless the config's `reviews` says otherwise).
+problems on a model and presses **Send to agent**. The workbench then starts the chosen agent on the job, with this
+skill in its brief; only a job sent to "a session I started myself" waits for a watcher. A job is a folder in the game
+project's review folder (`.review/`, unless the config's `reviews` says otherwise).
+
+When the workbench started you, the job is the one named in your brief: handle only that one (skip Watching), write
+`status.json` as below and exit. If you need the user's decision, write `needs-input` with `question`, then exit: the
+user answers in the viewer and the workbench starts you again with `answer.json` in the job folder and the answer in
+your brief.
 
 ## Watching
 

@@ -544,7 +544,7 @@ start; `?model=<path>` opens one model, and says so when the project has no such
 models (`.glb` and `.fbx`), lets you inspect geometry, materials and animations, and sends what is wrong with them to a
 Claude Code session. Open a model, drop **pins** on the spots that
 need fixing, write a note on each (drop or paste up to four reference images onto a pin), choose a **workflow**
-and press **Send to Claude**. The job lands in an inbox folder; a Claude Code session watching it fixes the model
+and press **Send to agent**. The job lands in an inbox folder; a Claude Code session watching it fixes the model
 and reports back, and the job list on the page shows its state.
 
 ### What the viewer lists
@@ -617,7 +617,7 @@ Nothing is fetched at any other time, and no CDN is used.
 | **Grid** | a floor grid scaled to the model; the same switch as the map's grids (**⌘G**) |
 | **Stats** / **Materials** | toggle the floating model stats panel or the material slot inspector (recolour and isolate slots) |
 | **Space** | play or pause the active animation clip (when the model has animations) |
-| **Send to Claude** | writes the job; pins and notes are kept as a draft in the browser until then |
+| **Send to agent** | writes the job and starts the chosen agent on it (or leaves it for a session you started yourself); pins and notes are kept as a draft in the browser until then |
 
 **Workflows.** **Auto**: Claude decides how to fix it (the project's build script when there is one, else Blender,
 else the GLB). **Blender**: fix the model's source (its build script, or a `.blend` beside it) with Blender scripts, re-export the GLB.
@@ -882,7 +882,7 @@ edits their settings. The map editor and the model viewer are always its tabs (f
 they are rebuilt as plugins): opening `/map` or `/viewer` in a browser goes to `/?view=map` or `/?view=viewer`, and
 only `?alone` (or a frame) gets the bare page. The side panel follows the view shown: the map editor's left column
 (the palette, Show, Legend, Keys) or the viewer's model list. The Inspector follows it too: the map's Apply box and
-selection, or the viewer's review (pins, note, workflow, **Send to Claude**); the viewer's review jobs are the bottom
+selection, or the viewer's review (pins, note, workflow, **Send to agent**); the viewer's review jobs are the bottom
 panel's **Reviews** tab. The bottom panel rests as a one-line strip of its tabs, with the number of problems and a
 ● on Jobs while one runs: a tab opens it, the same tab or **⌘J** closes it, and it never opens by itself. The side
 panel and the Inspector hide from the bar or with **⌘B** and **⌘I**, and their inner edges drag to set their widths

@@ -175,7 +175,8 @@ h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: v
   <h2>Note</h2><textarea id="note" placeholder="What is wrong overall (optional)"></textarea>
   <h2>Workflow</h2><select id="workflow"></select>
   <p id="warn" class="bad"></p>
-  <p><button class="primary" id="send" disabled>Send to Claude</button> <span id="sendState" class="dim"></span></p>
+  <p><label>Agent <select id="agentPick" title="The agent the workbench starts on the job"></select></label> <span id="agentNote" class="dim"></span></p>
+  <p><button class="primary" id="send" disabled>Send to agent</button> <span id="sendState" class="dim"></span></p>
   <h2 id="jobsHead">Jobs</h2><div id="jobs" class="dim">none yet</div>
 </aside>
 <div id="zoom"><img alt="reference image"></div>
@@ -1175,20 +1176,29 @@ for (const id of ['mTarget', 'mRounds', 'mPlateau', 'mScore']) $(id).oninput = (
 $('improve').onclick = () => send({ match: true });
 
 // ---- send, and the jobs
+// the agents a job can go to: the ready ones, the default first, then a session the user started themselves
+let agentList = [];
+async function loadAgents() {
+  try { agentList = (await api('/api/agents')).agents.filter((a) => a.ready).sort((a, b) => b.isDefault - a.isDefault); } catch { /* keep the list as it was */ }
+  const pick = $('agentPick'), was = pick.value;
+  pick.replaceChildren(...agentList.map((a) => el('option', { value: a.id, textContent: a.label || a.id })), el('option', { value: 'none', textContent: 'A session I started myself' }));
+  if ([...pick.options].some((o) => o.value === was)) pick.value = was;
+  $('agentNote').textContent = agentList.length ? '' : 'No agent is ready: open Agents to connect one.';
+}
 function updateSend() { $('send').disabled = !model || (!draft.pins.length && !draft.note.trim()); }
 async function send({ match = false } = {}) {
   const btn = $(match ? 'improve' : 'send'), said = $(match ? 'improveState' : 'sendState'); btn.disabled = true; said.textContent = 'sending…';
-  const job = { model: modelPath, note: draft.note, workflow: $('workflow').value, overview: screenshot(), ...(match ? { match: loopSettings() } : {}),
+  const job = { model: modelPath, note: draft.note, workflow: $('workflow').value, overview: screenshot(), agent: $('agentPick').value || 'none', ...(match ? { match: loopSettings() } : {}),
     pins: draft.pins.map((p) => ({ note: p.note, position: p.position, normal: p.normal, mesh: p.mesh, material: p.material, uv: p.uv, camera: p.camera, screenshot: p.screenshot, refs: p.refs })) };
   const size = JSON.stringify(job).length;
   if (size > 23.5 * MB) { said.textContent = `too big (${(size / MB).toFixed(1)} MB of 24): remove some reference images`; btn.disabled = false; return; }
   try {
-    const { id } = await post('/api/review', job);
+    const { id, runId } = await post('/api/review', job);
     sent.set(id, { model: modelPath, positions: draft.pins.map((p) => p.position) });
     await clearDraft(modelPath);
     draft = { note: '', workflow: job.workflow, pins: [] }; $('note').value = '';
     rebuildMarkers(); drawPins(); updateSend();
-    said.textContent = `sent: ${id}`; pollJobs(); drawMatch();
+    said.textContent = runId ? `sent: ${id}, the agent has started` : `sent: ${id}`; pollJobs(); drawMatch();
   } catch (e) { said.textContent = ''; say(`not sent (your pins are kept): ${e.message}`, 'bad'); btn.disabled = false; updateSend(); drawMatch(); }
 }
 async function pollJobs() {
@@ -1201,9 +1211,13 @@ async function pollJobs() {
   pollTimer = setTimeout(pollJobs, 3000);
 }
 const STOPS = { 'target-reached': 'Target reached', 'out-of-rounds': 'Out of rounds', plateau: 'Stopped: no longer improving', 'held-back': 'Held back by inconsistent references' };
+// the page redraws the jobs every few seconds: not while the user is typing an answer in one
+const typingAnswer = () => document.activeElement && document.activeElement.closest && document.activeElement.closest('#jobs textarea');
+const answers = new Map();
 function drawJobs(reviews) {
-  const queued = reviews.filter((j) => j.state === 'queued'), oldest = queued.length ? Math.min(...queued.map((j) => Date.parse(j.createdAt))) : null;
-  $('warn').textContent = oldest && Date.now() - oldest > 120000 ? 'No Claude session seems to be watching. In your terminal, say "watch the review inbox". Jobs stay queued until then.' : '';
+  if (typingAnswer()) return;
+  const queued = reviews.filter((j) => j.state === 'queued' && j.agent === 'none'), oldest = queued.length ? Math.min(...queued.map((j) => Date.parse(j.createdAt))) : null;
+  $('warn').textContent = oldest && Date.now() - oldest > 120000 ? 'No session seems to be watching. In your terminal, say "watch the review inbox". Jobs stay queued until then.' : '';
   const box = $('jobs');
   if (!reviews.length) { box.className = 'dim'; box.textContent = 'none yet'; return; }
   box.className = '';
@@ -1216,6 +1230,11 @@ function drawJobs(reviews) {
     }
     if (j.summary) kids.push(el('div', { textContent: j.summary }));
     if (j.question) kids.push(el('div', { className: 'bad', textContent: `Question: ${j.question}` }));
+    if (j.state === 'needs-input') {
+      const ans = el('textarea', { placeholder: 'Your answer', value: answers.get(j.id) || '', oninput: () => answers.set(j.id, ans.value) }), btn = el('button', { textContent: 'Answer', className: 'primary' });
+      btn.onclick = async () => { if (!ans.value.trim()) return; btn.disabled = true; try { await post('/api/review/answer', { id: j.id, answer: ans.value, agent: $('agentPick').value && $('agentPick').value !== 'none' ? $('agentPick').value : undefined }); answers.delete(j.id); pollJobs(); } catch (e) { say(`not sent: ${e.message}`, 'bad'); btn.disabled = false; } };
+      kids.push(el('div', {}, ans, btn));
+    }
     if (j.state === 'done' && j.modelChanged && j.model === modelPath) kids.push(el('button', { textContent: 'Reload model', onclick: async () => { await listModels(); const m = models.find((x) => x.path === j.model); if (m) { await openModel(m, { keepCamera: true }); } } }));
     return el('div', { className: 'job', title: j.id }, ...kids);
   }));
@@ -1241,7 +1260,7 @@ const want = new URLSearchParams(location.search).get('model'), ends = want ? mo
 const first = want && (models.find((x) => x.path === want) || models.find((x) => x.path === `${info.modelsFolder}/${want}`) || (ends.length === 1 ? ends[0] : null));
 if (want && !first) say(`no such model: ${want}${ends.length > 1 ? ` (${ends.length} models end with it)` : ''}. Pick one on the left.`, 'bad');
 if (first && T) await openModel(first);
-pollJobs();
+loadAgents(); window.addEventListener('focus', loadAgents); pollJobs();
 window.__viewer = {
   get ready() { return !!T; },
   get modelPath() { return modelPath; },

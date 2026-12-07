@@ -10,8 +10,8 @@
 // API, no other file. Child processes are started with a fixed list of arguments from the project's config (and a
 // checked map name): nothing from a request reaches a shell.
 import { createServer } from 'node:http';
-import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
-import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { CONFIG_NAME, EDITOR_ROOT, loadProject } from './project.mjs';
 import { plantEditing } from './plan.mjs';
 import { view3d } from './view3d.mjs';
@@ -19,7 +19,8 @@ import { checkFit, checkPlants } from './check.mjs';
 import { createJobs } from './jobs.mjs';
 import { listRefs, resolveRef } from './models.mjs';
 import { readMaterialLibrary, resolveMaterialFile } from './materials.mjs';
-import { createReview, listReviews, publicWorkflows, LIMITS } from './reviews.mjs';
+import { briefFor, createReview, failUnfinished, isInside, listReviews, publicWorkflows, reconcileRuns, stoppedSummary, LIMITS } from './reviews.mjs';
+import { writeStatus } from './matchloop.mjs';
 import { LOOP, createMatcher } from './match.mjs';
 import { installThree, vendorBase, vendorFile, vendorState } from './vendor.mjs';
 import { HOME, addRecent, browse, configTrust, insideHome, recentProjects, trustConfig } from './home.mjs';
@@ -114,6 +115,24 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
   // the last 20 finished runs (runId -> jobDir), so the Agent tab can read a log after the run ended
   const finished = new Map();
   agents.onExit(({ runId, jobDir }) => { finished.set(runId, jobDir); while (finished.size > 20) finished.delete(finished.keys().next().value); });
+  // A run in a review job's folder that ended before the job said it was finished leaves the job failed (the project current now; a folder since removed is skipped).
+  agents.onExit(({ jobDir, reason, lastLines }) => { try { if (isInside(jobDir, project.reviewsDir) && existsSync(jobDir)) failUnfinished(jobDir, stoppedSummary(reason, lastLines)); } catch { /* the job folder is gone or unwritable: nothing to mark */ } });
+  const reconcile = () => { try { reconcileRuns(project.reviewsDir); } catch { /* no reviews folder */ } };
+  reconcile();
+  /** The agent a review starts: an id, null for the default, 'none' for a session the user started. Returns the id to launch, or null for 'none'. Throws 400 (bad value), 409 (nobody ready). */
+  async function pickAgent(want) {
+    if (want === 'none') return null;
+    if (want !== undefined && want !== null && (typeof want !== 'string' || !want)) throw Object.assign(new Error('agent: an agent id, null for the default, or "none"'), { code: 400 });
+    const rows = await agents.list(), row = want ? rows.find((r) => r.id === want) : rows.find((r) => r.isDefault && r.ready) ?? rows.find((r) => r.ready);
+    if (want && !row) throw Object.assign(new Error(`unknown agent '${want}'`), { code: 400 });
+    if (!row || !row.ready) throw Object.assign(new Error('No agent is ready: open Agents to connect one.'), { code: 409 });
+    return row.id;
+  }
+  /** Starts `agent` on job `id`: in the model's folder, with the job folder and this editor's folder (bin/match.mjs) added, and no service grants. */
+  async function startJob(agent, id, brief) {
+    const dir = join(project.reviewsDir, id), job = JSON.parse(readFileSync(join(dir, 'job.json'), 'utf8')), asset = project.resolveAsset(job.model && job.model.path);
+    return agents.launch({ agent, jobDir: dir, workdir: asset ? dirname(asset.file) : project.root, addDirs: [dir, editorRoot], brief, grants: [], label: `review ${id}` });
+  }
   let services;
   const makePlugins = () => createPluginManager({ ...dirs, stateDir, project, jobs, events, providers, agents, services: () => services, port, fetchImpl, log: (...a) => console.error('plugins:', ...a) });
   let plugins = makePlugins();
@@ -141,7 +160,7 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
       try { next = await loadProject({ root: dir }); } catch (e) { throw Object.assign(new Error(e.message), { code: 400 }); }
       await plugins.close();
       matcher.stop();
-      project = next; jobs = createJobs(project, { dryRun }); matcher = createMatcher(project); project.ctx.dryRun = dryRun; startMap = null;
+      project = next; jobs = createJobs(project, { dryRun }); matcher = createMatcher(project); project.ctx.dryRun = dryRun; startMap = null; reconcile();
       plugins = makePlugins(); await plugins.fire('onStartup', 'onProject'); events.emit('project/changed', { root: dir });
       requests.stop(); requests = requestLoop();
       addRecent(stateDir, dir);
@@ -278,7 +297,35 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
         return sendFile(file, 'image/png', null, 'no such picture');
       }
       if (req.method === 'POST' && path === '/api/match/settings') { const b = await body(); try { return send(200, matcher.saveSettings(b)); } catch (e) { return send(e.code === 400 ? 400 : 500, { error: e.message }); } }
-      if (req.method === 'POST' && path === '/api/review') { const job = await body(LIMITS.body); try { return send(200, createReview(project, job, { matcher })); } catch (e) { return send(e.code === 400 ? 400 : 500, { error: e.message }); } }
+      if (req.method === 'POST' && path === '/api/review') {
+        const job = await body(LIMITS.body);
+        try {
+          const agent = await pickAgent(job && typeof job === 'object' ? job.agent : undefined), { id } = createReview(project, job, { matcher, agent: agent ?? 'none' });
+          if (!agent) return send(200, { id, runId: null });
+          try { return send(200, { id, runId: (await startJob(agent, id, briefFor(project, id))).runId }); }
+          catch (e) { rmSync(join(project.reviewsDir, id), { recursive: true, force: true }); throw e; }   // not started: the job is not left waiting for nobody
+        } catch (e) { return send([400, 409].includes(e.code) ? e.code : 500, { error: e.message }); }
+      }
+      if (req.method === 'POST' && path === '/api/review/answer') {
+        const b = (await body()) || {}, id = b.id, dir = typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) ? join(project.reviewsDir, id) : null;
+        try {
+          if (!dir) throw Object.assign(new Error('not a job id'), { code: 400 });
+          if (typeof b.answer !== 'string' || !b.answer.trim() || b.answer.length > LIMITS.note) throw Object.assign(new Error(`answer: text of 1 to ${LIMITS.note} characters`), { code: 400 });
+          if (!existsSync(join(dir, 'job.json'))) throw Object.assign(new Error(`no such job: ${id}`), { code: 404 });
+          const agent = await pickAgent(b.agent); if (!agent) throw Object.assign(new Error('an answer needs an agent to carry it on'), { code: 400 });
+          const prev = existsSync(join(dir, 'status.json')) ? readFileSync(join(dir, 'status.json'), 'utf8') : null;
+          if (agents.running().some((r) => resolve(r.jobDir) === resolve(dir))) throw Object.assign(new Error('an agent is already working on this job'), { code: 409 });
+          let status = {}; try { status = JSON.parse(prev); } catch { /* none, or unreadable */ }
+          delete status.question;
+          writeFileSync(join(dir, 'answer.json'), `${JSON.stringify({ answer: b.answer, at: new Date().toISOString() }, null, 2)}
+`);
+          writeStatus(dir, { changedFiles: [], summary: '', ...status, state: 'working', updatedAt: new Date().toISOString() });
+          try { return send(200, { id, runId: (await startJob(agent, id, `${briefFor(project, id)}
+
+The user answered your question: ${b.answer}. Carry on from the files.`)).runId }); }
+          catch (e) { if (prev === null) rmSync(join(dir, 'status.json'), { force: true }); else writeFileSync(join(dir, 'status.json'), prev); throw e; }
+        } catch (e) { return send([400, 404, 409].includes(e.code) ? e.code : 500, { error: e.message }); }
+      }
       if (req.method === 'GET' && path === '/api/reviews') return send(200, { reviews: listReviews(project) });
 
       // everything below is about one map, named in the query: a plain folder name under the maps folder, or the default

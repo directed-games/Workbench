@@ -4,10 +4,10 @@
 // renamed into place, so a watcher never sees half of one.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { IMAGE_SIGNATURES as SIGNATURES, modelRefs } from './models.mjs';
 import { VIEWS, createMatcher, normaliseLoop } from './match.mjs';
-import { STOP_REASONS, roundOf } from './matchloop.mjs';
+import { STOP_REASONS, roundOf, writeStatus } from './matchloop.mjs';
 
 export const LIMITS = { body: 24 * 1024 * 1024, image: 6 * 1024 * 1024, pins: 40, refs: 4, note: 20000, name: 200 };
 export const STATES = ['working', 'needs-input', 'done', 'failed'];
@@ -91,7 +91,7 @@ export function jobId(reviewsDir, model, now = new Date()) {
 }
 
 /** Checks a job from the page and writes it under project.reviewsDir. Returns { id }. Throws (code 400) on a bad job. */
-export function createReview(project, job, { now = new Date(), matcher = null } = {}) {
+export function createReview(project, job, { now = new Date(), matcher = null, agent = null } = {}) {
   if (!job || typeof job !== 'object') bad('not a job');
   if (!project.assetsDir) bad('this project has no models folder (the config\'s "models")');
   const asset = project.resolveAsset(job.model);
@@ -147,7 +147,7 @@ export function createReview(project, job, { now = new Date(), matcher = null } 
   mkdirSync(project.reviewsDir, { recursive: true });
   const id = jobId(project.reviewsDir, modelPath, now), dir = join(project.reviewsDir, id), tmp = `${dir}.tmp`;
   const record = {
-    id, createdAt: now.toISOString(),
+    id, createdAt: now.toISOString(), agent,   // the agent id the workbench starts on it, 'none' when a session the user started will pick it up (null: written by a caller that starts nothing)
     model: { path: modelPath, file: project.rel(modelFile), sha256: createHash('sha256').update(readFileSync(modelFile)).digest('hex'), size: st.size, mtime: Math.round(st.mtimeMs) },
     note, workflow: { id: workflow.id, label: workflow.label, instructions }, references, overview, pins: cleanPins, match,
   };
@@ -188,7 +188,7 @@ export function listReviews(project, { limit = 50 } = {}) {
       unchanged: r.unchanged === true, seconds: num(r.seconds), cost: num(r.cost), drift: Array.isArray(r.drift) ? r.drift.filter((t) => typeof t === 'string').slice(0, 10) : [] })) : [];
     return {
       id, createdAt: job.createdAt, model: asset ? asset.path : job.model && job.model.path, note: job.note, workflow: job.workflow && job.workflow.label, pins: (job.pins || []).length,
-      state, summary: str('summary'), question: str('question'), updatedAt: str('updatedAt') || null,
+      agent: typeof job.agent === 'string' ? job.agent : null, state, summary: str('summary'), question: str('question'), updatedAt: str('updatedAt') || null,
       match: loop, rounds, stopReason: STOP_REASONS.includes(str('stopReason')) ? str('stopReason') : '', stopDetail: str('stopDetail'),
       changedFiles: status && Array.isArray(status.changedFiles) ? status.changedFiles.filter((f) => typeof f === 'string') : [], modelChanged,
     };
@@ -201,7 +201,47 @@ export function newJobs(reviewsDir, seen) {
   for (const id of jobDirs(reviewsDir).reverse()) {
     if (seen.has(id)) continue;
     seen.add(id);
+    const job = readJsonOr(join(reviewsDir, id, 'job.json'), null);
+    if (job && typeof job.agent === 'string' && job.agent !== 'none') continue;   // the workbench started an agent on it
     if (!existsSync(join(reviewsDir, id, 'status.json'))) out.push(id);
+  }
+  return out;
+}
+
+/** What an agent the workbench starts is told: the job's folder, the workflow's words, the model-review skill and how to report. */
+export function briefFor(project, id) {
+  const dir = join(project.reviewsDir, id), job = JSON.parse(readFileSync(join(dir, 'job.json'), 'utf8'));
+  const skill = readFileSync(join(project.ctx.editorRoot, 'skills', 'model-review', 'SKILL.md'), 'utf8');
+  return [`You are handling the workbench job in ${dir}. Read job.json there first.`, job.workflow && job.workflow.instructions || '', skill,
+    'Report by writing status.json in the job folder as the skill says. The workbench started you; when the job is done, failed or needs the user, write status.json and exit.'].filter(Boolean).join('\n\n');
+}
+
+/** A run ended (or its process is gone): a job still `working`, or with no status.json, becomes `failed` with `summary`; its other fields stay. Returns whether it changed. */
+export function failUnfinished(dir, summary, now = new Date()) {
+  const status = readJsonOr(join(dir, 'status.json'), null);
+  if (status && status.state !== 'working') return false;
+  writeStatus(dir, { ...(status || { changedFiles: [] }), state: 'failed', summary, updatedAt: now.toISOString() });
+  return true;
+}
+export const stoppedSummary = (reason, lastLines) => `The agent stopped before finishing (${reason}). Its last lines: ${(lastLines || []).join('\n')}`;
+
+/** Whether `dir` is a folder inside `parent` (resolved; case-insensitive on win32). */
+export function isInside(dir, parent) {
+  const f = (p) => { const r = resolve(p); return process.platform === 'win32' ? r.toLowerCase() : r; }, d = f(dir), p = f(parent);
+  return d !== p && d.startsWith(p.endsWith(sep) ? p : p + sep);
+}
+
+const alive = (pid) => { if (!Number.isInteger(pid) || pid <= 0) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+/** On start: a job folder whose run.json names a process that is gone had its agent die with the workbench. The stale run.json is removed; an unfinished job is failed. Returns the ids failed. */
+export function reconcileRuns(reviewsDir, now = new Date()) {
+  const out = [];
+  for (const id of jobDirs(reviewsDir)) {
+    const dir = join(reviewsDir, id), file = join(dir, 'run.json');
+    if (!existsSync(file)) continue;
+    const run = readJsonOr(file, null);
+    if (run && alive(run.pid)) continue;
+    rmSync(file, { force: true });
+    if (failUnfinished(dir, stoppedSummary('the workbench restarted while the agent ran', []), now)) out.push(id);
   }
   return out;
 }

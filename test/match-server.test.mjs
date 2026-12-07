@@ -61,7 +61,7 @@ describe('matching over HTTP', () => {
     const again = await post('/api/model/match', { path: 'cruiser.glb' }); assert.equal((await again.json()).state, 'done', 'a second ask is answered from the cache');
   });
   it('sends a loop job, and the slider\'s value comes back as it was kept', async () => {
-    const job = { model: 'cruiser.glb', workflow: 'blender', match: { target: 0.857, maxRounds: 7, plateau: 0.02, score: 'silhouette' } };
+    const job = { model: 'cruiser.glb', workflow: 'blender', agent: 'none', match: { target: 0.857, maxRounds: 7, plateau: 0.02, score: 'silhouette' } };
     assert.equal((await post('/api/review', { ...job, match: { ...job.match, target: 1.2 } })).status, 400);
     const r = await post('/api/review', job); assert.equal(r.status, 200);
     const { id } = await r.json(), written = JSON.parse(readFileSync(join(copy.root, '.review', id, 'job.json'), 'utf8'));
