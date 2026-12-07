@@ -16,7 +16,7 @@ const tail = (text, n) => String(text).replace(/\r/g, '').trimEnd().split('\n').
 const plainFile = (f) => { try { const s = lstatSync(f); return s.isFile() && !s.isSymbolicLink(); } catch { return false; } };
 
 /** Kills a child and everything it started: taskkill /T on win32, the process group elsewhere (children are started detached there). */
-function killTree(c) {
+export function killTree(c) {
   try { if (process.platform === 'win32') { if (c.pid) spawn('taskkill', ['/pid', String(c.pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' }).on('error', () => {}); } else process.kill(-c.pid, 'SIGKILL'); } catch { try { c.kill('SIGKILL'); } catch { /* gone already */ } }
 }
 const aborted = () => Object.assign(new Error('the cycle was stopped'), { name: 'AbortError' });
@@ -52,7 +52,7 @@ function placesOf(views) {
 }
 
 /** Every folder from the project down to `parts` is a real folder inside the project (no link or junction); missing ones are made when `make`. */
-function checkedDir(root, parts, make) {
+export function checkedDir(root, parts, make) {
   const top = realpathSync(root); let p = root;
   for (const part of parts) {
     p = join(p, part);

@@ -4,7 +4,8 @@
 // tells these routes when a round starts and ends; a round whose tab went away is settled from what is in its folder.
 import { slugOf, newDraft, viewPrompt, folderFor, startRound, settleRound, reconcile, pickConcept, pickView, approveConcept, setViews, approveViews, filesToKeep, startRevision, setModel, modelViews } from './draft.mjs';
 
-const DRAFTS = '.nfgames/drafts', IMAGES = '.nfgames/images', STYLE = `${DRAFTS}/style.txt`;
+export const DRAFTS = '.nfgames/drafts';
+const IMAGES = '.nfgames/images', STYLE = `${DRAFTS}/style.txt`;
 const IMAGE = /\.(png|jpe?g|webp)$/i, MAX_REFS = 8, MAX_IMAGE = 6 * 1024 * 1024;
 const SIGNATURES = {
   png: (b) => b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
@@ -21,6 +22,13 @@ function decodeImage(data, allowed, what) {
   return { ext, bytes };
 }
 
+/** The draft `slug` as stored, read through `files` (`read(path)` gives a project path's text): 422 when it is not this version's, or not this slug's. */
+export function readDraft(files, slug) {
+  let d = null; try { d = JSON.parse(files.read(`${DRAFTS}/${slug}/draft.json`)); } catch { /* not JSON */ }
+  if (!d || d.version !== 1 || d.slug !== slug) refuse(422, 'This draft\'s file cannot be read by this version of the editor.');
+  return d;
+}
+
 export function activate(api) {
   const f = api.files;
   const dirOf = (slug) => `${DRAFTS}/${slug}`, fileOf = (slug) => `${dirOf(slug)}/draft.json`;
@@ -29,11 +37,7 @@ export function activate(api) {
   const slugs = () => (f.exists(DRAFTS) ? f.list(DRAFTS).filter((name) => /^[a-z0-9][a-z0-9-]{0,45}$/.test(name) && isDraft(name)) : []);
   /** The slug a request names: one of the drafts there are, else 404. */
   const known = (slug) => (typeof slug === 'string' && slugs().includes(slug) ? slug : refuse(404, 'no such draft'));
-  const read = (slug) => {
-    let d = null; try { d = JSON.parse(f.read(fileOf(slug))); } catch { /* not JSON */ }
-    if (!d || d.version !== 1 || d.slug !== slug) refuse(422, 'This draft\'s file cannot be read by this version of the editor.');
-    return d;
-  };
+  const read = (slug) => readDraft(f, slug);
   const imagesIn = (folder) => { const dir = `${IMAGES}/${folder}`; return f.exists(dir) ? f.list(dir).filter((n) => IMAGE.test(n)).sort().map((n) => `${dir}/${n}`) : []; };
   /** What the page gets: the draft, and each listed view's prompt as it would be sent (the user's own, or drafted). */
   const shown = (draft) => ({ draft, prompts: Object.fromEntries(draft.views.list.map((v) => [v, viewPrompt(draft, v)])), model: modelViews(draft) });
