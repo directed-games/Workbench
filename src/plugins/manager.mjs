@@ -131,7 +131,7 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
         },
       },
       agents: agents && {
-        list: () => agents.list(), defaultAgent: () => agents.defaultAgent(), stop: (runId) => agents.stop(runId), onExit: (fn) => agents.onExit(fn),
+        list: () => agents.list(), defaultAgent: () => agents.defaultAgent(), stop: (runId) => agents.stop(runId), onExit: (fn) => own(agents.onExit(fn)),   // undone when the plugin is unloaded; returns the unsubscribe
         // a run may only work in a job folder of the project's reviews folder (resolved; the boundary is a path separator)
         launch: (opts = {}) => {
           const norm = (x) => { const r = resolve(String(x)); return process.platform === 'win32' ? r.toLowerCase() : r; }, top = norm(project.reviewsDir), dir = typeof opts.jobDir === 'string' && opts.jobDir ? norm(opts.jobDir) : null;

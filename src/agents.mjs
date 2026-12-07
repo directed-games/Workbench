@@ -62,7 +62,7 @@ const resolveProgram = (a, env) => BARE.test(a.program) ? findProgram(a.program,
 // The saved list (<stateDir>/agents.json): which agent is the default, the custom ones, and the last test of each with the program it ran.
 // `env` may be a function, read at each use (so a changed PATH is seen).
 export function createAgents({ stateDir, events, env: envOpt = process.env, spawnImpl = spawn, now = Date.now, testTimeoutMs = 60000, idleCheckMs = 30000, outputThrottleMs = 250, drainMs = 2000, forceFinishMs = 10000, killImpl } = {}) {
-  const file = join(stateDir, 'agents.json'), versions = new Map();
+  const file = join(stateDir, 'agents.json'), versions = new Map(), probing = new Map();   // probing: a probe in flight, shared by concurrent callers
   const E = () => typeof envOpt === 'function' ? envOpt() : envOpt;
   const load = () => { try { const s = JSON.parse(readFileSync(file, 'utf8')); return { default: s.default ?? null, custom: Array.isArray(s.custom) ? s.custom : [], tested: s.tested || {} }; } catch { return { default: null, custom: [], tested: {} }; } };
   const save = (s) => { mkdirSync(stateDir, { recursive: true }); writeSafely(file, `${JSON.stringify(s, null, 2)}\n`); events?.emit?.('agents/changed', {}); };
@@ -70,14 +70,16 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
   const adapterFor = (id) => (own(ADAPTERS, id) ? ADAPTERS[id] : null) || (load().custom.filter((c) => c.id === id).map(customAdapter)[0] ?? null);
   // A version is asked of the program once per change of its file (path, size, modified time): CLIs can take seconds to start.
   const stamp = (p) => [p.file, ...p.args].map((f) => { try { const t = statSync(f); return `${f}:${t.size}:${t.mtimeMs}`; } catch { return f; } }).join('|');
-  // Asked without blocking the server (10 s limit, then the process is killed); the answer is kept in `versions`.
+  // Asked without blocking the server (30 s limit, then the process is killed); the answer is kept in `versions`, and one probe serves every caller waiting for it.
   const versionOf = (prog, a) => { const key = `${stamp(prog)}|${a.versionArgs}`; if (versions.has(key)) return Promise.resolve(versions.get(key));
-    return new Promise((resolve) => { let out = '', done = false, child;
+    if (probing.has(key)) return probing.get(key);
+    const p = new Promise((resolve) => { let out = '', done = false, child;
       const end = (v) => { if (done) return; done = true; clearTimeout(timer); if (v !== null) versions.set(key, v); resolve(v); };   // a failed probe is asked again next time
-      const timer = setTimeout(() => { if (child) killTree(child); end(null); }, 10000);
+      const timer = setTimeout(() => { if (child) killTree(child); end(null); }, 30000);
       try { child = spawn(prog.file, [...prog.args, ...a.versionArgs], { windowsHide: true, env: E(), shell: false, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return end(null); }
       child.stdout.on('data', (d) => { out += d; }); child.on('error', () => end(null));
-      child.on('close', (code) => end(code === 0 ? (out.trim().split(/\r?\n/)[0] || null) : null)); }); };
+      child.on('close', (code) => end(code === 0 ? (out.trim().split(/\r?\n/)[0] || null) : null)); });
+    probing.set(key, p); p.finally(() => probing.delete(key)); return p; };
   const chosen = (s, out) => (s.default && out.some((r) => r.id === s.default)) ? s.default : (out.find((r) => r.ready)?.id ?? null);
   async function rows(s) {
     const out = await Promise.all(adapters(s).map(async (a) => { const prog = resolveProgram(a, E()), t = Object.hasOwn(s.tested, a.id) ? s.tested[a.id] : null, version = prog ? await versionOf(prog, a) : null;
@@ -88,7 +90,7 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
   }
 
   async function test(id) {
-    const a = adapterFor(id); if (!a) throw new Error(`unknown agent '${id}'`);
+    const a = adapterFor(id); if (!a) throw fail(400, `unknown agent '${id}'`);
     const prog = resolveProgram(a, E()); if (!prog) return { ok: false, answer: '', error: (own(HELP, id) && HELP[id]) || `Not found: ${a.program}` };
     const dir = mkdtempSync(join(tmpdir(), 'agent-test-')), briefFile = join(dir, 'brief.md'), version = await versionOf(prog, a);
     let result;
@@ -181,18 +183,18 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     list: () => rows(load()), test, adapterFor, launch, stop,
     running: () => [...runs.values()].map(({ runId, agent, jobDir, pid, startedAt, label }) => ({ runId, agent, jobDir, pid, startedAt, label })),
     grantsFor: (jobDir) => { const key = jobKey(jobDir); return new Set([...runs.values()].filter((r) => r.key === key).flatMap((r) => [...r.grants])); },
-    onExit: (fn) => { listeners.push(fn); },
+    onExit: (fn) => { listeners.push(fn); return () => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); }; },   // returns its unsubscribe
     defaultAgent: async () => { const s = load(); return chosen(s, await rows(s)); },
-    setDefault(id) { const s = load(); if (!adapters(s).some((a) => a.id === id)) throw new Error(`unknown agent '${id}'`); s.default = id; save(s); },
+    setDefault(id) { const s = load(); if (!adapters(s).some((a) => a.id === id)) throw fail(400, `unknown agent '${id}'`); s.default = id; save(s); },
     addCustom({ id, label, command }) {
       const s = load();
-      if (typeof id !== 'string' || !ID.test(id)) throw new Error('the id is lowercase letters, digits and dashes, starting with a letter (31 characters at most)');
-      if (own(ADAPTERS, id)) throw new Error(`'${id}' is a built-in agent id`);
-      if (s.custom.some((c) => c.id === id)) throw new Error(`agent '${id}' already exists`);
-      if (!Array.isArray(command) || !command.length || !command.every((x) => typeof x === 'string' && x)) throw new Error('the command is a list of strings: the program, then its arguments');
+      if (typeof id !== 'string' || !ID.test(id)) throw fail(400, 'the id is lowercase letters, digits and dashes, starting with a letter (31 characters at most)');
+      if (own(ADAPTERS, id)) throw fail(400, `'${id}' is a built-in agent id`);
+      if (s.custom.some((c) => c.id === id)) throw fail(400, `agent '${id}' already exists`);
+      if (!Array.isArray(command) || !command.length || !command.every((x) => typeof x === 'string' && x)) throw fail(400, 'the command is a list of strings: the program, then its arguments');
       s.custom.push({ id, label: typeof label === 'string' && label ? label : id, command: [...command] }); save(s);
     },
-    remove(id) { const s = load(); if (!s.custom.some((c) => c.id === id)) throw new Error(`'${id}' is not a custom agent`);
+    remove(id) { const s = load(); if (!s.custom.some((c) => c.id === id)) throw fail(400, `'${id}' is not a custom agent`);
       s.custom = s.custom.filter((c) => c.id !== id); delete s.tested[id]; if (s.default === id) s.default = null; save(s); },
   };
 }

@@ -344,3 +344,23 @@ test('launch rejects when run.json cannot be written, leaving no live run and no
     await new Promise((r) => setTimeout(r, 800));   // the killed process is gone before the folder is removed
   } finally { L.t.done(); }
 });
+
+test('two concurrent list() calls share one version probe', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agents-')), count = join(dir, 'probes.txt');
+  const undo = fakeCommand(join(dir, 'bin'), 'claude', `if (process.argv.includes('--version')) { require('fs').appendFileSync(${JSON.stringify(count)}, 'x'); setTimeout(() => { console.log('4.5.6'); }, 400); }`);
+  try {
+    const agents = createAgents({ env: isolated(dir), stateDir: join(dir, 'state') });
+    const [a, b] = await Promise.all([agents.list(), agents.list()]);
+    assert.equal(a.find((r) => r.id === 'claude').version, '4.5.6'); assert.equal(b.find((r) => r.id === 'claude').version, '4.5.6');
+    assert.equal(readFileSync(count, 'utf8'), 'x');   // one probe, not two
+    await agents.list(); assert.equal(readFileSync(count, 'utf8'), 'x');   // and the answer is kept
+  } finally { undo(); rmSync(dir, { recursive: true, force: true }); }
+});
+test('onExit returns its unsubscribe', async () => {
+  const L = await launcher(AGENT("console.log('x');"));
+  try {
+    let n = 0; const off = L.agents.onExit(() => { n++; }); assert.equal(typeof off, 'function'); off();
+    await L.agents.launch({ agent: 'claude', jobDir: L.job(), workdir: L.workdir, brief: 'b' }); await L.waitExit();
+    assert.equal(n, 0);
+  } finally { L.t.done(); }
+});

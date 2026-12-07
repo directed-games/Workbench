@@ -45,7 +45,8 @@ function agentStatus(reviewsDir, agents) {
 /** The same, with the default agent and whether it has passed its test (asked of the agents list, so asynchronous). */
 async function agentStatusFull(reviewsDir, agents) {
   const d = await agents.defaultAgent();
-  return { ...agentStatus(reviewsDir, agents), default: d, ready: !!(d && (await agents.list()).find((r) => r.id === d)?.ready) };
+  const row = d ? (await agents.list()).find((r) => r.id === d) : null;
+  return { ...agentStatus(reviewsDir, agents), default: d, label: row?.label ?? null, ready: !!row?.ready };
 }
 
 const TYPES = { '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.html': 'text/html; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.wasm': 'application/wasm', '.txt': 'text/plain; charset=utf-8' };
@@ -225,7 +226,7 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
           if (m[1] === 'test') { const result = await agents.test(String(b.id)); return send(200, { result, agents: await agents.list() }); }
           if (m[1] === 'default') agents.setDefault(b.id); else if (m[1] === 'add') agents.addCustom({ id: b.id, label: b.label, command: b.command }); else agents.remove(b.id);
           return send(200, { agents: await agents.list() });
-        } catch (e) { return send(e.code || 400, { error: e.message }); } } }
+        } catch (e) { return send(Number.isInteger(e.code) && e.code >= 400 && e.code < 500 ? e.code : 500, { error: e.message }); } } }
       { const m = req.method === 'POST' && /^\/api\/services\/(connect|disconnect|budget|call|requests\/answer)$/.exec(path);
         if (m) { const b = (await body()) || {}; try {
           if (m[1] === 'connect') return send(200, services.connect(b.key, b.name, b.value));

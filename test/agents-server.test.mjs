@@ -14,6 +14,7 @@ if (a.includes('--version')) { console.log('1.2.3'); process.exit(0); }
 let s = ''; process.stdin.on('data', (d) => s += d); process.stdin.on('end', () => { if (s.includes('Reply with the single word')) console.log('READY'); else console.log('hello log'); });`;
 const isolated = (dir) => () => ({ ...process.env, PATH: process.env.PATH.split(delimiter).filter((p) => p.startsWith(dir)).join(delimiter), USERPROFILE: dir, HOME: dir, APPDATA: dir, LOCALAPPDATA: dir });
 
+const settle = async (agents) => { for (let i = 0; i < 200 && agents.running().length; i++) await new Promise((r) => setTimeout(r, 50)); await new Promise((r) => setTimeout(r, 100)); };
 describe('agents over HTTP', () => {
   const port = 20893 + (process.pid % 500), origin = `http://127.0.0.1:${port}`;
   let top, copy, host, undo, agents;
@@ -27,6 +28,7 @@ describe('agents over HTTP', () => {
     writePlugin(join(builtinDir, 'runner'), { id: 'nfgames.runner', server: 'server.mjs', activation: ['onRoute'] }, { 'server.mjs': `
 export function activate(api) {
   api.routes.post('/go', async ({ body }) => { try { return await api.agents.launch({ jobDir: body.jobDir, brief: 'x' }); } catch (e) { throw Object.assign(e, { code: e.code }); } });
+  api.routes.get('/listen', () => { api.agents.onExit(() => { globalThis.__agentExits = (globalThis.__agentExits || 0) + 1; }); return { ok: true }; });
   api.routes.get('/has', async () => ({ keys: Object.keys(api.agents).sort() }));
 }` });
     host = await createHost({ root: copy.root, port, agents, pluginDirs: { builtinDir, userDir: join(top, 'user'), packagesDir: join(top, 'packages') }, stateDir: join(top, 'state'), home: top });
@@ -77,5 +79,15 @@ export function activate(api) {
     assert.equal((await ask('/api/agents/log?runId=unknown&from=0')).status, 404);
     assert.equal((await ask('/api/agents/log?from=0')).status, 404);
     assert.equal(readFileSync(join(jobDir, 'agent.log'), 'utf8'), all.text);
+  });
+  it('a plugin onExit listener is removed when the plugin is turned off', async () => {
+    await ask('/api/p/nfgames.runner/listen'); globalThis.__agentExits = 0;
+    const run = async (n) => { const jobDir = join(top, n); mkdirSync(jobDir, { recursive: true }); await agents.launch({ agent: 'claude', jobDir, brief: 'go' }); await settle(agents); };
+    await run('job2'); assert.equal(globalThis.__agentExits, 1);
+    assert.equal((await post('/api/plugins/nfgames.runner/disable')).status, 200);
+    await run('job3'); assert.equal(globalThis.__agentExits, 1);
+  });
+  it('testing an unknown agent answers 400', async () => {
+    assert.equal((await post('/api/agents/test', { id: 'nope' })).status, 400);
   });
 });

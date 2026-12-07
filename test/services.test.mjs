@@ -32,7 +32,7 @@ describe('services', () => {
   const port = 21393 + (process.pid % 500), origin = `http://127.0.0.1:${port}`;
   let top, copy, host, restorePath;
   const launched = [], grants = new Map();   // the stand-in for the agents the workbench launched: { jobDir } runs and the services their launch granted
-  const fakeAgents = { running: () => launched.map((jobDir) => ({ runId: 'r1', agent: 'claude', jobDir, pid: process.pid, startedAt: 0, label: 'Claude Code' })), grantsFor: (dir) => new Set(grants.get(dir) || []), defaultAgent: async () => 'claude', list: async () => [{ id: 'claude', ready: true }], onExit() {} };
+  const fakeAgents = { running: () => launched.map((jobDir) => ({ runId: 'r1', agent: 'claude', jobDir, pid: process.pid, startedAt: 0, label: 'Claude Code' })), grantsFor: (dir) => new Set(grants.get(dir) || []), defaultAgent: async () => 'claude', list: async () => [{ id: 'claude', label: 'Claude Code', ready: true }], onExit() {} };
   const ask = (p) => fetch(`${origin}${p}`).then((r) => r.json());
   const post = (p, body) => fetch(`${origin}${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, body: await r.json() }));
   const until = async (fn, ms = 6000) => { for (let t = 0; t < ms; t += 100) { const v = await fn(); if (v) return v; await new Promise((r) => setTimeout(r, 100)); } throw new Error('timed out'); };
@@ -130,7 +130,7 @@ describe('services', () => {
   });
   it('the agent\'s status comes from the watcher\'s heartbeat', async () => {
     writeFileSync(join(copy.root, '.review', '.agent.json'), JSON.stringify({ agent: 'Claude Code', pid: process.pid, at: Date.now() }));
-    assert.deepEqual(await ask('/api/agent'), { connected: true, agent: 'Claude Code', via: 'watcher', default: 'claude', ready: true });
+    assert.deepEqual(await ask('/api/agent'), { connected: true, agent: 'Claude Code', via: 'watcher', default: 'claude', label: 'Claude Code', ready: true });
     writeFileSync(join(copy.root, '.review', '.agent.json'), JSON.stringify({ agent: 'Claude Code', pid: process.pid, at: Date.now() - 120000 }));
     assert.equal((await ask('/api/agent')).connected, false);
   });
@@ -142,7 +142,7 @@ describe('services', () => {
     writeFileSync(join(job, 'before.json'), JSON.stringify({ token, service: 'test.words/words', action: 'shout', input: { text: 'a' } }));
     await new Promise((r) => setTimeout(r, 400)); assert.equal(answerOf('before'), false);
     launched.push(jobDir);
-    assert.deepEqual(await ask('/api/agent'), { connected: true, agent: 'Claude Code', via: 'launched', default: 'claude', ready: true });
+    assert.deepEqual(await ask('/api/agent'), { connected: true, agent: 'Claude Code', via: 'launched', default: 'claude', label: 'Claude Code', ready: true });
     assert.deepEqual(await until(() => { const x = answerOf('before'); return x && x.ok && x; }), { ok: true, result: { text: 'A!', keyLength: 6 } });   // already allowed this session: no question
     launched.length = 0;
   });

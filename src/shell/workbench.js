@@ -467,37 +467,42 @@ function renderAgentTab(body) {
   pre.scrollTop = pre.scrollHeight;
 }
 function renderAgentsScreen(el) {
-  el.replaceChildren(h('p', { className: 'nf-muted', textContent: 'Looking for agents… (a slow program can take several seconds to report its version)' }));
+  // the cards are redrawn on every agent event; the Add form is made once and stays, so what is typed in it is kept
+  const cards = h('div'), running = h('div'), bad = (t) => h('p', { style: 'color: var(--nf-error)', textContent: t });
+  const id = h('input', { placeholder: 'id (lowercase, no spaces)' }), label = h('input', { placeholder: 'Name' }), cmd = h('textarea', { rows: 4, placeholder: 'One argument per line. The first line is the program.\nUse {brief}, {workdir} or {mcpConfig} on their own line where the agent needs them.' });
+  const add = () => post('/api/agents/add', { id: id.value.trim(), label: label.value.trim() || id.value.trim(), command: cmd.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean) }).then(() => { id.value = label.value = cmd.value = ''; draw(); }).catch((x) => toast(x.message, 'error'));
+  const form = h('div', { className: 'plugin-row ag-form' }, h('h3', { textContent: 'Add another agent' }), id, label, cmd, h('div', { className: 'ag-row' }, h('button', { className: 'nf-btn', textContent: 'Add', onclick: add })));
+  const notes = new Map();   // a Test's answer or error per agent: kept across redraws
   const draw = async () => {
-    const { agents, running } = await json('/api/agents');
-    const page = h('div', { className: 'doc-page' }, h('h2', { textContent: 'Agents' }),
-      h('p', { className: 'nf-muted', textContent: 'The coding agents on this computer. Test one once; the workbench starts the default when a job needs it. An agent runs with your own account and settings.' }));
-    for (const a of agents) {
-      const out = h('div', { className: 'nf-muted' });
-      page.append(h('div', { className: 'plugin-row' }, h('h3', { textContent: `${a.label}${a.isDefault ? ' (default)' : ''}` }),
-        h('p', { className: 'nf-muted', textContent: a.found ? `Found${a.version ? ` · ${a.version}` : ''}${a.ready ? ' · tested, ready' : ' · not tested yet'}` : `Not found. ${a.help || ''}` }),
+    const { agents, running: runs } = await json('/api/agents');
+    cards.replaceChildren(...agents.map((a) => {
+      const t = a.tested, note = notes.get(a.id);
+      return h('div', { className: 'plugin-row' }, h('h3', { textContent: `${a.label}${a.isDefault ? ' (default)' : ''}` }),
+        h('p', { className: 'nf-muted', textContent: a.found ? `Found${a.version ? ` · ${a.version}` : ''}${a.ready ? ' · tested, ready' : ' · not ready: test it'}` : `Not found. ${a.help || ''}` }),
         ...(a.confined ? [] : [h('p', { className: 'nf-muted', textContent: "can write outside the model's folder" })]),
         h('div', { className: 'ag-row' },
-          h('button', { className: 'nf-btn', textContent: 'Test', disabled: !a.found, onclick: async (e) => { e.target.disabled = true; out.className = 'nf-muted'; out.textContent = 'testing…'; try { const j = await post('/api/agents/test', { id: a.id }); out.className = j.result.ok ? 'nf-muted' : 'nf-bad'; out.style.color = j.result.ok ? '' : '#ff7a7a'; out.textContent = j.result.ok ? `It answered: ${j.result.answer}` : j.result.error || 'The test failed.'; if (j.result.ok) setTimeout(draw, 1200); } catch (x) { out.style.color = '#ff7a7a'; out.textContent = x.message; } e.target.disabled = false; } }),
+          h('button', { className: 'nf-btn', textContent: 'Test', disabled: !a.found || note === 'testing', onclick: async () => { notes.set(a.id, 'testing'); draw(); try { await post('/api/agents/test', { id: a.id }); } catch (x) { toast(x.message, 'error'); } notes.delete(a.id); draw(); } }),
           h('button', { className: 'nf-btn', textContent: 'Make default', disabled: a.isDefault || !a.found, onclick: () => post('/api/agents/default', { id: a.id }).then(draw).catch((x) => toast(x.message, 'error')) }),
           ...(a.custom ? [h('button', { className: 'nf-btn', textContent: 'Remove', onclick: () => post('/api/agents/remove', { id: a.id }).then(draw).catch((x) => toast(x.message, 'error')) })] : [])),
-        out));
-    }
-    const id = h('input', { placeholder: 'id (lowercase, no spaces)' }), label = h('input', { placeholder: 'Name' }), cmd = h('textarea', { rows: 4, placeholder: 'One argument per line. The first line is the program.\nUse {brief}, {workdir} or {mcpConfig} on their own line where the agent needs them.' });
-    page.append(h('div', { className: 'plugin-row' }, h('h3', { textContent: 'Add another agent' }), id, label, cmd,
-      h('div', { className: 'ag-row' }, h('button', { className: 'nf-btn', textContent: 'Add', onclick: () => post('/api/agents/add', { id: id.value.trim(), label: label.value.trim() || id.value.trim(), command: cmd.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean) }).then(draw).catch((x) => toast(x.message, 'error')) }))));
-    page.append(h('h3', { textContent: 'Running now' }), ...(running.length ? running.map((r) => h('div', { className: 'ag-row' }, h('span', { textContent: `${r.label || r.agent} · ${r.jobDir}` }), h('button', { className: 'nf-btn', textContent: 'Stop', onclick: () => post('/api/agents/stop', { runId: r.runId }).then(draw).catch((x) => toast(x.message, 'error')) }))) : [h('p', { className: 'nf-muted', textContent: 'Nothing is running.' })]));
-    el.replaceChildren(page);
+        ...(note === 'testing' ? [h('p', { className: 'nf-muted', textContent: 'testing…' })] : t ? [t.ok ? h('p', { className: 'nf-muted', textContent: `It answered: ${t.answer}` }) : bad(t.error || 'The test failed.')] : []));
+    }));
+    running.replaceChildren(h('h3', { textContent: 'Running now' }), ...(runs.length ? runs.map((r) => h('div', { className: 'ag-row' }, h('span', { textContent: `${r.label || r.agent} · ${r.jobDir}` }), h('button', { className: 'nf-btn', textContent: 'Stop', onclick: () => post('/api/agents/stop', { runId: r.runId }).then(draw).catch((x) => toast(x.message, 'error')) }))) : [h('p', { className: 'nf-muted', textContent: 'Nothing is running.' })]));
   };
-  draw().catch((e) => el.replaceChildren(h('p', { className: 'nf-muted', textContent: e.message })));
-  const subs = ['agents/changed', 'agents/started', 'agents/exit'].map((n) => onEvent(n, () => draw().catch(() => {}))); return () => subs.forEach((x) => x.dispose());
+  el.replaceChildren(h('div', { className: 'doc-page' }, h('h2', { textContent: 'Agents' }),
+    h('p', { className: 'nf-muted', textContent: 'The coding agents on this computer. Test one once; the workbench starts the default when a job needs it. An agent runs with your own account and settings.' }),
+    cards, form, running));
+  cards.append(h('p', { className: 'nf-muted', textContent: 'Looking for agents… (a slow program can take several seconds to report its version)' }));
+  let last = 0; const redraw = () => { const n = ++last; draw().catch((e) => { if (n === last) cards.replaceChildren(bad(e.message)); }); };
+  redraw();
+  const subs = ['agents/changed', 'agents/started', 'agents/exit'].map((n) => onEvent(n, redraw)); return () => subs.forEach((x) => x.dispose());
 }
 // the top bar: the default agent and whether it is ready, the run in progress, or a watcher; a failed request shows "No agent ready"
+let agentSeq = 0;
 async function refreshAgent() {
-  const a = await json('/api/agent').catch(() => ({ connected: false, ready: false })), el = $('agent');
-  const run = agentRuns.find((r) => !r.done), label = a.default ? ((await json('/api/agents').then((j) => j.agents.find((x) => x.id === a.default)?.label).catch(() => null)) || a.default) : null;
-  const ok = !!(a.ready || a.connected);
-  el.classList.toggle('on', ok); el.style.cursor = 'pointer'; el.onclick = () => commands.execute('core/agents').catch(() => {});
+  const n = ++agentSeq, a = await json('/api/agent').catch(() => ({ connected: false, ready: false }));
+  if (n !== agentSeq) return;   // a newer answer is on its way or has been shown
+  const el = $('agent'), run = agentRuns.find((r) => !r.done), label = a.label || a.default;
+  el.classList.toggle('on', !!(a.ready || a.connected)); el.style.cursor = 'pointer'; el.onclick = () => commands.execute('core/agents').catch(() => {});
   if (run) { el.textContent = `● Agent: ${label || run.agent} · working on ${run.label}`; el.title = 'Open the Agent tab to watch it.'; }
   else if (a.ready) { el.textContent = `● Agent: ${label} · ready${a.via === 'watcher' ? ' · watching' : ''}`; el.title = 'Jobs you send start this agent. Click to manage agents.'; }
   else if (a.connected) { el.textContent = `● Agent: ${a.agent} · watching`; el.title = 'Jobs you send are picked up.'; }
