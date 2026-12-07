@@ -4,14 +4,15 @@
 //
 // Request files are untrusted input (a cloned repository could carry some), so a request is only run when:
 //   - it carries this editor session's token (written at start to <reviews>/.session.json, owner-only; a repository
-//     cannot know it), and an agent is connected (the watcher's heartbeat);
+//     cannot know it), and an agent is connected (the watcher's heartbeat, or a run the workbench launched);
 //   - it was written after the editor started;
 //   - it and its answer are plain files (no symlinks) inside the reviews folder.
-// The first time an agent uses a service in a session the user is asked to allow it; the spend guard applies as well.
+// The first time an agent uses a service in a session the user is asked to allow it, unless the launch of the run that
+// owns the job granted it; the spend guard applies as well.
 // Answers are written to a temporary file and renamed into place. Ids are made here: nothing from the page is a path.
 import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 
 /** Writes `text` to `to` without following links: a new file under a random name (exclusive: it fails if anything is
  *  there), then renamed over `to`, which replaces the name, never what a link there pointed to. */
@@ -21,7 +22,7 @@ export function writeSafely(to, text, mode = 0o644) {
 }
 const plainFile = (f) => { try { const s = lstatSync(f); return s.isFile() && !s.isSymbolicLink(); } catch { return false; } };
 
-export function createRequestLoop({ reviewsDir, services, events, agentConnected = () => true, interval = 2000, now = () => Date.now() }) {
+export function createRequestLoop({ reviewsDir, services, events, agentConnected = () => true, grantsFor = () => new Set(), interval = 2000, now = () => Date.now() }) {
   const startedAt = now(), seen = new Set(), waiting = new Map(), allowed = new Set();
   const token = randomBytes(24).toString('hex');
   try { mkdirSync(reviewsDir, { recursive: true }); writeSafely(join(reviewsDir, '.session.json'), `${JSON.stringify({ token, startedAt })}\n`, 0o600); } catch { /* no reviews folder: no requests */ }
@@ -41,7 +42,7 @@ export function createRequestLoop({ reviewsDir, services, events, agentConnected
   }
   async function run(file, req, confirmed) {
     try {
-      if (!allowed.has(req.service)) return ask(file, req, `Your agent wants to use ${req.service} (${req.action}). Allow it for this session?`, 'allow');
+      if (!allowed.has(req.service) && !grantsFor(dirname(dirname(file))).has(req.service)) return ask(file, req, `Your agent wants to use ${req.service} (${req.action}). Allow it for this session?`, 'allow');
       const r = await services.call(req.service, req.action, req.input || {}, { confirmed, by: 'agent' });
       if (r.needsConfirm) return ask(file, req, r.reason, 'spend');
       write(file, { ok: true, result: r.result });

@@ -30,14 +30,22 @@ import { createVault } from './vault.mjs';
 import { createSpend } from './spend.mjs';
 import { createServices } from './services.mjs';
 import { createRequestLoop } from './requests.mjs';
+import { createAgents } from './agents.mjs';
 
-/** The connected agent, from the watcher's heartbeat: fresh (under 60 s) and its process alive. */
-function agentStatus(reviewsDir) {
+/** The connected agent: the watcher's heartbeat (fresh, under 60 s, and its process alive), else a run the workbench launched. */
+function agentStatus(reviewsDir, agents) {
   try {
     const a = JSON.parse(readFileSync(join(reviewsDir, '.agent.json'), 'utf8'));
     let alive = false; try { process.kill(a.pid, 0); alive = true; } catch (e) { alive = e.code === 'EPERM'; }
-    return Date.now() - a.at < 60000 && alive ? { connected: true, agent: String(a.agent || 'an agent') } : { connected: false };
-  } catch { return { connected: false }; }
+    if (Date.now() - a.at < 60000 && alive) return { connected: true, agent: String(a.agent || 'an agent'), via: 'watcher' };
+  } catch { /* no heartbeat */ }
+  const run = agents.running()[0];
+  return run ? { connected: true, agent: String(run.label || run.agent), via: 'launched' } : { connected: false, via: null };
+}
+/** The same, with the default agent and whether it has passed its test (asked of the agents list, so asynchronous). */
+async function agentStatusFull(reviewsDir, agents) {
+  const d = await agents.defaultAgent();
+  return { ...agentStatus(reviewsDir, agents), default: d, ready: !!(d && (await agents.list()).find((r) => r.id === d)?.ready) };
 }
 
 const TYPES = { '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.html': 'text/html; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.wasm': 'application/wasm', '.txt': 'text/plain; charset=utf-8' };
@@ -96,16 +104,17 @@ export async function preview(project, name, plan, plants = undefined, plugins =
 }
 
 /** The server for `project`. `port` is the one it will listen on (the Host check needs it). */
-export function createEditor(initial, { port = initial.port, defaultMap = null, dryRun = false, editorRoot = EDITOR_ROOT, fetchImpl = fetch, home = HOME, stateDir = join(HOME, '.nfgames-editor'), pluginDirs = {}, securityBin = undefined, requestInterval = 2000 } = {}) {
+export function createEditor(initial, { port = initial.port, defaultMap = null, dryRun = false, editorRoot = EDITOR_ROOT, fetchImpl = fetch, home = HOME, stateDir = join(HOME, '.nfgames-editor'), pluginDirs = {}, securityBin = undefined, requestInterval = 2000, agents = null } = {}) {
   let project = initial, jobs = createJobs(project, { dryRun }), startMap = defaultMap, matcher = createMatcher(project);
   const events = createEvents();
   const dirs = { builtinDir: join(EDITOR_ROOT, 'plugins'), userDir: join(stateDir, 'plugins'), packagesDir: join(stateDir, 'packages'), ...pluginDirs };
   const providers = new Map(), vault = createVault({ stateDir, ...(securityBin !== undefined ? { securityBin } : {}) }), spend = createSpend({ stateDir });
+  agents ??= createAgents({ stateDir, events });   // built once: a launched run outlives a project switch
   let services;
   const makePlugins = () => createPluginManager({ ...dirs, stateDir, project, jobs, events, providers, services: () => services, port, fetchImpl, log: (...a) => console.error('plugins:', ...a) });
   let plugins = makePlugins();
   services = createServices({ listPlugins: () => plugins.list(), activate: (id) => plugins.activate(id), providers, vault, spend, events });
-  const requestLoop = () => createRequestLoop({ reviewsDir: project.reviewsDir, services, events, interval: requestInterval, agentConnected: () => agentStatus(project.reviewsDir).connected });
+  const requestLoop = () => createRequestLoop({ reviewsDir: project.reviewsDir, services, events, interval: requestInterval, agentConnected: () => agentStatus(project.reviewsDir, agents).connected, grantsFor: (dir) => agents.grantsFor(dir) });
   let requests = requestLoop();
   const ready = plugins.fire('onStartup', 'onProject');
   project.ctx.dryRun = dryRun;
@@ -194,7 +203,7 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
       if (req.method === 'GET' && path === '/api/plugins') return send(200, { api: API_VERSION, plugins: plugins.list() });
       if (req.method === 'GET' && path === '/api/services') return send(200, { services: services.list(), vault: vault.where, threshold: spend.threshold() });
       if (req.method === 'GET' && path === '/api/services/requests') return send(200, { requests: requests.pending() });
-      if (req.method === 'GET' && path === '/api/agent') return send(200, agentStatus(project.reviewsDir));
+      if (req.method === 'GET' && path === '/api/agent') return send(200, await agentStatusFull(project.reviewsDir, agents));
       { const m = req.method === 'POST' && /^\/api\/services\/(connect|disconnect|budget|call|requests\/answer)$/.exec(path);
         if (m) { const b = (await body()) || {}; try {
           if (m[1] === 'connect') return send(200, services.connect(b.key, b.name, b.value));
@@ -306,7 +315,7 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
   Object.defineProperty(server, 'project', { get: () => project });
   server.switchProject = switchProject;
   Object.defineProperty(server, 'plugins', { get: () => plugins });
-  server.events = events; server.ready = ready;
+  server.events = events; server.ready = ready; server.agents = agents;
   const closeServer = server.close.bind(server);
   server.close = (cb) => { matcher.stop(); requests.stop(); events.close(); plugins.close().finally(() => closeServer(cb)); return server; };
   return server;
