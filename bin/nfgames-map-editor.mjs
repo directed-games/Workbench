@@ -38,6 +38,9 @@ server.on('error', (e) => {
   console.error(e.code === 'EADDRINUSE' ? `map editor: port ${port} is in use (another editor?). Start this one with --port ${port + 1}.` : `map editor: ${e.message}`);
   process.exit(1);
 });
+// an agent the workbench started never outlives it: Ctrl+C, a kill and a quiet end each stop every run first (about 5 s at most)
+for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, () => { server.agents.stopAll().finally(() => process.exit(sig === 'SIGINT' ? 130 : 143)); });
+process.once('beforeExit', () => { server.agents.stopAll(); });
 server.listen(port, HOST, () => {
   console.log(`map editor (${wanted || 'no maps yet'}${dryRun ? ', dry run' : ''}): http://127.0.0.1:${port}/${wanted ? `   saves to ${project.rel(project.planFile(wanted))}` : ''}${project.configFile ? `   config: ${project.rel(project.configFile) || project.configFile}` : '   (no config file: defaults)'}`);
   console.log(`model viewer: http://127.0.0.1:${port}/viewer${project.assetsDir ? `   models: ${project.rel(project.assetsDir) || 'the whole project'}` : '   (no "models" folder in the config)'}`);

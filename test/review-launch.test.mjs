@@ -9,7 +9,7 @@ import { createHost } from '../src/host.mjs';
 import { createAgents } from '../src/agents.mjs';
 import { fakeCommand, sampleCopy, makeGlb, JPEG_SIG } from './helpers.mjs';
 
-// --version prints 1.2.3; the Test prompt gets READY; a real brief is kept as stdin-<n>.txt in the job folder (the first --add-dir), then it ends; mode 'fail' prints a line and exits 1.
+// --version prints 1.2.3; the Test prompt gets READY; a real brief is kept as stdin-<n>.txt in the job folder (the first --add-dir), then it ends; mode 'fail' prints a line and exits 1, 'slow' exits 1 after 1.5 s.
 const STAND_IN = `let a = process.argv.slice(2), fs = require('fs'), path = require('path');
 if (a.includes('--version')) { console.log('1.2.3'); process.exit(0); }
 let s = ''; process.stdin.on('data', (d) => s += d); process.stdin.on('end', () => {
@@ -17,6 +17,7 @@ let s = ''; process.stdin.on('data', (d) => s += d); process.stdin.on('end', () 
   const dir = a[a.indexOf('--add-dir') + 1], n = fs.readdirSync(dir).filter((f) => f.startsWith('stdin-')).length;
   fs.writeFileSync(path.join(dir, 'stdin-' + n + '.txt'), s); fs.writeFileSync(path.join(dir, 'cwd.txt'), process.cwd()); fs.writeFileSync(path.join(dir, 'args.txt'), JSON.stringify(a));
   if (process.env.STAND_MODE === 'fail') { console.log('the last words'); process.exit(1); }
+  if (process.env.STAND_MODE === 'slow') return setTimeout(() => process.exit(1), 1500);
   console.log('hello');
 });`;
 const isolated = (dir) => () => ({ ...process.env, PATH: process.env.PATH.split(delimiter).filter((p) => p.startsWith(dir)).join(delimiter), USERPROFILE: dir, HOME: dir, APPDATA: dir, LOCALAPPDATA: dir });
@@ -131,5 +132,34 @@ describe('a review job starts the agent', () => {
       assert.ok(!existsSync(join(reviews, id, 'run.json')));
       assert.ok(existsSync(join(reviews, id2, 'run.json')) && !existsSync(join(reviews, id2, 'status.json')), 'a live pid is left alone');
     } finally { await new Promise((d) => second.server.close(d)); }
+  });
+  it('a run.json from before the restart is shown as staleRun, blocks a new run with 409, and Clear fails the job without killing anything', async () => {
+    const { id } = await (await post('/api/review', { ...JOB, agent: 'none' })).json(), dir = join(reviews, id);
+    writeFileSync(join(dir, 'run.json'), JSON.stringify({ runId: 'old', agent: 'claude', pid: process.pid, startedAt: 1 }));
+    writeFileSync(join(dir, 'status.json'), JSON.stringify({ state: 'needs-input', question: 'q', summary: '', changedFiles: [] }));
+    const listed = async () => (await (await ask('/api/reviews')).json()).reviews.find((j) => j.id === id);
+    assert.deepEqual((await listed()).staleRun, { pid: process.pid });
+    const r = await post('/api/review/answer', { id, answer: 'go' });
+    assert.equal(r.status, 409); assert.equal((await r.json()).error, `An agent from before the restart may still be running on this job (pid ${process.pid}). Clear it first.`);
+    assert.equal(readJson(join(dir, 'status.json')).state, 'needs-input'); assert.ok(!existsSync(join(dir, 'answer.json')));
+    writeFileSync(join(dir, 'status.json'), JSON.stringify({ state: 'working', summary: '', changedFiles: [] }));
+    assert.equal((await post('/api/review/clear-run', { id: '../x' })).status, 400);
+    assert.equal((await post('/api/review/clear-run', { id: 'nope' })).status, 404);
+    const c = await post('/api/review/clear-run', { id });
+    assert.equal(c.status, 200); assert.deepEqual(await c.json(), { ok: true, cleared: true });
+    assert.ok(!existsSync(join(dir, 'run.json')));
+    const s = readJson(join(dir, 'status.json')); assert.equal(s.state, 'failed'); assert.match(s.summary, /the workbench restarted while/);
+    assert.equal((await listed()).staleRun, undefined);
+    assert.deepEqual(await (await post('/api/review/clear-run', { id })).json(), { ok: true, cleared: false });
+  });
+  it('a run that ends after a project switch still leaves its job failed (last: the project stays switched)', async () => {
+    process.env.STAND_MODE = 'slow';
+    try {
+      const { id, runId } = await (await post('/api/review', JOB)).json(); assert.ok(runId);
+      mkdirSync(join(top, 'other'), { recursive: true });
+      assert.equal((await host.server.switchProject(join(top, 'other'))).ok, true);
+      await settle(agents);
+      assert.equal(readJson(join(reviews, id, 'status.json')).state, 'failed');
+    } finally { delete process.env.STAND_MODE; }
   });
 });

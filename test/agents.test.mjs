@@ -296,7 +296,7 @@ test('a version probe that failed is not remembered: the next list asks again', 
 
 // --- Task 3 fix round: a run always ends, and a bad subscriber cannot break it ---
 const reap = (pid) => { try { if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); else process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } };
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 
 test('a subscriber that throws does not crash the server, orphan the child or skip onExit', async () => {
   const L = await launcher(AGENT("console.log('hello'); setTimeout(() => process.exit(0), 100);"), { outputThrottleMs: 0 });
@@ -367,5 +367,59 @@ test('onExit returns its unsubscribe', async () => {
     let n = 0; const off = L.agents.onExit(() => { n++; }); assert.equal(typeof off, 'function'); off();
     await L.agents.launch({ agent: 'claude', jobDir: L.job(), workdir: L.workdir, brief: 'b' }); await L.waitExit();
     assert.equal(n, 0);
+  } finally { L.t.done(); }
+});
+
+// --- Final fix wave: lifecycle ---
+test('stopAll stops every live run and resolves once they have ended', async () => {
+  const L = await launcher(SLEEP);
+  try {
+    await L.agents.launch({ agent: 'claude', jobDir: L.job('a'), workdir: L.workdir, brief: 'x' });
+    await L.agents.launch({ agent: 'claude', jobDir: L.job('b'), workdir: L.workdir, brief: 'x' });
+    assert.equal(L.agents.running().length, 2);
+    const t0 = Date.now(); await L.agents.stopAll();
+    assert.ok(Date.now() - t0 < 7000); assert.deepEqual(L.agents.running(), []); assert.equal(L.exits.length, 2);
+    assert.ok(L.exits.every((e) => e.reason === 'closed'));
+    await L.agents.stopAll();   // nothing left: resolves at once
+    await new Promise((r) => setTimeout(r, 300));
+  } finally { L.t.done(); }
+});
+test('launch refuses with 409 a job folder whose run.json names a live process from before the restart', async () => {
+  const L = await launcher(SLEEP);
+  try {
+    const jobDir = L.job(); writeFileSync(join(jobDir, 'run.json'), JSON.stringify({ runId: 'old', agent: 'claude', pid: process.pid, startedAt: 1 }));
+    await assert.rejects(L.agents.launch({ agent: 'claude', jobDir, workdir: L.workdir, brief: 'x' }), { code: 409, message: `An agent from before the restart may still be running on this job (pid ${process.pid}). Clear it first.` });
+    assert.deepEqual(L.agents.running(), []); assert.equal(JSON.parse(readFileSync(join(jobDir, 'run.json'), 'utf8')).runId, 'old');
+    const dead = spawnSync(process.execPath, ['-e', '']).pid;   // a run.json whose process is gone does not block
+    writeFileSync(join(jobDir, 'run.json'), JSON.stringify({ runId: 'old', agent: 'claude', pid: dead, startedAt: 1 }));
+    const r = await L.agents.launch({ agent: 'claude', jobDir, workdir: L.workdir, brief: 'x' }); L.agents.stop(r.runId); await L.waitExit();
+  } finally { L.t.done(); }
+});
+test('an onExit listener that unsubscribes itself does not make the next one miss the exit', async () => {
+  const L = await launcher(AGENT("console.log('x');"));
+  try {
+    const got = []; const off = L.agents.onExit(() => { got.push('a'); off(); }); L.agents.onExit(() => got.push('b'));
+    await L.agents.launch({ agent: 'claude', jobDir: L.job(), workdir: L.workdir, brief: 'b' }); await L.waitExit();
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(got, ['a', 'b']);
+  } finally { L.t.done(); }
+});
+test('a run that keeps writing request files is not stopped as idle', async () => {
+  const L = await launcher(SLEEP, { idleCheckMs: 50 });
+  try {
+    const jobDir = L.job(), r = await L.agents.launch({ agent: 'claude', jobDir, workdir: L.workdir, brief: 'x', idleMs: 400 });
+    mkdirSync(join(jobDir, 'requests'));
+    for (let i = 0; i < 12; i++) { const f = join(jobDir, 'requests', `r${i % 2}.json`); writeFileSync(f, `{"n":${i}}`); const t = new Date(Date.now() + i * 1000); utimesSync(f, t, t); await new Promise((res) => setTimeout(res, 100)); }
+    assert.equal(L.exits.length, 0); assert.equal(L.agents.running().length, 1);
+    L.agents.stop(r.runId); await L.waitExit();
+  } finally { L.t.done(); }
+});
+test('touch(runId) keeps an otherwise silent run alive', async () => {
+  const L = await launcher(SLEEP, { idleCheckMs: 50 });
+  try {
+    const r = await L.agents.launch({ agent: 'claude', jobDir: L.job(), workdir: L.workdir, brief: 'x', idleMs: 400 });
+    for (let i = 0; i < 12; i++) { assert.equal(L.agents.touch(r.runId), true); await new Promise((res) => setTimeout(res, 100)); }
+    assert.equal(L.exits.length, 0); assert.equal(L.agents.touch('nope'), false);
+    L.agents.stop(r.runId); await L.waitExit();
   } finally { L.t.done(); }
 });

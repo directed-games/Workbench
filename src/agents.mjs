@@ -1,5 +1,5 @@
 // Agents the workbench can start headless: how each CLI is called, and where its program is found.
-import { appendFileSync, existsSync, mkdirSync, statSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, statSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
@@ -48,6 +48,8 @@ const HELP = { claude: 'Install Claude Code (claude.com/claude-code) and sign in
 const ORDER = ['claude', 'codex', 'gemini'], BARE = /^[A-Za-z0-9._-]+$/, ID = /^[a-z][a-z0-9-]{0,30}$/;
 const own = (o, k) => Object.hasOwn(o, k);
 const tail = (text, n) => text.length > n ? text.slice(-n) : text;
+const alive = (pid) => { if (!Number.isInteger(pid) || pid <= 0) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+export const staleRunMessage = (pid) => `An agent from before the restart may still be running on this job (pid ${pid}). Clear it first.`;
 const killTree = (c) => { try { if (process.platform === 'win32' && c.pid) spawnSync('taskkill', ['/pid', String(c.pid), '/T', '/F'], { windowsHide: true }); else c.kill('SIGKILL'); } catch { /* gone already */ } };
 
 // A custom agent's adapter: its command with {brief} {workdir} {mcpConfig} replaced where they are a whole argument; never confined.
@@ -61,7 +63,7 @@ const resolveProgram = (a, env) => BARE.test(a.program) ? findProgram(a.program,
 
 // The saved list (<stateDir>/agents.json): which agent is the default, the custom ones, and the last test of each with the program it ran.
 // `env` may be a function, read at each use (so a changed PATH is seen).
-export function createAgents({ stateDir, events, env: envOpt = process.env, spawnImpl = spawn, now = Date.now, testTimeoutMs = 60000, idleCheckMs = 30000, outputThrottleMs = 250, drainMs = 2000, forceFinishMs = 10000, killImpl } = {}) {
+export function createAgents({ stateDir, events, env: envOpt = process.env, spawnImpl = spawn, now = Date.now, testTimeoutMs = 60000, idleCheckMs = 30000, outputThrottleMs = 250, drainMs = 2000, forceFinishMs = 10000, stopAllMs = 5000, killImpl } = {}) {
   const file = join(stateDir, 'agents.json'), versions = new Map(), probing = new Map();   // probing: a probe in flight, shared by concurrent callers
   const E = () => typeof envOpt === 'function' ? envOpt() : envOpt;
   const load = () => { try { const s = JSON.parse(readFileSync(file, 'utf8')); return { default: s.default ?? null, custom: Array.isArray(s.custom) ? s.custom : [], tested: s.tested || {} }; } catch { return { default: null, custom: [], tested: {} }; } };
@@ -119,11 +121,19 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
   // An event subscriber that throws must not take the server down or skip the rest of a run's bookkeeping.
   const emit = (name, payload) => { try { events?.emit?.(name, payload); } catch { /* a subscriber's failure is its own */ } };
   const fail = (code, message) => Object.assign(new Error(message), { code });
-  const statusMtime = (d) => { try { return statSync(join(d, 'status.json')).mtimeMs; } catch { return 0; } };
+  // Signs of life besides output: the newest change to status.json, to the requests folder, or to any entry in it (a run waiting on the workbench writes requests and prints nothing).
+  const mtime = (f) => { try { return lstatSync(f).mtimeMs; } catch { return 0; } };
+  const activity = (d) => { let m = Math.max(mtime(join(d, 'status.json')), mtime(join(d, 'requests')));
+    try { for (const n of readdirSync(join(d, 'requests'))) m = Math.max(m, mtime(join(d, 'requests', n))); } catch { /* no requests folder */ }
+    return m; };
+  // A run.json naming a live process that is not one of this workbench's runs: an agent from before a restart (or a reused pid). It is never killed from here.
+  const staleRun = (d) => { let r; try { r = JSON.parse(readFileSync(join(d, 'run.json'), 'utf8')); } catch { return null; }
+    return r && alive(r.pid) && ![...runs.values()].some((x) => x.pid === r.pid) ? { pid: r.pid } : null; };
   async function launch({ agent, jobDir, workdir, brief, addDirs = [], mcpServers = {}, grants = [], idleMs = 20 * 60 * 1000, label } = {}) {
     if (typeof jobDir !== 'string' || !jobDir) throw fail(400, 'a job folder is needed');
     const key = jobKey(jobDir), live = () => [...runs.values()].some((r) => r.key === key);
     if (live()) throw fail(409, 'an agent is already working in this job folder');
+    { const s = staleRun(resolve(jobDir)); if (s) throw fail(409, staleRunMessage(s.pid)); }
     const all = await rows(load()), id = agent ?? all.find((r) => r.isDefault)?.id, row = typeof id === 'string' ? all.find((r) => r.id === id) : null;
     if (!row) throw fail(400, `unknown agent '${id}'`); if (!row.ready) throw fail(400, `agent '${id}' is not ready: test it first`);
     if (live()) throw fail(409, 'an agent is already working in this job folder');   // another launch got in while the list was read
@@ -134,23 +144,25 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     for (const [f, text] of Object.entries(c.files)) { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); }
     const runId = randomBytes(6).toString('hex'), startedAt = now(), win = process.platform === 'win32';
     const child = spawnImpl(prog.file, [...prog.args, ...c.args], { cwd: wd, env: E(), shell: false, windowsHide: true, stdio: [c.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'], detached: !win });
-    const run = { runId, key, agent: id, jobDir: jd, pid: child.pid, startedAt, label, grants: new Set(grants), child, reason: 'exit' };
+    const run = { runId, key, agent: id, jobDir: jd, pid: child.pid, startedAt, label, grants: new Set(grants), child, reason: 'exit', active: now() };
     runs.set(runId, run);
     // Output: everything to agent.log; the last lines kept; one agents/output event per throttle window. Nothing after the run has finished.
-    let recent = '', pending = '', lastEmit = 0, timer = null, active = now(), statusAt = statusMtime(jd), ended = false;
+    let recent = '', pending = '', lastEmit = 0, timer = null, seenAt = activity(jd), ended = false;
     const flush = () => { clearTimeout(timer); timer = null; if (!pending) return; const text = pending; pending = ''; lastEmit = Date.now(); emit('agents/output', { runId, text }); };
-    const onData = (d) => { if (ended) return; const text = String(d); active = now(); try { appendFileSync(logFile, text); } catch { /* the log is a convenience */ }
+    const onData = (d) => { if (ended) return; const text = String(d); run.active = now(); try { appendFileSync(logFile, text); } catch { /* the log is a convenience */ }
       recent = tail(recent + text, 16384); pending += text;
       if (Date.now() - lastEmit >= outputThrottleMs) flush(); else if (!timer) { timer = setTimeout(flush, outputThrottleMs - (Date.now() - lastEmit)); timer.unref?.(); } };
     for (const st of [child.stdout, child.stderr]) { st?.setEncoding?.('utf8'); st?.on('data', onData); }
-    // Idle: no output and no change to status.json for idleMs.
-    const idle = setInterval(() => { const m = statusMtime(jd); if (m !== statusAt) { statusAt = m; active = now(); } if (now() - active >= idleMs) stop(runId, 'idle'); }, idleCheckMs);
+    // Idle: no output, no touch() and no change to status.json or the requests folder for idleMs.
+    const idle = setInterval(() => { const m = activity(jd); if (m !== seenAt) { seenAt = m; run.active = now(); } if (now() - run.active >= idleMs) stop(runId, 'idle'); }, idleCheckMs);
     const finish = (code, extra = '') => { if (ended) return; if (extra) onData(extra); ended = true; flush();
       for (const t of [idle, run.forceTimer, run.drainTimer, ...(run.stopping ? [] : [run.killTimer])]) { clearInterval(t); clearTimeout(t); }   // a stopped run's SIGKILL still fires
+      // elsewhere the run is its own process group: what it left behind (MCP servers and the like) is told to stop too
+      if (!win && !killImpl && Number.isInteger(run.pid)) { try { process.kill(-run.pid, 'SIGTERM'); } catch { /* the group is gone */ } }
       runs.delete(runId); try { rmSync(join(jd, 'run.json'), { force: true }); } catch { /* gone */ }
       const lastLines = recent.split(/\r?\n/).filter((l) => l.trim()).slice(-40);
       emit('agents/exit', { runId, code, reason: run.reason });
-      for (const fn of listeners) { try { fn({ runId, jobDir: jd, code, reason: run.reason, lastLines }); } catch { /* a listener's failure is its own */ } } };
+      for (const fn of [...listeners]) { try { fn({ runId, jobDir: jd, code, reason: run.reason, lastLines, idleMs }); } catch { /* a listener's failure is its own */ } } };   // a copy: a listener may unsubscribe as it runs
     run.finish = finish;
     // The process ending finishes the run once its pipes have closed ('close'), or after a bounded wait when a descendant still holds them.
     child.on('error', (e) => { if (child.pid === undefined) finish(null, `${e.message}\n`); });   // only a failed start ends the run; a failed kill does not
@@ -179,8 +191,17 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     run.forceTimer = setTimeout(() => { hardKill(run); run.finish(null); }, forceFinishMs); run.forceTimer.unref?.();
     kill(run); return true;
   }
+  // Every live run's tree is killed (reason "closed"); resolves when all have finished, or after about stopAllMs, when the rest are hard-killed and finished.
+  async function stopAll() {
+    const left = [...runs.values()]; if (!left.length) return;
+    for (const r of left) stop(r.runId, 'closed');
+    const end = Date.now() + stopAllMs; while (left.some((r) => runs.has(r.runId)) && Date.now() < end) await new Promise((res) => setTimeout(res, 25));
+    for (const r of left) if (runs.has(r.runId)) { hardKill(r); r.finish(null); }
+  }
   return {
-    list: () => rows(load()), test, adapterFor, launch, stop,
+    list: () => rows(load()), test, adapterFor, launch, stop, stopAll,
+    touch: (runId) => { const r = runs.get(runId); if (!r) return false; r.active = now(); return true; },   // a run waiting on the workbench is not idle
+    staleRun: (jobDir) => staleRun(resolve(jobDir)),   // { pid } of an agent from before a restart still named in run.json, else null
     running: () => [...runs.values()].map(({ runId, agent, jobDir, pid, startedAt, label }) => ({ runId, agent, jobDir, pid, startedAt, label })),
     grantsFor: (jobDir) => { const key = jobKey(jobDir); return new Set([...runs.values()].filter((r) => r.key === key).flatMap((r) => [...r.grants])); },
     onExit: (fn) => { listeners.push(fn); return () => { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); }; },   // returns its unsubscribe

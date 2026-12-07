@@ -19,7 +19,7 @@ import { checkFit, checkPlants } from './check.mjs';
 import { createJobs } from './jobs.mjs';
 import { listRefs, resolveRef } from './models.mjs';
 import { readMaterialLibrary, resolveMaterialFile } from './materials.mjs';
-import { briefFor, createReview, failUnfinished, isInside, listReviews, publicWorkflows, reconcileRuns, stoppedSummary, LIMITS } from './reviews.mjs';
+import { briefFor, createReview, failUnfinished, listReviews, publicWorkflows, reconcileRuns, stoppedSummary, LIMITS } from './reviews.mjs';
 import { writeStatus } from './matchloop.mjs';
 import { LOOP, createMatcher } from './match.mjs';
 import { installThree, vendorBase, vendorFile, vendorState } from './vendor.mjs';
@@ -114,9 +114,9 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
   agents ??= createAgents({ stateDir, events });   // built once: a launched run outlives a project switch
   // the last 20 finished runs (runId -> jobDir), so the Agent tab can read a log after the run ended
   const finished = new Map();
-  agents.onExit(({ runId, jobDir }) => { finished.set(runId, jobDir); while (finished.size > 20) finished.delete(finished.keys().next().value); });
-  // A run in a review job's folder that ended before the job said it was finished leaves the job failed (the project current now; a folder since removed is skipped).
-  agents.onExit(({ jobDir, reason, lastLines }) => { try { if (isInside(jobDir, project.reviewsDir) && existsSync(jobDir)) failUnfinished(jobDir, stoppedSummary(reason, lastLines)); } catch { /* the job folder is gone or unwritable: nothing to mark */ } });
+  const offExit = [agents.onExit(({ runId, jobDir }) => { finished.set(runId, jobDir); while (finished.size > 20) finished.delete(finished.keys().next().value); }),
+    // A run in a job folder (one with job.json, whichever project is open now: the launch already kept it in a reviews folder) that ended before the job said it was finished leaves the job failed.
+    agents.onExit(({ jobDir, reason, lastLines }) => { try { if (existsSync(join(jobDir, 'job.json'))) failUnfinished(jobDir, stoppedSummary(reason, lastLines)); } catch { /* the job folder is gone or unwritable: nothing to mark */ } })];
   const reconcile = () => { try { reconcileRuns(project.reviewsDir); } catch { /* no reviews folder */ } };
   reconcile();
   /** The agent a review starts: an id, null for the default, 'none' for a session the user started. Returns the id to launch, or null for 'none'. Throws 400 (bad value), 409 (nobody ready). */
@@ -128,6 +128,8 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
     if (!row || !row.ready) throw Object.assign(new Error('No agent is ready: open Agents to connect one.'), { code: 409 });
     return row.id;
   }
+  /** A job's folder from an id sent by the page (a plain name), else null. */
+  const jobDirOf = (id) => (typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) ? join(project.reviewsDir, id) : null);
   /** Starts `agent` on job `id`: in the model's folder, with only the job folder added (the brief names bin/match.mjs by path: running it needs no write access), and no service grants. */
   async function startJob(agent, id, brief) {
     const dir = join(project.reviewsDir, id), job = JSON.parse(readFileSync(join(dir, 'job.json'), 'utf8')), asset = project.resolveAsset(job.model && job.model.path);
@@ -306,8 +308,20 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
           catch (e) { rmSync(join(project.reviewsDir, id), { recursive: true, force: true }); throw e; }   // not started: the job is not left waiting for nobody
         } catch (e) { return send([400, 409].includes(e.code) ? e.code : 500, { error: e.message }); }
       }
+      // a run.json from before a restart whose pid is still alive: the user says the agent is gone. run.json is removed and the job failed; nothing is killed (the pid may have been reused)
+      if (req.method === 'POST' && path === '/api/review/clear-run') {
+        const b = (await body()) || {}, dir = jobDirOf(b.id);
+        try {
+          if (!dir) throw Object.assign(new Error('not a job id'), { code: 400 });
+          if (!existsSync(join(dir, 'job.json'))) throw Object.assign(new Error(`no such job: ${b.id}`), { code: 404 });
+          if (agents.running().some((r) => resolve(r.jobDir) === resolve(dir))) throw Object.assign(new Error('an agent of this workbench is working on this job: stop it instead'), { code: 409 });
+          if (!existsSync(join(dir, 'run.json'))) return send(200, { ok: true, cleared: false });
+          rmSync(join(dir, 'run.json'), { force: true }); failUnfinished(dir, stoppedSummary('the workbench restarted while the agent ran', []));
+          return send(200, { ok: true, cleared: true });
+        } catch (e) { return send([400, 404, 409].includes(e.code) ? e.code : 500, { error: e.message }); }
+      }
       if (req.method === 'POST' && path === '/api/review/answer') {
-        const b = (await body()) || {}, id = b.id, dir = typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) ? join(project.reviewsDir, id) : null;
+        const b = (await body()) || {}, id = b.id, dir = jobDirOf(id);
         try {
           if (!dir) throw Object.assign(new Error('not a job id'), { code: 400 });
           if (typeof b.answer !== 'string' || !b.answer.trim() || b.answer.length > LIMITS.note) throw Object.assign(new Error(`answer: text of 1 to ${LIMITS.note} characters`), { code: 400 });
@@ -332,7 +346,7 @@ The user answered your question: ${b.answer}. Carry on from the files.`;   // be
           catch (e) { rmSync(join(dir, 'answer.json'), { force: true }); writeFileSync(join(dir, 'status.json'), prev); throw e; }
         } catch (e) { return send([400, 404, 409].includes(e.code) ? e.code : 500, { error: e.message }); }
       }
-      if (req.method === 'GET' && path === '/api/reviews') return send(200, { reviews: listReviews(project) });
+      if (req.method === 'GET' && path === '/api/reviews') return send(200, { reviews: listReviews(project, { staleRun: (dir) => agents.staleRun(dir) }) });
 
       // everything below is about one map, named in the query: a plain folder name under the maps folder, or the default
       const name = project.knownMap(url.searchParams.get('map') ?? fallback());
@@ -393,6 +407,7 @@ The user answered your question: ${b.answer}. Carry on from the files.`;   // be
   Object.defineProperty(server, 'plugins', { get: () => plugins });
   server.events = events; server.ready = ready; server.agents = agents;
   const closeServer = server.close.bind(server);
-  server.close = (cb) => { matcher.stop(); requests.stop(); events.close(); plugins.close().finally(() => closeServer(cb)); return server; };
+  // closing stops every run first (an agent never outlives the workbench), and lets go of the agents' exit listeners
+  server.close = (cb) => { matcher.stop(); requests.stop(); agents.stopAll().catch(() => {}).finally(() => { for (const off of offExit) off(); events.close(); plugins.close().finally(() => closeServer(cb)); }); return server; };
   return server;
 }

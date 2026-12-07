@@ -168,8 +168,8 @@ const jobDirs = (reviewsDir) => (existsSync(reviewsDir)
   ? readdirSync(reviewsDir, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.endsWith('.tmp') && !e.name.startsWith('.') && existsSync(join(reviewsDir, e.name, 'job.json'))).map((e) => e.name).sort().reverse()
   : []);
 
-/** The jobs for the page, newest first: what was asked, and how far a session has got. */
-export function listReviews(project, { limit = 50 } = {}) {
+/** The jobs for the page, newest first: what was asked, and how far a session has got. `staleRun(dir)` names an agent from before a restart ({ pid }), or null. */
+export function listReviews(project, { limit = 50, staleRun = () => null } = {}) {
   return jobDirs(project.reviewsDir).slice(0, limit).map((id) => {
     const dir = join(project.reviewsDir, id), job = readJsonOr(join(dir, 'job.json'), null);
     if (!job) return { id, state: 'unknown', summary: 'job.json cannot be read', pins: 0, changedFiles: [], modelChanged: false };
@@ -191,6 +191,7 @@ export function listReviews(project, { limit = 50 } = {}) {
       agent: typeof job.agent === 'string' ? job.agent : null, state, summary: str('summary'), question: str('question'), updatedAt: str('updatedAt') || null,
       match: loop, rounds, stopReason: STOP_REASONS.includes(str('stopReason')) ? str('stopReason') : '', stopDetail: str('stopDetail'),
       changedFiles: status && Array.isArray(status.changedFiles) ? status.changedFiles.filter((f) => typeof f === 'string') : [], modelChanged,
+      ...(() => { const s = staleRun(dir); return s ? { staleRun: { pid: s.pid } } : {}; })(),
     };
   });
 }
@@ -237,7 +238,8 @@ export function isInside(dir, parent) {
 }
 
 const alive = (pid) => { if (!Number.isInteger(pid) || pid <= 0) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-/** On start: a job folder whose run.json names a process that is gone had its agent die with the workbench. The stale run.json is removed; an unfinished job is failed. Returns the ids failed. */
+/** On start: a job folder whose run.json names a process that is gone had its agent die with the workbench. The stale run.json is removed; an unfinished job is failed. Returns the ids failed.
+ *  A run.json whose process is alive is left alone, and that process is not killed (its pid may have been reused): the page shows it as staleRun, and the user clears it. */
 export function reconcileRuns(reviewsDir, now = new Date()) {
   const out = [];
   for (const id of jobDirs(reviewsDir)) {
