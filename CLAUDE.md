@@ -1,6 +1,6 @@
-# NFGames Map Editor: notes for Claude
+# Directed Workbench: notes for Claude
 
-A map editor in the browser with a 3D model pipeline beside it: reference images, a generated model, a scorer that
+An agentic-first workflow engine for making games (three.js and WebGPU first), with a map editor and a 3D model pipeline: reference images, a generated model, a scorer that
 measures the model against its references, and review jobs in which an agent (Claude Code, Codex, Gemini or one the user adds) improves a model; the workbench starts it. The README describes
 every feature; this file says how to work here and what is waiting to be done.
 
