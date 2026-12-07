@@ -423,22 +423,25 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
       await wb.waitForSelector('.mm-step.on');
       if (!/Model/.test(await wb.locator('.mm-step.on').textContent())) fail('New model: an approved draft reopens on its Model step');
       // step 3, the other way to make it: built in code by your agent. What the editor can fetch has a Get it button
-      // (not pressed here: it downloads from GitHub), ComfyUI's controls go, and with no agent watching Send stays off
+      // (not pressed here: it downloads from GitHub), ComfyUI's controls go, and with no agent watching Send stays off.
+      // All of it is in step 3's second card (Build in Forma, the first, has its own needs list)
       const lantern = () => JSON.parse(readFileSync(join(kept, 'draft.json'), 'utf8'));
-      await wb.waitForSelector('.mm-needs .mm-need.bad', { timeout: 20000 });
-      if ((await wb.locator('.mm-need.bad .mm-get').count()) !== 1) fail('New model: the missing workflows folder has a Get it button');
+      const other = wb.locator('.mm-card').nth(1);
+      await other.locator('.mm-needs .mm-need.bad').first().waitFor({ timeout: 20000 });
+      if ((await other.locator('.mm-need.bad .mm-get').count()) !== 1) fail(`New model: the missing workflows folder has a Get it button (${await other.locator('.mm-need.bad .mm-get').count()})`);
       // the clean-up's program too: where AutoRemesher is missing, its line has the same button
       await wb.locator('.mm [data-key="cleanup"]').check();
-      await wb.waitForSelector('.mm-need:has-text("AutoRemesher")', { timeout: 20000 });
-      if ((await wb.locator('.mm-need.bad:has-text("AutoRemesher")').count()) && !(await wb.locator('.mm-need.bad:has-text("AutoRemesher") .mm-get').count())) fail('New model: a missing AutoRemesher has a Get it button');
+      await other.locator('.mm-need:has-text("AutoRemesher")').first().waitFor({ timeout: 20000 });
+      if ((await other.locator('.mm-need.bad:has-text("AutoRemesher")').count()) && !(await other.locator('.mm-need.bad:has-text("AutoRemesher") .mm-get').count())) fail('New model: a missing AutoRemesher has a Get it button');
       await wb.locator('.mm [data-key="cleanup"]').uncheck();
-      await wb.waitForFunction(() => !/AutoRemesher/.test(document.querySelector('.mm-needs ul')?.textContent || ''), null, { timeout: 20000 });
+      await wb.waitForFunction(() => !/AutoRemesher/.test(document.querySelectorAll('.mm-card')[1]?.querySelector('.mm-needs ul')?.textContent || ''), null, { timeout: 20000 });
       await wb.locator('.mm-maker input[value="code"]').check();
-      await wb.waitForFunction(() => /img2threejs/.test(document.querySelector('.mm-needs ul')?.textContent || '') && !document.querySelector('.mm [data-key="faces"]'), null, { timeout: 20000 });
-      const codeNeeds = await wb.locator('.mm-needs li.mm-need').count(), sendOff = await wb.locator('.mm-go').isDisabled();
+      await wb.waitForFunction(() => /img2threejs/.test(document.querySelectorAll('.mm-card')[1]?.querySelector('.mm-needs ul')?.textContent || '') && !document.querySelector('.mm [data-key="faces"]'), null, { timeout: 20000 });
+      if ((await other.locator('.mm-card-title').textContent()) !== 'Built in code, by your agent') fail('New model: the second card is titled by the way it makes the model');
+      const codeNeeds = await other.locator('.mm-needs li.mm-need').count(), sendOff = await wb.locator('.mm-go').isDisabled();
       await wb.locator('.mm [data-key="length"]').fill('0.4');
       console.log(`new model, built in code: ${codeNeeds} things needed; Send to your agent is ${sendOff && await wb.locator('.mm-go').isDisabled() ? 'off' : 'ON'} with no agent watching; kept as ${lantern().maker}`);
-      if (codeNeeds !== 3 || (await wb.locator('.mm-need.bad .mm-get').count()) !== 1) fail('New model: built in code needs three things, and the missing img2threejs has a Get it button');
+      if (codeNeeds !== 3 || (await other.locator('.mm-need.bad .mm-get').count()) !== 1) fail('New model: built in code needs three things, and the missing img2threejs has a Get it button');
       if (!/Send to your agent/.test(await wb.locator('.mm-go').textContent()) || !(await wb.locator('.mm-go').isDisabled())) fail('New model: Send to your agent is off while something it needs is missing');
       if (!/80k to 180k tokens/.test(await wb.locator('.mm-cost').textContent())) fail('New model: built in code says what it costs');
       if (lantern().maker !== 'code') fail('New model: the way the model is made is kept with the draft');
@@ -456,10 +459,10 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
       await wb.waitForFunction(() => document.querySelector('#sideBody .lent')?.shadowRoot?.querySelector('#drafts button.model'), null, { timeout: 15000 });
       await side('#drafts button.model').first().click();
       await wb.waitForSelector('.mm-score', { timeout: 20000 });
-      const scoreLine = await wb.locator('.mm-score').textContent(), savedLine = await wb.locator('.mm-made p').first().textContent();
+      const scoreLine = await other.locator('.mm-score').textContent(), savedLine = await other.locator('.mm-made p').first().textContent();
       console.log(`new model, built in code: "${savedLine}" "${scoreLine}"`);
       if (scoreLine !== 'Score 0.81 (front 0.86, back 0.84)' || !/4,212 triangles, 9 pieces/.test(savedLine)) fail('New model: a finished build shows its mesh and the editor\'s score');
-      if ((await wb.locator('.mm-made a', { hasText: 'Open in Models' }).count()) !== 1 || !(await wb.locator('.mm-bad', { hasText: 'not toward +Z' }).count())) fail('New model: a finished build opens in Models, and its warnings are shown');
+      if ((await other.locator('.mm-made a', { hasText: 'Open in Models' }).count()) !== 1 || !(await wb.locator('.mm-bad', { hasText: 'not toward +Z' }).count())) fail('New model: a finished build opens in Models, and its warnings are shown');
       if (lantern().build !== undefined || lantern().model?.path !== glb) fail('New model: a finished build is recorded as the draft\'s model, and the draft is free again');
       rmSync(jobDir, { recursive: true, force: true });
       // a second draft from the user's own pictures alone, taken as a set in step 1: each goes where its file name says,
