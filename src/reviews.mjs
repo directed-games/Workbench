@@ -174,7 +174,8 @@ export function listReviews(project, { limit = 50, staleRun = () => null } = {})
     const dir = join(project.reviewsDir, id), job = readJsonOr(join(dir, 'job.json'), null);
     if (!job) return { id, state: 'unknown', summary: 'job.json cannot be read', pins: 0, changedFiles: [], modelChanged: false };
     const hasStatus = existsSync(join(dir, 'status.json')), status = hasStatus ? readJsonOr(join(dir, 'status.json'), null) : null;
-    const state = !hasStatus ? 'queued' : status && STATES.includes(status.state) ? status.state : 'unknown';
+    // no status.json yet: "starting" when the workbench started an agent on it, "queued" while it waits for a watching session
+    const state = !hasStatus ? (typeof job.agent === 'string' && job.agent !== 'none' ? 'starting' : 'queued') : status && STATES.includes(status.state) ? status.state : 'unknown';
     const asset = project.resolveAsset(job.model && job.model.path), file = asset && asset.file;   // a job from before names its model from the models folder
     let modelChanged = false;
     if (file) { try { const s = statSync(file); modelChanged = Math.round(s.mtimeMs) !== job.model.mtime || s.size !== job.model.size; } catch { /* model gone */ } }

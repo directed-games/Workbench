@@ -42,7 +42,7 @@ h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: v
 .job { border-top: 1px solid var(--line); padding: 6px 0; }
 .state { font-size: 11px; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--line); }
 .state.done { color: var(--ok); border-color: var(--ok); } .state.failed, .state.unknown { color: var(--bad); border-color: var(--bad); }
-.state.working, .state.needs-input { color: var(--accent); border-color: var(--accent); }
+.state.working, .state.needs-input, .state.starting { color: var(--accent); border-color: var(--accent); }
 #overlay { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; color: var(--dim); text-align: center; padding: 20px; }
 #overlay > div { pointer-events: auto; max-width: 440px; } #overlay h2 { font-size: 14px; color: var(--text); text-transform: none; letter-spacing: 0; }
 #toolbar { position: absolute; top: 10px; left: 10px; display: flex; gap: 6px; flex-wrap: wrap; max-width: calc(100% - 20px); z-index: 2; } #toolbar select { width: auto; }
@@ -1176,12 +1176,14 @@ for (const id of ['mTarget', 'mRounds', 'mPlateau', 'mScore']) $(id).oninput = (
 $('improve').onclick = () => send({ match: true });
 
 // ---- send, and the jobs
-// the agents a job can go to: the ready ones, the default first, then a session the user started themselves
+// the agents a job can go to: the ready ones, the default first, then a session the user started themselves. An agent
+// whose writes are not held to the model's folder says so in its name, wherever it can be picked.
 let agentList = [];
+const agentOption = (a) => el('option', { value: a.id, textContent: `${a.label || a.id}${a.confined ? '' : " — can write outside the model's folder"}` });
 async function loadAgents() {
   try { agentList = (await api('/api/agents')).agents.filter((a) => a.ready).sort((a, b) => b.isDefault - a.isDefault); } catch { /* keep the list as it was */ }
   const pick = $('agentPick'), was = pick.value;
-  pick.replaceChildren(...agentList.map((a) => el('option', { value: a.id, textContent: a.label || a.id })), el('option', { value: 'none', textContent: 'A session I started myself' }));
+  pick.replaceChildren(...agentList.map(agentOption), el('option', { value: 'none', textContent: 'A session I started myself' }));
   if ([...pick.options].some((o) => o.value === was)) pick.value = was;
   $('agentNote').textContent = agentList.length ? '' : 'No agent is ready: open Agents to connect one.';
 }
@@ -1211,9 +1213,10 @@ async function pollJobs() {
   pollTimer = setTimeout(pollJobs, 3000);
 }
 const STOPS = { 'target-reached': 'Target reached', 'out-of-rounds': 'Out of rounds', plateau: 'Stopped: no longer improving', 'held-back': 'Held back by inconsistent references' };
-// the page redraws the jobs every few seconds: not while the user is typing an answer in one
-const typingAnswer = () => document.activeElement && document.activeElement.closest && document.activeElement.closest('#jobs textarea');
-const answers = new Map();
+// the page redraws the jobs every few seconds: not while the user is typing an answer in one, or picking its agent
+const typingAnswer = () => document.activeElement && document.activeElement.closest && document.activeElement.closest('#jobs textarea, #jobs select');
+const answers = new Map(), answerAgents = new Map();   // per job: the answer typed so far, and an agent picked for it (none picked: the one that ran the job)
+const staleText = (pid) => `An agent from before the restart may still be running on this job (pid ${pid}). Clear it first.`;
 function drawJobs(reviews) {
   if (typingAnswer()) return;
   const queued = reviews.filter((j) => j.state === 'queued' && j.agent === 'none'), oldest = queued.length ? Math.min(...queued.map((j) => Date.parse(j.createdAt))) : null;
@@ -1230,10 +1233,20 @@ function drawJobs(reviews) {
     }
     if (j.summary) kids.push(el('div', { textContent: j.summary }));
     if (j.question) kids.push(el('div', { className: 'bad', textContent: `Question: ${j.question}` }));
+    // an agent from before a restart may still be working on it: nothing starts on the job until the user clears it (nothing is killed)
+    if (j.staleRun) {
+      const clear = el('button', { textContent: 'Clear', title: 'The agent is gone: forget it and mark the job failed (nothing is stopped)' });
+      clear.onclick = async () => { clear.disabled = true; try { await post('/api/review/clear-run', { id: j.id }); pollJobs(); } catch (e) { say(`not cleared: ${e.message}`, 'bad'); clear.disabled = false; } };
+      kids.push(el('div', { className: 'bad stale-run' }, staleText(j.staleRun.pid), ' ', clear));
+    }
     if (j.state === 'needs-input') {
       const ans = el('textarea', { placeholder: 'Your answer', value: answers.get(j.id) || '', oninput: () => answers.set(j.id, ans.value) }), btn = el('button', { textContent: 'Answer', className: 'primary' });
-      btn.onclick = async () => { if (!ans.value.trim()) return; btn.disabled = true; try { await post('/api/review/answer', { id: j.id, answer: ans.value, agent: $('agentPick').value && $('agentPick').value !== 'none' ? $('agentPick').value : undefined }); answers.delete(j.id); pollJobs(); } catch (e) { say(`not sent: ${e.message}`, 'bad'); btn.disabled = false; } };
-      kids.push(el('div', {}, ans, btn));
+      // the agent carrying the answer on: the one that ran the job, unless another is picked here
+      const ran = agentList.find((a) => a.id === j.agent), who = el('select', { className: 'answer-agent', title: 'The agent that carries your answer on', onchange: () => { if (who.value) answerAgents.set(j.id, who.value); else answerAgents.delete(j.id); } },
+        el('option', { value: '', textContent: `The agent that ran it${ran ? ` (${ran.label || ran.id})` : ''}` }), ...agentList.filter((a) => a.id !== j.agent).map(agentOption));
+      if ([...who.options].some((o) => o.value === answerAgents.get(j.id))) who.value = answerAgents.get(j.id);
+      btn.onclick = async () => { if (!ans.value.trim()) return; btn.disabled = true; try { await post('/api/review/answer', { id: j.id, answer: ans.value, ...(who.value ? { agent: who.value } : {}) }); answers.delete(j.id); answerAgents.delete(j.id); pollJobs(); } catch (e) { say(`not sent: ${e.message}`, 'bad'); btn.disabled = false; } };
+      kids.push(el('div', {}, ans, who, btn));
     }
     if (j.state === 'done' && j.modelChanged && j.model === modelPath) kids.push(el('button', { textContent: 'Reload model', onclick: async () => { await listModels(); const m = models.find((x) => x.path === j.model); if (m) { await openModel(m, { keepCamera: true }); } } }));
     return el('div', { className: 'job', title: j.id }, ...kids);

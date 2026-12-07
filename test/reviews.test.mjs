@@ -94,6 +94,11 @@ describe('review jobs', () => {
     const done = list.find((j) => j.id === a);
     assert.equal(done.state, 'done'); assert.equal(done.summary, 'fixed the nose'); assert.deepEqual(done.changedFiles, ['build/x.py']); assert.equal(done.modelChanged, false);
     assert.equal(list.find((j) => j.id === '2026-11-22T041233-light-cruiser').state, 'queued');
+    // a job the workbench started an agent on is "starting" until the agent writes status.json; one left for a watching session is "queued"
+    const { id: c } = createReview(project, { model: MODEL, workflow: 'auto', note: 'c' }, { now: new Date('2026-11-21T00:00:00Z'), agent: 'claude' });
+    const { id: d } = createReview(project, { model: MODEL, workflow: 'auto', note: 'd' }, { now: new Date('2026-11-20T00:00:00Z'), agent: 'none' });
+    assert.equal(listReviews(project).find((j) => j.id === c).state, 'starting'); assert.equal(listReviews(project).find((j) => j.id === d).state, 'queued');
+    for (const id of [c, d]) rmSync(join(inbox, id), { recursive: true });
     const later = new Date(Date.now() + 60000); utimesSync(join(copy.root, 'models', MODEL), later, later);
     assert.equal(listReviews(project).find((j) => j.id === a).modelChanged, true);
   });

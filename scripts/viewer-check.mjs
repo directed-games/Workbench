@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadProject } from '../src/project.mjs';
 import { createEditor } from '../src/server.mjs';
 import { vendorState } from '../src/vendor.mjs';
+import { createReview } from '../src/reviews.mjs';
 import { makeAnimatedGlb, makeFbx, makeGlb } from '../test/helpers.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -110,6 +111,26 @@ try {
   console.log(`mesh.fbx: ${fbx.stats.format}, ${fbx.stats.tris} tris, mats=${fbx.mats.map((m) => m.name).join(', ')}`);
   if (fbx.stats.format !== 'FBX' || fbx.stats.tris !== 1 || !fbx.mats.some((m) => m.name === 'FbxClay')) fail(`FBX failed to load cleanly: ${JSON.stringify(fbx)}`);
   if (!/\.glb/.test(fbx.matchNote)) fail(`FBX match note should say .glb only, got: ${fbx.matchNote}`);
+
+  // 6. The job list: a job the workbench started an agent on reads "starting"; an agent from before a restart shows its
+  //    message and a Clear button, which marks the job failed; a question shows the answer box with its own agent picker
+  const job = (agent, note) => createReview(server.project, { model: 'models/static.glb', workflow: 'auto', note }, { agent }).id;
+  const starting = job('claude', 'starting'), stale = job('claude', 'stale'), asking = job('claude', 'asking'), dir = (id) => join(server.project.reviewsDir, id);
+  writeFileSync(join(dir(stale), 'status.json'), JSON.stringify({ state: 'working', summary: '', changedFiles: [] }));
+  writeFileSync(join(dir(stale), 'run.json'), JSON.stringify({ runId: 'old', agent: 'claude', pid: process.pid, startedAt: 1 }));
+  writeFileSync(join(dir(asking), 'status.json'), JSON.stringify({ state: 'needs-input', question: 'Which nose?', summary: '', changedFiles: [] }));
+  const card = (id) => `#jobs .job[title="${id}"]`;
+  await page.waitForSelector(`${card(stale)} .stale-run button`, { timeout: 8000 });
+  const seen = await page.evaluate(([s, st, a]) => ({ starting: document.querySelector(`#jobs .job[title="${s}"] .state`).textContent, stale: document.querySelector(`#jobs .job[title="${st}"] .stale-run`).textContent,
+    picker: [...document.querySelectorAll(`#jobs .job[title="${a}"] select.answer-agent option`)].map((o) => o.textContent) }), [starting, stale, asking]);
+  console.log(`jobs: starting reads "${seen.starting}"; stale run: "${seen.stale}"; answer picker: ${JSON.stringify(seen.picker)}`);
+  if (seen.starting !== 'starting') fail(`a job with an agent and no status.json should read "starting", got "${seen.starting}"`);
+  if (!seen.stale.includes(`An agent from before the restart may still be running on this job (pid ${process.pid}). Clear it first.`)) fail(`stale run message missing: ${seen.stale}`);
+  if (seen.picker[0] !== 'The agent that ran it') fail(`the answer box's picker should start with "The agent that ran it", got ${JSON.stringify(seen.picker)}`);
+  await page.click(`${card(stale)} .stale-run button`);
+  await page.waitForFunction((id) => { const c = document.querySelector(`#jobs .job[title="${id}"]`); return c && !c.querySelector('.stale-run') && c.querySelector('.state').textContent === 'failed'; }, stale, { timeout: 8000 });
+  if (existsSync(join(dir(stale), 'run.json'))) fail('Clear should remove run.json');
+  console.log('jobs: Clear removed the stale run and the job reads "failed"');
 
   if (errors.length) fail(`console errors:\n  ${errors.join('\n  ')}`); else console.log('console: no errors or warnings');
   await context.close();
