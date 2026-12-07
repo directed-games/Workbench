@@ -67,12 +67,47 @@ export function deactivate() {}   // optional
 | `jobs.run(label, steps)` | one job (the editor runs one at a time); a step is `{ label, run: async (log) => … }` or `{ label, command: [program, …args] }` with the program in `touches.commands`. Returns `{ job, done }` |
 | `routes.get(path, fn)`, `.post(path, fn)` | served at `/api/p/<id><path>`; `fn({ query, body })` returns JSON. To refuse, throw an error whose `code` is 400 to 499: the page gets that status and `{ error }` (and `needsConfirm: true` when the error has it). Any other throw counts as the plugin failing and turns it off |
 | `routes.file(rel)` | for a route to return: the project file itself, sent as an image (`.png`, `.jpg`, `.webp`), JSON or text, anything else as bytes to save; a missing file is a 404 (since 1.1.0) |
-| `agents.list()`, `.defaultAgent()`, `.launch({ agent?, jobDir, workdir?, brief, ... })`, `.stop(runId)`, `.onExit(fn)` | since 1.2.0: start a coding agent headless on a job folder, which must be inside the reviews folder (400 otherwise); the run is labelled with the plugin id |
+| `agents.list()`, `.defaultAgent()`, `.launch(options)`, `.stop(runId)`, `.running()`, `.touch(runId)`, `.onExit(fn)` | since 1.2.0: start a coding agent headless on a job folder of the reviews folder; see [Agents](#agents) below |
 | `events.emit(name, data)` | to the page's live stream, as `<id>/<name>` |
 | `hooks.on(name, fn)` | `check` (warnings for Problems: `[{ kind, text, sel, at }]`), `validate` (errors that stop a save) |
 | `settings.get(key)`, `.set(key, value)` | its settings, with the manifest's defaults |
 | `storage` | a private folder for its own files |
 | `log(…)`, `onDispose(fn)` | write to the editor's log; run something when the plugin unloads |
+
+### Agents
+
+`api.agents` starts the user's coding agent (Claude Code, Codex, Gemini CLI or one they added) headless on a job
+folder. Every run belongs to the workbench: it shows in the Agent tab, the user can stop it, and closing the editor
+stops it.
+
+- **`launch(options)`** → `Promise<{ runId, pid }>`. Options:
+  - `jobDir` (required): the run's job folder. It must be inside the project's reviews folder (400 otherwise). Its
+    `brief.md`, `agent.log` (the raw output), `run.json` (while it runs) and any tools file are written there, never
+    through a link. One run per job folder at a time (409); a folder whose `run.json` names a live process from before a
+    restart is also 409 until the user clears it in the viewer.
+  - `agent`: an agent id; absent or `null` for the default when it is ready, else the first ready one. 400 when the id
+    is unknown or not tested, and `No agent is ready: open Agents to connect one.` when none is ready.
+  - `workdir`: the folder the agent works in (default: `jobDir`).
+  - `addDirs`: more folders it may write (`--add-dir`), as absolute paths. The job folder is not added for you.
+  - `brief`: the instructions, given on its standard input (or as `{brief}` for a custom agent).
+  - `grants`: a list of service names (`"<plugin>/<service>"`) the run may use without the user being asked first;
+    anything but a list of strings is 400. The spend guard still applies.
+  - `mcpServers`: `{ name: { command, args, env } }`, the MCP servers it gets.
+  - `label`: what the Agent tab calls it (default: the plugin id).
+  - `idleMs`: how long it may be silent before it is stopped (default 20 minutes). Output, a change to the job's
+    `status.json` or `requests` folder, or `touch(runId)` counts as activity.
+- **`stop(runId)`** → `true` when the run was live: its process tree is killed and the run ends with reason `stopped`.
+- **`running()`** → this plugin's own live runs: `[{ runId, agent, jobDir, pid, startedAt, label }]`.
+- **`touch(runId)`** → `true` when the run is live: marks it as active, for a run that waits on the workbench (in a
+  request, say) and prints nothing meanwhile.
+- **`onExit(fn)`** → `{ dispose }`: `fn({ runId, agent, jobDir, code, reason, lastLines, idleMs })` after any run ends
+  (not only this plugin's). `reason` is `exit` (it ended by itself; `code` is its exit code), `stopped`, `idle`, or
+  `closed` (the editor closed); `lastLines` are its last 40 readable lines. Undone when the plugin unloads.
+- **`list()`**, **`defaultAgent()`**: the agents the Agents screen shows, and the default's id.
+
+When a run ends in a folder with a `job.json` whose job is still `working` (or has no `status.json`), the server marks
+the job `failed`, with a plain summary of why, **before** plugin `onExit` listeners run. `stopAll()`, which stops every
+run when the editor closes, is the server's own and is not given to plugins.
 
 Everything a plugin registers is undone when it unloads, so it can be turned off or reloaded without restarting the
 editor. A plugin whose `activate`, route or hook throws is turned off alone (the Plugins list says why); the rest of

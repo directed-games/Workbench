@@ -915,9 +915,13 @@ bar shows the default agent as ready, **working on** a job, **watching**, or **â
 
 **Send to agent** starts the chosen agent on the job, in the model's folder, with the job's instructions on its standard
 input. The agent writes `status.json` (`working`, then `done`, `failed` or `needs-input`). When it asks a question, the
-job list shows an answer box, and your answer starts the agent again with it. An agent that ends without reporting
-leaves the job `failed`, with its last lines. An agent that is silent for 20 minutes is stopped. If the editor was
-closed while an agent ran, the job is marked `failed` when it starts again.
+job list shows an answer box, and your answer starts the agent that ran the job again with it (or another you pick
+there). The job reads `starting` until the agent writes its first `status.json`. The Agent tab shows what the agent
+says in plain words; the raw stream stays in the job's `agent.log`. An agent that ends without reporting leaves the
+job `failed`, with why and its last few lines. An agent that is silent for 20 minutes, with no change to its
+`status.json` or its `requests` folder, is stopped. Closing the editor stops every agent it started. If an agent from
+before a restart may still be running on a job, the job says so and nothing starts on it until you press **Clear**
+(which marks the job `failed` and stops nothing).
 
 **A watching session** is the second way. Start any agent that can run commands yourself, point it at
 [`skills/nfgames/SKILL.md`](skills/nfgames/SKILL.md) (which says how to start the editor, watch for work, carry out a
@@ -1062,9 +1066,13 @@ The editor reads and writes files on your machine, so it accepts requests only f
   reads the session token from `.session.json` in the reviews folder. It runs the match script by its absolute path and
   cannot write to the editor's own code.
   The workflow instructions come from the project's own config, looked up by id, never from the text in `job.json`.
-  Service keys never reach it. **Only Codex is confined**: its sandbox holds its writes to the model's folder and the job
-  folder. Claude Code, Gemini CLI and any agent you add are marked **can write outside the model's folder**, because
-  their command lines have no way to stop it; run them only on projects you trust.
+  Service keys never reach it. **Only Codex is confined**: its sandbox holds its writes to the model's folder, the job
+  folder and the temporary folders. Claude Code, Gemini CLI and any agent you add are marked **can write outside the
+  model's folder** (in the Agents screen and in every agent picker), because their command lines have no way to stop
+  it; run them only on projects you trust. The workbench refuses to write through links in a job folder: an agent
+  that leaves a link there (to `agent.log`, `status.json`, `answer.json` and the like) cannot make the workbench write
+  outside it. Gemini gets its tools from a settings file in the job folder and is not started on a model whose folder
+  carries its own `.gemini/settings.json`, which could start programs.
 - **Plugins.** A plugin is trusted code: the user is asked once, and again when it changes (a folder plugin's files, a
   package's pinned bytes), shown what it declares it touches. Built-in plugins are trusted; every other plugin waits until
   approved (the Plugins screen, or `nfgames plugin trust <id>`). Installed packages are cached by their source and checked
