@@ -168,6 +168,7 @@ test('a test that runs past its limit fails with "did not answer"', async () => 
 // --- Task 3: the launcher ---
 import { existsSync, utimesSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
 import { resolve as resolvePath } from 'node:path';
 
 // The stand-in answers the Test prompt, then runs `body` for a real brief.
@@ -313,4 +314,33 @@ test('a run whose process ignores the kill is finished anyway after forceFinishM
     reap(pid); pid = null;
     const again = await L.agents.launch({ agent: 'claude', jobDir, workdir: L.workdir, brief: 'x' }); reap(again.pid);   // the folder is free again
   } finally { if (pid) reap(pid); await new Promise((res) => setTimeout(res, 200)); L.t.done(); }
+});
+
+// --- Task 3 fix round 2 ---
+test('a process that exits while a descendant holds its pipes ends the run after the drain wait', async () => {
+  const t = setup(AGENT('')), events = new EventEmitter(); let fake = false;
+  const spawnImpl = (...a) => { if (!fake) return spawn(...a);
+    const c = new EventEmitter(), pipe = () => Object.assign(new EventEmitter(), { setEncoding() {} });
+    Object.assign(c, { pid: 2147483000, stdout: pipe(), stderr: pipe(), stdin: Object.assign(new EventEmitter(), { end() {} }) });
+    setTimeout(() => c.emit('exit', 0, null), 50); return c; };   // 'close' never comes
+  try {
+    const agents = createAgents({ env: isolated(t.dir), stateDir: t.stateDir, events, spawnImpl, drainMs: 200 });
+    assert.equal((await agents.test('claude')).ok, true); fake = true;
+    const exits = []; agents.onExit((e) => exits.push(e));
+    await agents.launch({ agent: 'claude', jobDir: join(t.dir, 'job'), workdir: t.dir, brief: 'x' });
+    assert.equal(agents.running().length, 1);
+    const end = Date.now() + 3000; while (!exits.length && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
+    assert.equal(exits.length, 1); assert.equal(exits[0].code, 0); assert.equal(exits[0].reason, 'exit'); assert.deepEqual(agents.running(), []);
+  } finally { t.done(); }
+});
+test('launch rejects when run.json cannot be written, leaving no live run and no live child', async () => {
+  const L = await launcher(SLEEP);
+  try {
+    const jobDir = L.job(); mkdirSync(join(jobDir, 'run.json'));   // a folder where the file goes
+    await assert.rejects(L.agents.launch({ agent: 'claude', jobDir, workdir: L.workdir, brief: 'x' }));
+    assert.deepEqual(L.agents.running(), []);
+    assert.equal(L.exits.length, 1);   // onExit has been told
+    assert.equal(L.exits[0].jobDir, resolvePath(jobDir));
+    await new Promise((r) => setTimeout(r, 800));   // the killed process is gone before the folder is removed
+  } finally { L.t.done(); }
 });

@@ -144,7 +144,7 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     // Idle: no output and no change to status.json for idleMs.
     const idle = setInterval(() => { const m = statusMtime(jd); if (m !== statusAt) { statusAt = m; active = now(); } if (now() - active >= idleMs) stop(runId, 'idle'); }, idleCheckMs);
     const finish = (code, extra = '') => { if (ended) return; if (extra) onData(extra); ended = true; flush();
-      for (const t of [idle, run.killTimer, run.forceTimer, run.drainTimer]) { clearInterval(t); clearTimeout(t); }
+      for (const t of [idle, run.forceTimer, run.drainTimer, ...(run.stopping ? [] : [run.killTimer])]) { clearInterval(t); clearTimeout(t); }   // a stopped run's SIGKILL still fires
       runs.delete(runId); try { rmSync(join(jd, 'run.json'), { force: true }); } catch { /* gone */ }
       const lastLines = recent.split(/\r?\n/).filter((l) => l.trim()).slice(-40);
       emit('agents/exit', { runId, code, reason: run.reason });
@@ -157,21 +157,24 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     child.stdin?.on('error', () => {}); if (c.stdin) child.stdin?.end(readFileSync(briefFile));
     try { writeSafely(join(jd, 'run.json'), `${JSON.stringify({ runId, agent: id, pid: child.pid, startedAt }, null, 2)}
 `); }
-    catch (e) { stop(runId); throw e; }   // the run ends on its own; the caller learns it did not start
+    catch (e) { stop(runId); finish(null); throw e; }   // the process is killed; the run is gone at once and the caller learns it did not start
     emit('agents/started', { runId, agent: id, label });
     return { runId, pid: child.pid };
   }
   // The whole process tree: taskkill /T on win32 (not waited for); elsewhere the process group, SIGTERM then SIGKILL after 5 s.
+  const taskkill = (run) => { try { spawn('taskkill', ['/pid', String(run.pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' }).on('error', () => {}); } catch { /* gone */ } };
+  const sig = (run, g) => { try { process.kill(-run.pid, g); } catch { try { run.child.kill(g); } catch { /* gone */ } } };
   const kill = (run) => {
     if (killImpl) return killImpl(run.child, run);
-    if (process.platform === 'win32') { try { spawn('taskkill', ['/pid', String(run.pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' }).on('error', () => {}); } catch { /* gone */ } return; }
-    const sig = (g) => { try { process.kill(-run.pid, g); } catch { try { run.child.kill(g); } catch { /* gone */ } } }; sig('SIGTERM'); run.killTimer = setTimeout(() => sig('SIGKILL'), 5000); run.killTimer.unref?.();
+    if (process.platform === 'win32') return taskkill(run);
+    sig(run, 'SIGTERM'); run.killTimer = setTimeout(() => sig(run, 'SIGKILL'), 5000); run.killTimer.unref?.();
   };
+  const hardKill = (run) => { if (killImpl) return; if (process.platform === 'win32') taskkill(run); else sig(run, 'SIGKILL'); };
   // A run whose process will not die (or whose end is never reported) is finished anyway after forceFinishMs, so its job folder is not locked.
   function stop(runId, reason = 'stopped') {
     const run = runs.get(runId); if (!run) return false;
     if (run.stopping) return true; run.stopping = true; run.reason = reason;
-    run.forceTimer = setTimeout(() => run.finish(null), forceFinishMs); run.forceTimer.unref?.();
+    run.forceTimer = setTimeout(() => { hardKill(run); run.finish(null); }, forceFinishMs); run.forceTimer.unref?.();
     kill(run); return true;
   }
   return {
