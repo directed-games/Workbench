@@ -8,10 +8,10 @@ import { createHost } from '../src/host.mjs';
 import { createAgents } from '../src/agents.mjs';
 import { fakeCommand, sampleCopy, writePlugin } from './helpers.mjs';
 
-// --version prints 1.2.3; the Test prompt gets READY; a real brief prints a line of stream-json (as Claude Code does) and ends.
+// --version prints 1.2.3; the Test prompt gets READY; a brief 'sleep' waits; another brief prints a line of stream-json (as Claude Code does) and ends.
 const STAND_IN = `let a = process.argv.slice(2);
 if (a.includes('--version')) { console.log('1.2.3'); process.exit(0); }
-let s = ''; process.stdin.on('data', (d) => s += d); process.stdin.on('end', () => { if (s.includes('Reply with the single word')) console.log('READY'); else console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'hello log' }] } })); });`;
+let s = ''; process.stdin.on('data', (d) => s += d); process.stdin.on('end', () => { if (s.includes('Reply with the single word')) console.log('READY'); else if (s === 'sleep') setTimeout(() => {}, 60000); else console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'hello log' }] } })); });`;
 const isolated = (dir) => () => ({ ...process.env, PATH: process.env.PATH.split(delimiter).filter((p) => p.startsWith(dir)).join(delimiter), USERPROFILE: dir, HOME: dir, APPDATA: dir, LOCALAPPDATA: dir });
 
 const settle = async (agents) => { for (let i = 0; i < 200 && agents.running().length; i++) await new Promise((r) => setTimeout(r, 50)); await new Promise((r) => setTimeout(r, 100)); };
@@ -27,7 +27,9 @@ describe('agents over HTTP', () => {
     const builtinDir = join(top, 'builtin');
     writePlugin(join(builtinDir, 'runner'), { id: 'nfgames.runner', server: 'server.mjs', activation: ['onRoute'] }, { 'server.mjs': `
 export function activate(api) {
-  api.routes.post('/go', async ({ body }) => { try { return await api.agents.launch({ jobDir: body.jobDir, brief: 'x' }); } catch (e) { throw Object.assign(e, { code: e.code }); } });
+  api.routes.post('/go', async ({ body }) => { try { return await api.agents.launch({ jobDir: body.jobDir, brief: body.brief || 'x' }); } catch (e) { throw Object.assign(e, { code: e.code }); } });
+  api.routes.get('/mine', () => ({ runs: api.agents.running() }));
+  api.routes.post('/touch', ({ body }) => ({ touched: api.agents.touch(body.runId) }));
   api.routes.get('/listen', () => { api.agents.onExit(() => { globalThis.__agentExits = (globalThis.__agentExits || 0) + 1; }); return { ok: true }; });
   api.routes.get('/has', async () => ({ keys: Object.keys(api.agents).sort() }));
 }` });
@@ -62,7 +64,7 @@ export function activate(api) {
   });
   it('a plugin\'s api.agents.launch refuses a job folder outside the reviews folder', async () => {
     assert.deepEqual(Object.keys(await (await ask('/api/p/nfgames.runner/has')).json()).length, 1);
-    assert.deepEqual((await (await ask('/api/p/nfgames.runner/has')).json()).keys, ['defaultAgent', 'launch', 'list', 'onExit', 'stop']);
+    assert.deepEqual((await (await ask('/api/p/nfgames.runner/has')).json()).keys, ['defaultAgent', 'launch', 'list', 'onExit', 'running', 'stop', 'touch']);
     const r = await post('/api/p/nfgames.runner/go', { jobDir: join(top, 'elsewhere') });
     assert.equal(r.status, 400); assert.match((await r.json()).error, /reviews folder/);
     const sneaky = await post('/api/p/nfgames.runner/go', { jobDir: `${host.project.reviewsDir}-other` });   // a sibling that shares the prefix
@@ -78,6 +80,18 @@ export function activate(api) {
     assert.deepEqual(await (await ask(`/api/agents/log?runId=${runId}&from=${all.next}`)).json(), { text: '', next: all.next });
     assert.equal((await ask('/api/agents/log?runId=unknown&from=0')).status, 404);
     assert.equal((await ask('/api/agents/log?from=0')).status, 404);
+  });
+  it('a plugin\'s api.agents.running() lists only its own live runs, and touch(runId) marks a run as active', async () => {
+    const mine = join(host.project.reviewsDir, 'plugin-job'), other = join(top, 'other-job'); mkdirSync(other, { recursive: true });
+    const theirs = await agents.launch({ agent: 'claude', jobDir: other, brief: 'sleep' });
+    const r = await post('/api/p/nfgames.runner/go', { jobDir: mine, brief: 'sleep' }); assert.equal(r.status, 200); const { runId } = await r.json();
+    try {
+      const listed = (await (await ask('/api/p/nfgames.runner/mine')).json()).runs;
+      assert.deepEqual(listed.map((x) => x.runId), [runId]); assert.equal(listed[0].label, 'nfgames.runner');
+      assert.deepEqual(await (await post('/api/p/nfgames.runner/touch', { runId })).json(), { touched: true });
+      assert.deepEqual(await (await post('/api/p/nfgames.runner/touch', { runId: 'nope' })).json(), { touched: false });
+    } finally { agents.stop(theirs.runId); agents.stop(runId); await settle(agents); }
+    assert.deepEqual((await (await ask('/api/p/nfgames.runner/mine')).json()).runs, []);
   });
   it('a plugin onExit listener is removed when the plugin is turned off', async () => {
     await ask('/api/p/nfgames.runner/listen'); globalThis.__agentExits = 0;

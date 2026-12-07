@@ -131,12 +131,17 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
         },
       },
       agents: agents && {
-        list: () => agents.list(), defaultAgent: () => agents.defaultAgent(), stop: (runId) => agents.stop(runId), onExit: (fn) => own(agents.onExit(fn)),   // undone when the plugin is unloaded; returns the unsubscribe
+        list: () => agents.list(), defaultAgent: () => agents.defaultAgent(), stop: (runId) => agents.stop(runId),
+        onExit: (fn) => own(agents.onExit(fn)),   // undone when the plugin is unloaded; returns { dispose }
+        running: () => agents.running().filter((r) => rec.runs.has(r.runId)),   // this plugin's own live runs
+        touch: (runId) => agents.touch(runId),   // marks a run as active (it is waiting on the workbench), so the idle limit does not stop it
         // a run may only work in a job folder of the project's reviews folder (resolved; the boundary is a path separator)
-        launch: (opts = {}) => {
+        launch: async (opts = {}) => {
           const norm = (x) => { const r = resolve(String(x)); return process.platform === 'win32' ? r.toLowerCase() : r; }, top = norm(project.reviewsDir), dir = typeof opts.jobDir === 'string' && opts.jobDir ? norm(opts.jobDir) : null;
           if (!dir || !(dir.startsWith(top.endsWith(sep) ? top : top + sep))) throw Object.assign(new Error(`${p.id}: a job folder must be inside the reviews folder`), { code: 400 });
-          return agents.launch({ ...opts, label: opts.label || p.id });
+          const started = await agents.launch({ ...opts, label: opts.label || p.id }); rec.runs.add(started.runId);
+          const off = agents.onExit(({ runId }) => { if (runId === started.runId) { rec.runs.delete(runId); off(); } });
+          return started;
         },
       },
       server: { port },
@@ -163,7 +168,7 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
     const p = find(id);
     if (!usable(p)) throw Object.assign(new Error(`${id} cannot be activated (${p ? stateOf(p) : 'unknown'})`), { code: 409 });
     if (live.has(id)) return live.get(id);
-    const rec = { disposers: [], routes: new Map(), hooks: new Map(), deactivate: null };
+    const rec = { disposers: [], routes: new Map(), hooks: new Map(), deactivate: null, runs: new Set() };   // runs: the ids of the agent runs it launched, while they live
     live.set(id, rec);
     if (p.manifest.server) {
       try {

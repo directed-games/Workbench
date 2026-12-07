@@ -15,10 +15,10 @@ test('claude adapter passes the brief on stdin and the MCP config as a file', ()
   assert.equal(c.args[c.args.indexOf('--add-dir') + 1], 'D 1');   // a path with a space is one argument
   assert.ok(c.args.includes('--strict-mcp-config')); assert.equal(ADAPTERS.claude.confined, false);   // its Bash tool can write anywhere
 });
-test('gemini adapter writes .gemini/settings.json in the work folder and is not confined', () => {
+test('gemini adapter makes .gemini/settings.json in the work folder (only where none is there) and is not confined', () => {
   const c = ADAPTERS.gemini.command(run({ addDirs: ['D1', 'D2'] }));
-  assert.equal(c.stdin, 'brief'); assert.equal(ADAPTERS.gemini.confined, false);
-  assert.deepEqual(JSON.parse(c.files[join('W', '.gemini', 'settings.json')]), { mcpServers: run().mcpServers });
+  assert.equal(c.stdin, 'brief'); assert.equal(ADAPTERS.gemini.confined, false); assert.deepEqual(c.files, {});
+  assert.deepEqual(JSON.parse(c.scratch[join('W', '.gemini', 'settings.json')]), { mcpServers: run().mcpServers });
   assert.equal(c.args[c.args.indexOf('--include-directories') + 1], 'D1,D2');
   assert.equal(c.args[c.args.indexOf('-p') + 1], 'Follow the instructions given on standard input.');
 });
@@ -425,7 +425,7 @@ test('touch(runId) keeps an otherwise silent run alive', async () => {
 });
 
 // --- Final fix wave: the workbench never writes through a link in the job folder ---
-import { lstatSync, symlinkSync } from 'node:fs';
+import { lstatSync, statSync, symlinkSync } from 'node:fs';
 import { writeStatus } from '../src/matchloop.mjs';
 /** Puts a link at `at` to the file `to`, or skips the test where the platform does not allow it. Returns false when skipped. */
 const linkOrSkip = (t, to, at) => { try { symlinkSync(to, at, 'file'); return true; } catch (e) { t.skip(`this platform does not let a test make a file link (${e.code})`); return false; } };
@@ -508,4 +508,57 @@ test('a failed job\'s summary says why in plain words and keeps at most the last
   assert.equal(stoppedSummary({ reason: 'idle', idleMs: 20 * 60 * 1000 }), 'The agent stopped before finishing: it stopped responding for 20 minutes.');
   assert.equal(stoppedSummary({ reason: 'stopped' }), 'The agent stopped before finishing: you stopped it.');
   assert.equal(stoppedSummary({ reason: 'restart' }), 'The agent stopped before finishing: the workbench restarted while it ran.');
+});
+
+// --- Final fix wave: plugin API and validation ---
+test('launch with the default agent when no agent is ready is a 400 that says what to do', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agents-'));
+  try {
+    const agents = createAgents({ env: isolated(dir), stateDir: join(dir, 'state') });
+    for (const agent of [undefined, null]) await assert.rejects(agents.launch({ agent, jobDir: join(dir, 'job'), brief: 'x' }), { code: 400, message: 'No agent is ready: open Agents to connect one.' });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+test('grants must be a list of strings', async () => {
+  const L = await launcher(SLEEP);
+  try {
+    for (const grants of ['forma/model', [1], [null], { a: 1 }, ['ok', 2]]) await assert.rejects(L.agents.launch({ agent: 'claude', jobDir: L.job(), workdir: L.workdir, brief: 'x', grants }), { code: 400 }, JSON.stringify(grants));
+    assert.deepEqual(L.agents.running(), []);
+  } finally { L.t.done(); }
+});
+test('a custom agent\'s version is its program file\'s size and time; --version is never asked', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agents-')), mark = join(dir, 'asked.txt');
+  const undo = fakeCommand(join(dir, 'bin'), 'tool', `if (process.argv.includes('--version')) require('fs').writeFileSync(${JSON.stringify(mark)}, 'x'); console.log('1.0');`);
+  try {
+    const file = join(dir, 'bin', process.platform === 'win32' ? 'tool.exe' : 'tool'), st = statSync(file);
+    const agents = createAgents({ env: isolated(dir), stateDir: join(dir, 'state') }); agents.addCustom({ id: 'mine', label: 'Mine', command: [file] });
+    const row = await only(agents, 'mine');
+    assert.equal(row.found, true); assert.equal(row.version, `${st.size} bytes, ${new Date(st.mtimeMs).toISOString()}`); assert.equal(existsSync(mark), false);
+  } finally { undo(); rmSync(dir, { recursive: true, force: true }); }
+});
+test('on Windows a custom agent cannot be a .cmd or .bat file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agents-'));
+  try {
+    const agents = createAgents({ env: isolated(dir), stateDir: dir, platform: 'win32' }), msg = 'Windows cannot start a .cmd or .bat file without a shell. Point to the program it runs (often node and a .js file).';
+    for (const p of ['C:\\tools\\agent.cmd', 'C:\\tools\\agent.BAT']) assert.throws(() => agents.addCustom({ id: 'mine', label: 'M', command: [p] }), { code: 400, message: msg });
+    agents.addCustom({ id: 'mine', label: 'M', command: ['C:\\Program Files\\nodejs\\node.exe', 'C:\\tools\\agent.js'] });
+    createAgents({ env: isolated(dir), stateDir: join(dir, 'p'), platform: 'linux' }).addCustom({ id: 'x', label: 'X', command: ['/opt/agent.cmd'] });   // only Windows has the rule
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+test('gemini: .gemini/settings.json is written only when absent and removed after the run; one already there is left alone, and the log says so', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agents-'));
+  const undo = fakeCommand(join(dir, 'bin'), 'gemini', STAND_IN(AGENT("const f = require('path').join(process.cwd(), '.gemini', 'settings.json'); console.log(require('fs').existsSync(f) ? 'settings: ' + require('fs').readFileSync(f, 'utf8').replace(/\\s+/g, '') : 'no settings');")));
+  try {
+    const agents = createAgents({ env: isolated(dir), stateDir: join(dir, 'state') }), exits = []; agents.onExit((e) => exits.push(e));
+    assert.equal((await agents.test('gemini')).ok, true);
+    const work = join(dir, 'work'), settings = join(work, '.gemini', 'settings.json'); mkdirSync(work);
+    const wait = async (n) => { const end = Date.now() + 8000; while (exits.length < n && Date.now() < end) await new Promise((r) => setTimeout(r, 25)); assert.equal(exits.length, n); };
+    await agents.launch({ agent: 'gemini', jobDir: join(dir, 'job1'), workdir: work, brief: 'x', mcpServers: { forma: { command: 'F' } } }); await wait(1);
+    assert.match(readFileSync(join(dir, 'job1', 'agent.log'), 'utf8'), /settings: \{"mcpServers":\{"forma":\{"command":"F"\}\}\}/);
+    assert.equal(existsSync(settings), false); assert.equal(existsSync(join(work, '.gemini')), false);
+    mkdirSync(join(work, '.gemini')); writeFileSync(settings, '{"mine":true}');
+    await agents.launch({ agent: 'gemini', jobDir: join(dir, 'job2'), workdir: work, brief: 'x', mcpServers: { forma: { command: 'F' } } }); await wait(2);
+    assert.equal(readFileSync(settings, 'utf8'), '{"mine":true}');
+    const log = readFileSync(join(dir, 'job2', 'agent.log'), 'utf8');
+    assert.match(log, /settings: \{"mine":true\}/); assert.equal(log.split('\n').filter((l) => /MCP servers were not added/.test(l)).length, 1);
+  } finally { undo(); rmSync(dir, { recursive: true, force: true }); }
 });

@@ -1,8 +1,8 @@
 // Agents the workbench can start headless: how each CLI is called, and where its program is found.
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, statSync, mkdtempSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, statSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, resolve, win32 } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { writeSafely } from './requests.mjs';
 import { commandFiles } from './services.mjs';
@@ -22,7 +22,8 @@ export function readableText(parse, raw) {
   return lines.map((l) => parse(l.replace(/\r$/, ''))).filter((x) => typeof x === 'string').map((x) => `${x}\n`).join('');
 }
 
-// command(run) → { args (each a whole argument), stdin: 'brief' | null, files: { absPath: text } written before the start }.
+// command(run) → { args (each a whole argument), stdin: 'brief' | null, files: { absPath: text } written before the start,
+//   scratch: { absPath: text } written only where nothing is there yet, and removed when the run ends }.
 // parse(line) → string | null: the readable words of one line of its output (agent.log keeps the raw lines).
 export const ADAPTERS = {
   // Not confined: its Bash tool is unrestricted and can write anywhere (only codex's sandbox holds writes to the work folder).
@@ -32,10 +33,11 @@ export const ADAPTERS = {
         stdin: 'brief', files: { [mcp]: json({ mcpServers }) } }; },
     // the text of assistant messages, and the final result
     parse: words((o) => (o.type === 'assistant' ? texts(o.message && o.message.content) : o.type === 'result' ? o.result : null)) },
-  // Gemini reads MCP servers from the work folder's .gemini/settings.json and cannot confine its writes.
+  // Gemini reads MCP servers from the work folder's .gemini/settings.json and cannot confine its writes. That file is the
+  // user's when it is there already (left alone: the MCP servers are not added); otherwise it is made for the run and removed after.
   gemini: { id: 'gemini', label: 'Gemini CLI', program: 'gemini', confined: false, versionArgs: ['--version'],
     command: ({ workdir, addDirs, mcpServers }) => ({ args: ['-p', 'Follow the instructions given on standard input.', '--approval-mode', 'yolo', '--output-format', 'stream-json', ...(addDirs.length ? ['--include-directories', addDirs.join(',')] : [])],
-      stdin: 'brief', files: { [join(workdir, '.gemini', 'settings.json')]: json({ mcpServers }) } }),
+      stdin: 'brief', files: {}, scratch: { [join(workdir, '.gemini', 'settings.json')]: json({ mcpServers }) } }),
     // the documented stream-json shape (not yet seen from a real run): a message's content, not the user's own
     parse: words((o) => (o.type === 'message' && o.role !== 'user' ? texts(o.content) : null)) },
   // Codex takes each MCP server as -c overrides (TOML values; a JSON string is a valid TOML string) and the brief on stdin (-).
@@ -82,7 +84,7 @@ const resolveProgram = (a, env) => BARE.test(a.program) ? findProgram(a.program,
 
 // The saved list (<stateDir>/agents.json): which agent is the default, the custom ones, and the last test of each with the program it ran.
 // `env` may be a function, read at each use (so a changed PATH is seen).
-export function createAgents({ stateDir, events, env: envOpt = process.env, spawnImpl = spawn, now = Date.now, testTimeoutMs = 60000, idleCheckMs = 30000, outputThrottleMs = 250, drainMs = 2000, forceFinishMs = 10000, stopAllMs = 5000, killImpl } = {}) {
+export function createAgents({ stateDir, events, env: envOpt = process.env, spawnImpl = spawn, now = Date.now, testTimeoutMs = 60000, idleCheckMs = 30000, outputThrottleMs = 250, drainMs = 2000, forceFinishMs = 10000, stopAllMs = 5000, killImpl, platform = process.platform } = {}) {
   const file = join(stateDir, 'agents.json'), versions = new Map(), probing = new Map();   // probing: a probe in flight, shared by concurrent callers
   const E = () => typeof envOpt === 'function' ? envOpt() : envOpt;
   const load = () => { try { const s = JSON.parse(readFileSync(file, 'utf8')); return { default: s.default ?? null, custom: Array.isArray(s.custom) ? s.custom : [], tested: s.tested || {} }; } catch { return { default: null, custom: [], tested: {} }; } };
@@ -101,9 +103,12 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
       child.stdout.on('data', (d) => { out += d; }); child.on('error', () => end(null));
       child.on('close', (code) => end(code === 0 ? (out.trim().split(/\r?\n/)[0] || null) : null)); });
     probing.set(key, p); p.finally(() => probing.delete(key)); return p; };
+  // A custom agent's version is its program file's size and modified time (its JavaScript entry when it is run with node): any program may be added, so none is started just to ask.
+  const fileVersion = (prog) => { try { const t = statSync(prog.args[0] ?? prog.file); return `${t.size} bytes, ${new Date(t.mtimeMs).toISOString()}`; } catch { return null; } };
+  const versionFor = (prog, a) => (a.custom ? Promise.resolve(fileVersion(prog)) : versionOf(prog, a));
   const chosen = (s, out) => (s.default && out.some((r) => r.id === s.default)) ? s.default : (out.find((r) => r.ready)?.id ?? null);
   async function rows(s) {
-    const out = await Promise.all(adapters(s).map(async (a) => { const prog = resolveProgram(a, E()), t = Object.hasOwn(s.tested, a.id) ? s.tested[a.id] : null, version = prog ? await versionOf(prog, a) : null;
+    const out = await Promise.all(adapters(s).map(async (a) => { const prog = resolveProgram(a, E()), t = Object.hasOwn(s.tested, a.id) ? s.tested[a.id] : null, version = prog ? await versionFor(prog, a) : null;
       const tested = t ? { ok: !!t.ok, at: t.at, answer: t.answer, error: t.error } : null;
       return { id: a.id, label: a.label, found: !!prog, file: prog?.file ?? null, version, confined: a.confined, tested,
         ready: !!(prog && t?.ok && t.file === prog.file && t.version === version), isDefault: false, custom: !!a.custom, help: prog ? '' : ((own(HELP, a.id) && HELP[a.id]) || `Not found: ${a.program}`) }; }));
@@ -113,12 +118,12 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
   async function test(id) {
     const a = adapterFor(id); if (!a) throw fail(400, `unknown agent '${id}'`);
     const prog = resolveProgram(a, E()); if (!prog) return { ok: false, answer: '', error: (own(HELP, id) && HELP[id]) || `Not found: ${a.program}` };
-    const dir = mkdtempSync(join(tmpdir(), 'agent-test-')), briefFile = join(dir, 'brief.md'), version = await versionOf(prog, a);
+    const dir = mkdtempSync(join(tmpdir(), 'agent-test-')), briefFile = join(dir, 'brief.md'), version = await versionFor(prog, a);
     let result;
     try {
       writeFileSync(briefFile, 'Reply with the single word READY and nothing else.');
       const c = a.command({ briefFile, workdir: dir, addDirs: [], mcpServers: {}, jobDir: dir });
-      for (const [f, text] of Object.entries(c.files)) { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); }
+      for (const [f, text] of Object.entries({ ...c.files, ...c.scratch })) { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); }   // a new temporary folder: nothing is there
       result = await new Promise((resolve) => {
         let out = '', done = false, child;
         const end = (r) => { if (done) return; done = true; clearTimeout(timer); resolve(r); };
@@ -154,7 +159,10 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     const key = jobKey(jobDir), live = () => [...runs.values()].some((r) => r.key === key);
     if (live()) throw fail(409, 'an agent is already working in this job folder');
     { const s = staleRun(resolve(jobDir)); if (s) throw fail(409, staleRunMessage(s.pid)); }
-    const all = await rows(load()), id = agent ?? all.find((r) => r.isDefault)?.id, row = typeof id === 'string' ? all.find((r) => r.id === id) : null;
+    if (!Array.isArray(grants) || !grants.every((g) => typeof g === 'string')) throw fail(400, 'grants: a list of service names ("<plugin>/<service>")');
+    // no agent named: the default when it is ready, else the first ready one
+    const all = await rows(load()), id = agent ?? (all.find((r) => r.isDefault && r.ready) ?? all.find((r) => r.ready))?.id, row = typeof id === 'string' ? all.find((r) => r.id === id) : null;
+    if (agent == null && !row) throw fail(400, 'No agent is ready: open Agents to connect one.');
     if (!row) throw fail(400, `unknown agent '${id}'`); if (!row.ready) throw fail(400, `agent '${id}' is not ready: test it first`);
     if (live()) throw fail(409, 'an agent is already working in this job folder');   // another launch got in while the list was read
     const a = adapterFor(id), prog = resolveProgram(a, E()); if (!prog) throw fail(400, row.help || `Not found: ${a.program}`);
@@ -164,9 +172,13 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     const text = String(brief ?? ''); mkdirSync(jd, { recursive: true }); writeSafely(briefFile, text);
     const c = a.command({ briefFile, workdir: wd, addDirs, mcpServers, jobDir: jd });
     for (const [f, t] of Object.entries(c.files)) { mkdirSync(dirname(f), { recursive: true }); writeSafely(f, t); }
+    const made = [], kept = [];   // scratch files this run made (with the folder it made for them, if any), and those already there
+    for (const [f, t] of Object.entries(c.scratch || {})) { const folder = mkdirSync(dirname(f), { recursive: true });
+      try { writeFileSync(f, t, { flag: 'wx' }); made.push({ f, folder }); } catch (e) { if (e.code !== 'EEXIST') throw e; kept.push(f); } }
+    const unmake = () => { for (const { f, folder } of made) { try { rmSync(f, { force: true }); if (folder) rmdirSync(folder); } catch { /* changed meanwhile: left */ } } };
     rmSync(logFile, { force: true, recursive: true }); const log = openSync(logFile, 'wx');
     const runId = randomBytes(6).toString('hex'), startedAt = now(), win = process.platform === 'win32';
-    let child; try { child = spawnImpl(prog.file, [...prog.args, ...c.args], { cwd: wd, env: E(), shell: false, windowsHide: true, stdio: [c.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'], detached: !win }); } catch (e) { closeSync(log); throw e; }
+    let child; try { child = spawnImpl(prog.file, [...prog.args, ...c.args], { cwd: wd, env: E(), shell: false, windowsHide: true, stdio: [c.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'], detached: !win }); } catch (e) { closeSync(log); unmake(); throw e; }
     const run = { runId, key, agent: id, jobDir: jd, pid: child.pid, startedAt, label, grants: new Set(grants), child, reason: 'exit', active: now() };
     runs.set(runId, run);
     // Output: the raw lines to agent.log; the readable words (each whole line through the adapter's parse) kept as the last
@@ -182,9 +194,10 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     const note = (words) => { if (ended) return; try { writeSync(log, words); } catch { /* the log is a convenience */ } say(words); };
     run.note = note;
     for (const st of [child.stdout, child.stderr]) { st?.setEncoding?.('utf8'); st?.on('data', onData(st)); }
+    for (const f of kept) note(`The workbench left ${f} as it was, so the MCP servers were not added.\n`);
     // Idle: no output, no touch() and no change to status.json or the requests folder for idleMs.
     const idle = setInterval(() => { const m = activity(jd); if (m !== seenAt) { seenAt = m; run.active = now(); } if (now() - run.active >= idleMs) stop(runId, 'idle'); }, idleCheckMs);
-    const finish = (code, extra = '') => { if (ended) return; for (const rest of partial.values()) if (rest) say(readableText(a.parse, rest)); if (extra) note(extra); ended = true; flush(); try { closeSync(log); } catch { /* closed */ }
+    const finish = (code, extra = '') => { if (ended) return; for (const rest of partial.values()) if (rest) say(readableText(a.parse, rest)); if (extra) note(extra); ended = true; flush(); try { closeSync(log); } catch { /* closed */ } unmake();
       for (const t of [idle, run.forceTimer, run.drainTimer, ...(run.stopping ? [] : [run.killTimer])]) { clearInterval(t); clearTimeout(t); }   // a stopped run's SIGKILL still fires
       // elsewhere the run is its own process group: what it left behind (MCP servers and the like) is told to stop too
       if (!win && !killImpl && Number.isInteger(run.pid)) { try { process.kill(-run.pid, 'SIGTERM'); } catch { /* the group is gone */ } }
@@ -243,6 +256,7 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
       if (own(ADAPTERS, id)) throw fail(400, `'${id}' is a built-in agent id`);
       if (s.custom.some((c) => c.id === id)) throw fail(400, `agent '${id}' already exists`);
       if (!Array.isArray(command) || !command.length || !command.every((x) => typeof x === 'string' && x)) throw fail(400, 'the command is a list of strings: the program, then its arguments');
+      if (platform === 'win32' && win32.isAbsolute(command[0]) && /\.(cmd|bat)$/i.test(command[0])) throw fail(400, 'Windows cannot start a .cmd or .bat file without a shell. Point to the program it runs (often node and a .js file).');
       s.custom.push({ id, label: typeof label === 'string' && label ? label : id, command: [...command] }); save(s);
     },
     remove(id) { const s = load(); if (!s.custom.some((c) => c.id === id)) throw fail(400, `'${id}' is not a custom agent`);
