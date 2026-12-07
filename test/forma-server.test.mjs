@@ -4,7 +4,7 @@
 // findEngines in a model-workflow folder made here; jolteon, bonedry and hullyeah are only files there (nothing runs them).
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createHost } from '../src/host.mjs';
@@ -558,6 +558,39 @@ describe('Build in Forma', () => {
     assert.ok(brief.includes(`1  blockout  mean 0.700  before the restart  (in "${join(root, 'models', 'lantern', 'lantern.cycles', '1')}")`), 'each cycle with its folder');
     const after = await settled(id);
     assert.deepEqual(after.status.cycles.map((c) => c.note), ['before the restart', 'after the restart']);
+  });
+
+  it('a round in flight at a hard restart is answered as one to run again, so the resumed agent\'s first round runs at once', async () => {
+    const { id, runId } = await start(FORM, [[{ round: 'blockout', note: 'before the restart' }, { hold: true }], [{ round: 'blockout', note: 'after the restart' }]]);
+    const req = join(reviews, id, 'requests'), session = JSON.parse(readFileSync(join(reviews, '.session.json'), 'utf8'));
+    await until(async () => (await build(id)).status.cycles.length === 1, 'the first round');
+    await host.server.plugins.deactivate('nfgames.forma-workflow');
+    real.stop(runId); await until(() => !real.running().some((r) => r.runId === runId), 'the agent to end');
+    // what a crash leaves of the round in flight: its request with no answer, or with only a { waiting } one (fresh, so the
+    // agent's CLI would wait on it for 45 minutes); the request loop runs neither (one has an answer, the other is too old)
+    const ask = (name, waiting) => {
+      if (waiting) writeFileSync(join(req, `${name}.answer.json`), JSON.stringify({ waiting }));
+      const tmp = join(req, `${name}.tmp`), old = new Date(session.startedAt - 1000);   // given its time before the request loop can see it
+      writeFileSync(tmp, JSON.stringify({ token: session.token, service: 'nfgames.forma-workflow/forma', action: 'cycle', input: { job: id, stage: 'blockout' } }));
+      if (!waiting) utimesSync(tmp, old, old);
+      renameSync(tmp, join(req, `${name}.json`));
+      return name;
+    };
+    const RESTARTED = { ok: false, retry: true, error: 'The workbench restarted before this round ran: run it again.' };
+    const final = (name) => JSON.parse(readFileSync(join(req, `${name}.answer.json`), 'utf8'));
+    const unanswered = ask(`cycle-2-${session.startedAt - 1000}-aaaaaaaa`), waited = ask(`cycle-2-${Date.now()}-bbbbbbbb`, 'Cycle 2: building, scoring and rendering lit.');
+    const b = await build(id);                                          // the plugin starts again: both are answered, and marked delivered
+    assert.equal(b.status.state, 'failed');
+    for (const n of [unanswered, waited]) { assert.deepEqual(final(n), RESTARTED, n); assert.ok(existsSync(join(req, `${n}.delivered`)), `${n} is marked delivered`); }
+    // one left by an agent that outlived the restart, found only at the launch
+    const late = ask(`cycle-3-${Date.now()}-cccccccc`, 'Cycle 3: getting ready.');
+    const r = await post('/build/resume', { id });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(final(late), RESTARTED); assert.ok(existsSync(join(req, `${late}.delivered`)));
+    // the new agent's round is not held by any of them: it runs, and nothing tells it to wait
+    const after = await settled(id);
+    assert.deepEqual(after.status.cycles.map((c) => c.note), ['before the restart', 'after the restart']);
+    assert.doesNotMatch(said(), /still running|The last round's result was never shown/);
   });
 
   it('something in the way in the job folder is a 409 in plain words, and the plugin stays on', async () => {
