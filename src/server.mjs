@@ -186,8 +186,15 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
       if (!hostAllowed(req.headers.host, port)) return send(403, { error: `local only: open http://127.0.0.1:${port}/` });
       const url = new URL(req.url, 'http://x'), path = url.pathname;
       const body = async (limit = MAX_BODY) => {
-        const parts = []; let size = 0;
-        for await (const part of req) { size += part.length; if (size > limit) { req.resume(); throw Object.assign(new Error('too big'), { code: 413 }); } parts.push(part); }
+        // a body over the limit is read to its end and dropped (up to 64 MB more), so the connection stays usable for the
+        // next request; leaving the loop early would destroy the request and hang the client's next request on that connection
+        const parts = []; let size = 0, over = false;
+        for await (const part of req) {
+          size += part.length;
+          if (size > limit) { over = true; if (size > limit + 64 * 1024 * 1024) { res.setHeader('Connection', 'close'); break; } continue; }
+          parts.push(part);
+        }
+        if (over) throw Object.assign(new Error('too big'), { code: 413 });
         return JSON.parse(Buffer.concat(parts).toString('utf8'));
       };
       if (req.method === 'GET' && (path === '/' || path === '/index.html')) return send(200, shellPage(), 'text/html; charset=utf-8');

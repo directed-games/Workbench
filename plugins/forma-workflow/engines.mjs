@@ -3,7 +3,7 @@
 // async and has a 10 s limit. What is missing comes back with how to set it up.
 import { execFile } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
-import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { commandFiles } from '../../src/services.mjs';
 
 const PROBE_MS = 10000;
@@ -69,7 +69,9 @@ export async function findEngines({ workflowDir, editorRoot, python, platform = 
   }
 
   out.missing = [];
-  const say = (id, text, path, optional) => out.missing.push({ id, text, help: helpFor(path, dir !== null), ...(optional ? { optional: true } : {}) });
+  // path: where it was looked for; where: the same from the model-workflow folder, with / (what the page shows, path in its title)
+  const where = (path) => (dir === null ? null : relative(dir, path).split(sep).join('/'));
+  const say = (id, text, path, optional) => out.missing.push({ id, text, help: helpFor(path, dir !== null), path, where: where(path), ...(optional ? { optional: true } : {}) });
   if (!out.forma) say('forma', 'Forma is not built', want.forma);
   if (!out.formaRef) say('formaRef', 'forma-ref (the reference checker) is not built', want.formaRef);
   if (!out.jolteon) say('jolteon', 'Jolteon (the renderer) is not built', want.jolteon);

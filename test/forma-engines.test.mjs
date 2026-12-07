@@ -65,6 +65,9 @@ describe('finding the forma workflow engines', () => {
     const j = e.missing.find((m) => m.id === 'jolteon');
     assert.equal(j.help, `Not found at ${join(dir, 'jolteon', 'target', 'release', `jolteon${X}`)}. Set up the engines: use "Set up with my agent" (FOR-AGENTS.md), or build it with cargo as FOR-AGENTS.md says.`);
     assert.ok(j.text);
+    // the page shows each missing engine by its place in the model-workflow folder; the full path is kept beside it
+    assert.equal(j.path, join(dir, 'jolteon', 'target', 'release', `jolteon${X}`)); assert.equal(j.where, `jolteon/target/release/jolteon${X}`);
+    assert.equal(e.missing.find((m) => m.id === 'scripts').where, 'forma-directed/workflow');
     assert.equal(e.jolteon, null);
   });
   it('python without numpy is missing with "pip install numpy pillow"', async () => {

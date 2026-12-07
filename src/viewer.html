@@ -1182,10 +1182,10 @@ $('improve').onclick = () => send({ match: true });
 // ---- send, and the jobs
 // the agents a job can go to: the ready ones, the default first, then a session the user started themselves. An agent
 // whose writes are not held to the model's folder says so in its name, wherever it can be picked.
-let agentList = [];
+let agentList = [], allAgents = [];   // the ready agents (default first), and every agent (for one that ran a job and is not ready now)
 const agentOption = (a) => el('option', { value: a.id, textContent: `${a.label || a.id}${a.confined ? '' : " — can write outside the model's folder"}` });
 async function loadAgents() {
-  try { agentList = (await api('/api/agents')).agents.filter((a) => a.ready).sort((a, b) => b.isDefault - a.isDefault); } catch { /* keep the list as it was */ }
+  try { allAgents = (await api('/api/agents')).agents; agentList = allAgents.filter((a) => a.ready).sort((a, b) => b.isDefault - a.isDefault); } catch { /* keep the list as it was */ }
   const pick = $('agentPick'), was = pick.value;
   pick.replaceChildren(...agentList.map(agentOption), el('option', { value: 'none', textContent: 'A session I started myself' }));
   if ([...pick.options].some((o) => o.value === was)) pick.value = was;
@@ -1198,8 +1198,12 @@ function updateSend() { $('send').disabled = !model || (!draft.pins.length && !d
 let builds = [];
 const projectPath = (p) => (!info || !info.models || info.models === '.' ? p : `${info.models}/${p}`);   // the viewer's paths are from its models root
 const liveBuild = () => { if (!modelPath) return null; const dir = projectPath(modelPath).split('/').slice(0, -1).join('/'); return builds.find((b) => (b.state === 'working' || b.state === 'needs-input') && b.dir === dir) || null; };
+// Build in Forma off or not installed (a 404): asked again only once the workbench's plugins change
+let buildsOff = false;
+try { window.top.nfWorkbench?.on?.('plugins/changed', () => { buildsOff = false; loadBuilds(); }); } catch { /* not in the workbench */ }
 async function loadBuilds() {
-  try { const r = await fetch('/api/p/nfgames.forma-workflow/builds'); builds = r.ok ? await r.json() : []; if (!Array.isArray(builds)) builds = []; } catch { builds = []; }
+  if (buildsOff) return;
+  try { const r = await fetch('/api/p/nfgames.forma-workflow/builds'); if (r.status === 404) buildsOff = true; builds = r.ok ? await r.json() : []; if (!Array.isArray(builds)) builds = []; } catch { builds = []; }
   drawBuild();
 }
 let shownBuild;
@@ -1284,8 +1288,10 @@ function drawJobs(reviews) {
     if (j.state === 'needs-input') {
       const ans = el('textarea', { placeholder: 'Your answer', value: answers.get(j.id) || '', oninput: () => answers.set(j.id, ans.value) }), btn = el('button', { textContent: 'Answer', className: 'primary' });
       // the agent carrying the answer on: the one that ran the job, unless another is picked here
-      const ran = agentList.find((a) => a.id === j.agent), who = el('select', { className: 'answer-agent', title: 'The agent that carries your answer on', onchange: () => { if (who.value) answerAgents.set(j.id, who.value); else answerAgents.delete(j.id); } },
-        el('option', { value: '', textContent: `The agent that ran it${ran ? ` (${ran.label || ran.id})` : ''}${ran && !ran.confined ? " — can write outside the model's folder" : ''}` }), ...agentList.filter((a) => a.id !== j.agent).map(agentOption));
+      // the agent that ran it: the job's, or the default one when the job names none; one that is not ready says so
+      const ranId = j.agent || (allAgents.find((a) => a.isDefault) || {}).id || null, ran = allAgents.find((a) => a.id === ranId), ready = agentList.some((a) => a.id === ranId);
+      const who = el('select', { className: 'answer-agent', title: 'The agent that carries your answer on', onchange: () => { if (who.value) answerAgents.set(j.id, who.value); else answerAgents.delete(j.id); } },
+        el('option', { value: '', textContent: `The agent that ran it${ranId ? ` (${ready ? ran.label || ran.id : `${ranId} (not ready)`})` : ''}${ran && !ran.confined ? " — can write outside the model's folder" : ''}` }), ...agentList.filter((a) => a.id !== ranId).map(agentOption));
       if ([...who.options].some((o) => o.value === answerAgents.get(j.id))) who.value = answerAgents.get(j.id);
       btn.onclick = async () => { if (!ans.value.trim()) return; btn.disabled = true; try { await post('/api/review/answer', { id: j.id, answer: ans.value, ...(who.value ? { agent: who.value } : {}) }); answers.delete(j.id); answerAgents.delete(j.id); pollJobs(); } catch (e) { say(`not sent: ${e.message}`, 'bad'); btn.disabled = false; } };
       kids.push(el('div', {}, ans, who, btn));

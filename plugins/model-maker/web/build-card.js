@@ -28,7 +28,7 @@ const attrs = (e, map) => { for (const [k, v] of Object.entries(map)) e.setAttri
 export function createBuildCard({ api, form, draft, redraw }) {
   const f = { kind: guessKind(draft()?.description), moves: '', notes: '', cycles: 15, checkpoints: true, agent: '' };
   let needs = null, checking = false, agents = null, refs = null, measuring = false, builds = [], instructions = undefined, starting = false, error = null, setupRun = null;
-  let gone = false;
+  let gone = false, another = false;   // another: the form opened under a live build ("New build anyway")
   const slug = () => draft().slug;
 
   async function check() {
@@ -36,7 +36,7 @@ export function createBuildCard({ api, form, draft, redraw }) {
     try { needs = await api.services.call(SERVICE, 'status', {}); }
     catch (e) { needs = { ready: false, off: true, checks: [{ id: 'plugin', ok: false, text: `Build in Forma did not answer: ${e.message}`, help: 'See Plugins: "Build in Forma" must be on.' }] }; }
     checking = false;
-    if (!gone) { redraw(); if (needs && !needs.ready && instructions === undefined) loadInstructions(); }
+    if (!gone) { redraw(); if (instructions === undefined) loadInstructions(); }
   }
   async function loadAgents() {
     try { agents = (await json('/api/agents')).agents.filter((a) => a.ready).sort((a, b) => b.isDefault - a.isDefault); } catch { agents = []; }
@@ -80,39 +80,49 @@ export function createBuildCard({ api, form, draft, redraw }) {
     starting = false; if (!gone) redraw();
   }
 
-  /** Why Build is off, in plain words, or null when it can start. */
+  /** Why Build is off: every blocker, in plain words, joined by " · "; null when it can start. */
   function whyNot() {
-    if (!needs) return 'Checking what this step needs…';
-    if (needs.off) return 'Build in Forma is not on: see Plugins.';
-    const missing = needs.checks.filter((c) => c.ok === false && !c.optional);
-    if (missing.length) return `Not ready: ${missing.map((c) => c.text).join('; ')}. Set the engines up below.`;
-    if (agents === null) return 'Looking for your agents…';
-    if (!agents.length) return 'No agent is ready: open Agents to connect one and test it.';
-    if (!f.kind) return 'Say what it is first.';
-    if (!(Number(form.length) > 0)) return 'Give the longest side in metres first.';
-    const n = Number(f.cycles); if (!Number.isInteger(n) || n < 1 || n > 60) return 'Cycles must be a whole number from 1 to 60.';
-    if (builds.some((b) => OPEN.includes(b.state))) return 'This model is already being built: open its build.';
-    return null;
+    const no = [];
+    if (!needs) no.push('checking what this step needs');
+    else if (needs.off) no.push('Build in Forma is not on: see Plugins');
+    else { const n = needs.checks.filter((c) => c.ok === false && !c.optional).length; if (n) no.push(`${n} ${n === 1 ? 'engine is' : 'engines are'} missing (see What this step needs)`); }
+    if (agents === null) no.push('looking for your agents');
+    else if (!agents.length) no.push('no agent is ready');
+    if (!f.kind) no.push('say what it is');
+    if (!(Number(form.length) > 0)) no.push('give the longest side in metres');
+    const n = Number(f.cycles); if (!Number.isInteger(n) || n < 1 || n > 60) no.push('cycles must be a whole number from 1 to 60');
+    if (builds.some((b) => OPEN.includes(b.state))) no.push('this model is already being built: open its build');
+    return no.length ? `Not ready: ${no.join(' · ')}` : null;
   }
 
   // ---- drawing
   const key = (e, k) => { e.dataset.key = `fw:${k}`; return e; };
   const label = (text, forId) => h('label', { textContent: text, htmlFor: forId });
   const btn = (text, onclick, { cls = '', disabled = false, title = '' } = {}) => h('button', { type: 'button', className: `mm-btn ${cls}`, textContent: text, onclick, disabled, title });
+  /** Why Set up with my agent cannot run, or null: it needs FOR-AGENTS.md and a ready agent. */
+  const setupWhy = () => (instructions === undefined ? 'Looking for the setup instructions…' : instructions === null ? 'Setup instructions are not installed yet.' : agents && !agents.length ? 'Connect an agent first: open Agents.' : null);
   function needsBox() {
     const head = h('div', { className: 'mm-row' }, h('h3', { textContent: 'What this step needs' }), h('span', { className: 'grow' }), btn(checking ? 'Checking…' : 'Check again', () => check(), { disabled: checking }));
     if (!needs) return h('div', { className: 'mm-needs' }, head, h('p', { className: 'mm-wait', textContent: 'Checking…' }));
+    // a missing engine: its name, and where it was looked for from the model-workflow folder (the whole path in the title);
+    // how to set them up is said once, below the list
     const row = (c) => h('li', { className: `mm-need ${c.ok ? 'ok' : c.optional ? 'unknown' : 'bad'}` }, h('span', { className: 'mark', textContent: c.ok ? '✓' : c.optional ? '!' : '✕', title: c.ok ? 'There' : c.optional ? 'Missing, not needed for a build' : 'Missing' }),
-      h('div', {}, h('div', { textContent: `${c.text}${c.ok ? '' : c.optional ? ' (not needed to build)' : ''}` }), !c.ok && c.help ? h('div', { className: 'mm-note', textContent: c.help }) : null));
+      h('div', {}, h('div', { textContent: `${c.text}${c.ok ? '' : c.optional ? ' (not needed to build)' : ''}` }),
+        c.ok ? null : c.where ? h('div', { className: 'mm-where', textContent: c.where, title: c.path || '' }) : c.path ? null : c.help ? h('div', { className: 'mm-note', textContent: c.help }) : null));
     const rows = needs.checks.map(row), missing = needs.checks.some((c) => c.ok === false && !c.optional);
     if (!missing) return h('div', { className: 'mm-needs' }, head, h('details', {}, h('summary', { className: 'mm-need ok', textContent: '✓ Everything a build needs is there.' }), h('ul', {}, ...rows)));
-    const copyBtn = instructions === null ? btn('Setup instructions are not installed yet.', null, { disabled: true }) : btn('Copy setup instructions', copy, { disabled: instructions === undefined, title: 'FOR-AGENTS.md, to paste to an agent in a terminal' });
+    const why = setupWhy();
+    const copyBtn = btn('Copy setup instructions', copy, { disabled: typeof instructions !== 'string', title: typeof instructions === 'string' ? 'FOR-AGENTS.md, to paste to an agent in a terminal' : 'Setup instructions are not installed yet.' });
     return h('div', { className: 'mm-needs' }, head,
       h('p', { className: 'mm-note', textContent: 'A build runs on this computer: Forma and forma-ref build and score the model, Jolteon renders it lit, and Python checks the pictures. None of it comes with the workbench.' }),
       h('ul', {}, ...rows),
-      needs.off ? h('div', { className: 'mm-row' }, btn('Open Plugins', () => api.commands.execute('core/plugins'))) : h('div', { className: 'mm-row', style: 'margin-top:8px' },
-        btn(setupRun ? 'Setting up…' : 'Set up with my agent', setUp, { cls: 'primary', disabled: !!setupRun, title: 'Your default agent follows FOR-AGENTS.md: it gets and builds the engines beside the workbench' }), copyBtn,
-        btn('Open Settings', () => api.commands.execute('core/settings'), { title: 'Where the model-workflow folder and Python are set' })));
+      needs.off ? h('div', { className: 'mm-row' }, btn('Open Plugins', () => api.commands.execute('core/plugins'))) : h('div', {},
+        h('p', { className: 'mm-note mm-searched' }, needs.dir ? 'Looked for them in ' : 'No model-workflow folder was found: ', needs.dir ? h('span', { className: 'mm-where', textContent: needs.dir }) : null,
+          needs.dir ? ' (the model-workflow folder). Set up with my agent gets and builds them there, as FOR-AGENTS.md says; or set the folder in Settings.' : 'put the Workbench beside the engines, or set the folder in Settings (Build in Forma, workflowDir).'),
+        h('div', { className: 'mm-row' },
+          btn(setupRun ? 'Setting up…' : 'Set up with my agent', setUp, { cls: 'primary mm-setup', disabled: !!setupRun || !!why, title: why || 'Your default agent follows FOR-AGENTS.md: it gets and builds the engines beside the workbench' }),
+          why && !setupRun ? h('span', { className: 'mm-note mm-setup-why' }, why.replace(' open Agents.', ' '), /open Agents/.test(why) ? btn('Open Agents', () => api.commands.execute('core/agents')) : null) : null,
+          copyBtn, btn('Open Settings', () => api.commands.execute('core/settings'), { title: 'Where the model-workflow folder and Python are set' }))));
   }
   function refsBox() {
     const head = h('div', { className: 'mm-row' }, h('h3', { textContent: 'Check the references' }), h('span', { className: 'grow' }), btn(measuring ? 'Checking…' : 'Check again', () => measure(), { disabled: measuring, title: 'forma-ref measure on the approved views: seconds, no graphics card. It only warns.' }));
@@ -141,11 +151,8 @@ export function createBuildCard({ api, form, draft, redraw }) {
     if (agents === null) agent.append(h('option', { textContent: 'Looking for your agents…' }));
     else if (!agents.length) agent.append(h('option', { textContent: 'No agent is ready' }));
     else agent.value = f.agent;
-    return h('section', { className: 'mm-card' },
-      h('div', { className: 'mm-row' }, h('h3', { className: 'mm-card-title', textContent: 'Build in Forma' }), h('span', { className: 'mm-tag', textContent: 'first choice' })),
-      h('p', { className: 'mm-note', textContent: 'Your agent writes the model as a Forma script, at true size with its moving parts, and improves it cycle by cycle. The workbench builds, scores and renders every cycle against these references, and stops at checkpoints for you to look.' }),
-      live || last ? h('div', { className: 'mm-made' }, h('p', { textContent: live ? `A build of this model is ${STATE[live.state]}: cycle ${live.cycles} of ${live.max}${typeof live.mean === 'number' ? `, mean ${live.mean.toFixed(3)}` : ''}.` : `The last build of this model is ${STATE[last.state] || last.state}, after ${last.cycles} cycle${last.cycles === 1 ? '' : 's'}.` }),
-        btn('Open its build', () => openBuild(live || last), { cls: live ? 'primary' : '' })) : null,
+    // with a build of this model open, the card is that build; the form is behind "New build anyway" (off while it is open)
+    const formParts = [
       h('div', { className: 'mm-form' },
         h('div', {}, label('What it is', 'fw-kind'), kind),
         h('div', {}, label('Longest side (m)', 'fw-length'), length),
@@ -157,10 +164,21 @@ export function createBuildCard({ api, form, draft, redraw }) {
       needsBox(),
       refsBox(),
       h('div', { className: 'mm-row', style: 'margin-top:12px' },
-        h('span', { className: 'mm-note mm-why', textContent: why || `Ready: ${f.cycles} cycles${f.checkpoints ? ', stopping at checkpoints' : ', without stopping'}.` }),
+        h('span', { className: `mm-why ${why ? 'mm-note' : 'mm-ok'}`, textContent: why || `Ready: ${f.cycles} cycles${f.checkpoints ? ', stopping at checkpoints' : ', without stopping'}.` }),
         h('span', { className: 'grow' }),
         btn(starting ? 'Starting…' : 'Build', build, { cls: 'primary mm-build', disabled: !!why || starting, title: why || 'Starts your agent on the build and opens its tab' })),
-      error ? h('p', { className: 'mm-bad' }, error.text, ' ', error.open && live ? btn('Open its build', () => openBuild(live)) : null) : null);
+      error ? h('p', { className: 'mm-bad' }, error.text, ' ', error.open && live ? btn('Open its build', () => openBuild(live)) : null) : null];
+    let more = null;
+    if (live) {
+      more = h('details', { className: 'mm-another', open: another, ontoggle: (e) => { another = e.target.open; } }, h('summary', { textContent: 'New build anyway' }),
+        h('p', { className: 'mm-note', textContent: 'Off while this build is open: a model has one build at a time. Stop it in its tab first, or let it finish.' }), ...formParts);
+    }
+    return h('section', { className: 'mm-card' },
+      h('div', { className: 'mm-row' }, h('h3', { className: 'mm-card-title', textContent: 'Build in Forma' }), h('span', { className: 'mm-tag', textContent: 'first choice' })),
+      h('p', { className: 'mm-note', textContent: 'Your agent writes the model as a Forma script, at true size with its moving parts, and improves it cycle by cycle. The workbench builds, scores and renders every cycle against these references, and stops at checkpoints for you to look.' }),
+      live || last ? h('div', { className: `mm-made${live ? ' mm-live' : ''}` }, h('p', { textContent: live ? `A build of this model is ${STATE[live.state]}: cycle ${live.cycles} of ${live.max}${typeof live.mean === 'number' ? `, mean ${live.mean.toFixed(3)}` : ''}.` : `The last build of this model is ${STATE[last.state] || last.state}, after ${last.cycles} cycle${last.cycles === 1 ? '' : 's'}.` }),
+        btn('Open its build', () => openBuild(live || last), { cls: live ? 'primary' : '' })) : null,
+      ...(live ? [more] : formParts));
   }
   const subs = [api.events.on(`${PLUGIN}/changed`, () => loadBuilds()), api.events.on('agents/changed', () => loadAgents()),
     api.events.on('agents/exit', (e) => { if (e && e.runId === setupRun) { setupRun = null; check(); } })];

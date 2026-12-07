@@ -6,7 +6,7 @@
 //   node scripts/browser-check.mjs --screenshot docs/editor.png      also pictures of the sample map, before any edit
 //                                                           (docs/editor.png from above, docs/editor-3d.png in 3D)
 //   node scripts/browser-check.mjs --shots <folder>                 also pictures of New model's step 3 and of a Build tab
-//                                                           (step3.png, build-tab.png), from the fixture in scripts/fixtures/
+//                                                           (step3.png, step3-needs.png, build-tab.png, full.png), from the fixture in scripts/fixtures/
 //   node scripts/browser-check.mjs --url http://127.0.0.1:8794/ --project examples/sample
 //                                                           a server already running (npm start -- --port 8794) on that project
 //
@@ -443,45 +443,89 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
       if (cards.join('|') !== 'Build in Forma|Generate with ComfyUI') fail(`step 3: Build in Forma comes first and Generate with ComfyUI second (${cards.join(', ')})`);
       await wb.waitForFunction(() => /not built/.test(document.querySelector('.mm-card')?.textContent || '') && /forma-ref/.test(document.querySelector('.mm-card')?.textContent || '') && !document.querySelector('.mm-card .mm-wait'), null, { timeout: 30000 });
       const card = wb.locator('.mm-card').first();
+      // a build of this model waits: the card is that build, and the form is behind "New build anyway"
+      if (!/A build of this model is waiting for you/.test(await card.locator('.mm-made').textContent())) fail('step 3: a live build of this model is said first');
+      if (await card.locator('#fw-kind').isVisible()) fail('step 3: the form is folded away while a build of this model is open');
+      await card.locator('.mm-another > summary').click();
       if (!(await card.locator('.mm-build').isDisabled())) fail('step 3: Build is off while the engines are missing');
       const why = await card.locator('.mm-why').textContent();
       console.log(`step 3: Build is off: ${why}`);
-      if (!/Not ready: .*Forma is not built/.test(why)) fail(`step 3: the reason Build is off is said in plain words (${why})`);
-      if (!(await card.locator('.mm-btn', { hasText: 'Set up with my agent' }).count())) fail('step 3: Set up with my agent is offered when an engine is missing');
-      const copyText = await card.locator('.mm-needs .mm-btn').nth(2).textContent();
-      if (!/Copy setup instructions|Setup instructions are not installed yet\./.test(copyText)) fail(`step 3: the copy button says what it copies, or that there is nothing yet (${copyText})`);
+      if (!/^Not ready: [0-9]+ engines are missing \(see What this step needs\) · no agent is ready · .*already being built/.test(why)) fail(`step 3: every reason Build is off, once each, in plain words (${why})`);
+      // each missing engine once: its name and where it was looked for, from the model-workflow folder (the whole path in the title)
+      const where = await card.locator('.mm-needs .mm-need.bad .mm-where').evaluateAll((es) => es.map((e) => [e.textContent, e.title]));
+      if (where.length !== 6 || where.some(([t, full]) => !full.endsWith(t.replace(/\//g, full.includes('\\') ? '\\' : '/')) || /Set up the engines/.test(t))) fail(`step 3: a missing engine shows where it was looked for, short, with the whole path in its title: ${JSON.stringify(where)}`);
+      if ((await card.locator('.mm-needs').first().textContent()).split('Set up with my agent').length > 3) fail('step 3: how to set up is said once, not on every row');
+      const setup = card.locator('.mm-setup');
+      if (!(await setup.isDisabled()) || !/Setup instructions are not installed yet\./.test(await card.locator('.mm-setup-why').textContent())) fail('step 3: Set up with my agent is off, and says why, while FOR-AGENTS.md is missing');
+      if (!(await card.locator('.mm-btn', { hasText: 'Copy setup instructions' }).isDisabled())) fail('step 3: Copy setup instructions is off while there are none');
       if ((await card.locator('#fw-kind').inputValue()) !== 'vehicle') fail('step 3: What it is is guessed from the description (a skiff is a vehicle)');
       for (const id of ['fw-kind', 'fw-length', 'fw-moves', 'fw-notes', 'fw-cycles', 'fw-checkpoints', 'fw-agent']) if (!(await wb.locator(`label[for="${id}"]`).count())) fail(`step 3: ${id} has a label`);
-      if (shots) { mkdirSync(resolve(shots), { recursive: true }); await card.locator('#fw-length').fill('4.2'); await wb.locator('.mm h2').click(); await wb.waitForTimeout(500);
-        // the step scrolls inside its tab: the page is made tall enough to show it whole, then put back
-        const tall = await wb.evaluate(() => { const p = document.querySelector('.mm').closest('.doc-pane') || document.querySelector('.mm'); return p.scrollHeight - p.clientHeight; });
-        await wb.setViewportSize({ width: 1600, height: 900 + tall }); await wb.waitForTimeout(300);
-        await wb.screenshot({ path: join(resolve(shots), 'step3.png') }); await wb.setViewportSize({ width: 1600, height: 900 }); console.log(`screenshot: ${join(shots, 'step3.png')}`); }
+      const named = await wb.locator('.mm-grid .mm-pic-label').allTextContents();
+      if (named[0] !== 'concept' || named.length < 5) fail(`step 3: the reference pictures are named (${named})`);
+      await card.locator('#fw-length').fill('4.2'); await wb.locator('.mm h2').click();
+      await card.locator('.mm-another > summary').click();   // folded again, for the picture
+      // the pictures: the bottom panel is put away while they are taken (back after the comparison)
+      const toggleBottom = () => wb.evaluate(() => window.__workbench.commands.execute('core/toggle-bottom'));
+      if (shots) {
+        mkdirSync(resolve(shots), { recursive: true }); await toggleBottom(); await wb.waitForTimeout(500); await wb.screenshot({ path: join(resolve(shots), 'step3.png') }); console.log(`screenshot: ${join(shots, 'step3.png')}`);
+        await card.locator('.mm-another > summary').click(); await card.locator('.mm-needs').first().evaluate((e) => e.scrollIntoView({ block: 'start' })); await wb.waitForTimeout(300);
+        await wb.screenshot({ path: join(resolve(shots), 'step3-needs.png') }); console.log(`screenshot: ${join(shots, 'step3-needs.png')}`); await card.locator('.mm-another > summary').click();
+      }
 
       await wb.evaluate((f) => window.__workbench.commands.execute('nfgames.forma-workflow/open-build', { id: f.id, name: f.name }), fixture);
       await wb.waitForFunction(() => document.querySelectorAll('.fw-cycle').length === 2 && document.querySelector('.fw-line.add'), null, { timeout: 20000 });
       const tab = await wb.evaluate(() => ({ title: [...document.querySelectorAll('.doc-tab')].map((t) => t.textContent).find((t) => /^Build:/.test(t)), state: document.querySelector('.fw-state').textContent,
         top: document.querySelector('.fw-top').textContent, question: document.querySelector('.fw-question')?.textContent, first: document.querySelector('.fw-cycle.on b').textContent,
-        views: document.querySelectorAll('.fw-view').length, adds: document.querySelectorAll('.fw-line.add').length, dels: document.querySelectorAll('.fw-line.del').length }));
+        seg: [...document.querySelectorAll('.fw-detail .fw-seg-b')].map((b) => b.textContent), on: document.querySelector('.fw-detail .fw-seg-b.on')?.textContent,
+        pair: document.querySelectorAll('.fw-single .fw-pair img').length, adds: document.querySelectorAll('.fw-line.add').length, dels: document.querySelectorAll('.fw-line.del').length,
+        list: Math.round(document.querySelector('.fw-list').getBoundingClientRect().width), output: document.querySelector('.fw-top button[aria-label^="Open the agent"]').disabled }));
       console.log(`build tab: ${JSON.stringify(tab)}`);
       if (!/^Build: Check skiff/.test(tab.title || '')) fail('the Build tab is titled Build: <name>');
-      if (tab.state !== 'Waiting for you' || !/Cycle 2 of 15/.test(tab.top) || !/Stage: parts/.test(tab.top) || !/Mean 0\.848/.test(tab.top)) fail('the Build tab says the state in words, the stage, the cycle of the budget and the mean');
-      if (!/Checkpoint after blockout/.test(tab.question || '')) fail('a waiting build shows its question');
-      if (tab.first !== 'Cycle 2' || tab.views !== 4 || !tab.adds || !tab.dels) fail('the newest cycle is shown first, with its views and the script\'s change');
-      await wb.waitForFunction(() => [...document.querySelectorAll('.fw-detail img')].every((i) => i.complete && i.naturalWidth > 0), null, { timeout: 20000 });
-      const sized = await wb.evaluate(() => [...document.querySelectorAll('.fw-detail .fw-pic img')].map((i) => [i.naturalWidth, Math.round(i.getBoundingClientRect().width)]));
+      if (tab.state !== 'Waiting for you' || !/Cycle 2 of 15/.test(tab.top) || !/Stage: parts/.test(tab.top) || !/Mean 0\.848/.test(tab.top) || !/Max cycles/.test(tab.top)) fail('the Build tab says the state in words, the stage, the cycle of the max cycles and the mean');
+      if (!tab.output) fail('Agent output is off when no agent is running');
+      if (!/Checkpoint after blockout/.test(tab.question || '') || !/Add cycles/.test(await wb.locator('.fw-ask').textContent())) fail('a waiting build shows its question, with Add cycles');
+      if (tab.first !== 'Cycle 2' || !tab.adds || !tab.dels) fail('the newest cycle is shown first, with the script\'s change');
+      if (tab.seg.join() !== 'front,back,left,right,hero,sheet,All' || tab.on !== 'front') fail(`the view selector offers the views there are and All, the first view chosen: ${tab.seg} (${tab.on})`);
+      if (tab.pair !== 2) fail('one view shows the reference and the render side by side');
+      if (tab.list > 210) fail(`the cycle list is a narrow column (${tab.list} px)`);
+      await wb.waitForFunction(() => [...document.querySelectorAll('.fw-detail img, .fw-list img')].every((i) => i.complete && i.naturalWidth > 0), null, { timeout: 20000 });
+      const sized = await wb.evaluate(() => [...document.querySelectorAll('.fw-detail .fw-pic img, .fw-list img')].map((i) => [i.naturalWidth, Math.round(i.getBoundingClientRect().width)]));
       if (!sized.length || sized.some(([n, w]) => w > n + 1)) fail(`renders are never scaled up: ${JSON.stringify(sized)}`);
-      for (const b of await wb.locator('.fw-top button, .fw-ask button').all()) if (!((await b.getAttribute('aria-label')) || (await b.textContent()).trim())) fail('every button of the Build tab has a label');
+      for (const b of await wb.locator('.fw-top button, .fw-ask button, .fw-detail button').all()) if (!((await b.getAttribute('aria-label')) || (await b.textContent()).trim())) fail('every button of the Build tab has a label');
+      // → and ← step through the views while the cycle has the focus; All shows every view
+      await wb.locator('.fw-detail').focus(); await wb.keyboard.press('ArrowRight');
+      if ((await wb.locator('.fw-detail .fw-seg-b.on').textContent()) !== 'back') fail('→ shows the next view');
+      await wb.keyboard.press('ArrowLeft'); await wb.keyboard.press('ArrowLeft');
+      if ((await wb.locator('.fw-detail .fw-seg-b.on').textContent()) !== 'All' || (await wb.locator('.fw-all .fw-view').count()) !== 6) fail('← from the first view goes round to All, which shows every view');
+      await wb.locator('.fw-detail .fw-seg-b', { hasText: 'front' }).click();
+      if (shots) { await wb.waitForTimeout(600); await wb.screenshot({ path: join(resolve(shots), 'build-tab.png') }); console.log(`screenshot: ${join(shots, 'build-tab.png')}`); }
+      // the full-size comparison: side by side first (both at their own size), then Flip (Space shows the other), Esc out
+      await wb.locator('.fw-single .nf-btn', { hasText: 'Compare at full size' }).click();
+      await wb.waitForFunction(() => [...document.querySelectorAll('.fw-full img')].length === 2 && [...document.querySelectorAll('.fw-full img')].every((i) => i.complete && i.naturalWidth > 0), null, { timeout: 5000 });
+      const side = await wb.evaluate(() => ({ mode: document.querySelector('.fw-full .fw-seg-b.on')?.textContent, imgs: [...document.querySelectorAll('.fw-full img')].map((i) => [i.naturalWidth, Math.round(i.getBoundingClientRect().width)]) }));
+      if (side.mode !== 'Side by side' || side.imgs.some(([n, w]) => n !== w)) fail(`the full-size comparison opens side by side, both at their own size: ${JSON.stringify(side)}`);
+      if (shots) { await wb.screenshot({ path: join(resolve(shots), 'full.png') }); console.log(`screenshot: ${join(shots, 'full.png')}`); }
+      await wb.locator('.fw-full .fw-seg-b', { hasText: 'Flip' }).click();
+      const flip = async () => wb.evaluate(() => [...document.querySelectorAll('.fw-full img')].map((i) => i.alt).join());
+      const before = await flip(); await wb.keyboard.press(' '); const after = await flip();
+      if (!/reference/.test(after) || before === after || (await wb.locator('.fw-full img').count()) !== 1) fail(`Flip shows one picture and Space shows the other (${before} -> ${after})`);
+      await wb.locator('.fw-full .fw-seg-b', { hasText: 'Slider' }).click();
+      if ((await wb.locator('.fw-full .fw-wipe img').count()) !== 2) fail('Slider lays the reference over the render');
+      await wb.keyboard.press('Escape');
+      if (await wb.locator('.fw-full').count()) fail('Esc closes the comparison');
+      if (shots) await toggleBottom();
+      // the list: ↓ selects the cycle before; it folds away and stays folded
       await wb.locator('.fw-list').focus(); await wb.keyboard.press('ArrowDown');
       if ((await wb.locator('.fw-cycle.on b').textContent()) !== 'Cycle 1') fail('↓ in the cycle list selects the cycle before');
       if (!/first cycle/.test(await wb.locator('.fw-diff').textContent())) fail('the first cycle\'s script is shown whole, as new');
-      if (shots) { await wb.keyboard.press('ArrowUp'); await wb.waitForTimeout(600); await wb.screenshot({ path: join(resolve(shots), 'build-tab.png') }); console.log(`screenshot: ${join(shots, 'build-tab.png')}`); await wb.keyboard.press('ArrowDown'); }
       await wb.keyboard.press('Enter');
-      await wb.waitForSelector('.fw-full img', { timeout: 5000 });
-      const whole = await wb.evaluate(() => { const i = document.querySelector('.fw-full img'); return [i.naturalWidth, Math.round(i.getBoundingClientRect().width), /hero/.test(i.src)]; });
-      if (whole[0] !== whole[1] || !whole[2]) fail(`Enter opens the cycle's render whole, at its own size: ${JSON.stringify(whole)}`);
-      await wb.keyboard.press('Escape');
-      if (await wb.locator('.fw-full').count()) fail('Esc closes the whole picture');
+      await wb.waitForSelector('.fw-full img', { timeout: 5000 }); await wb.keyboard.press('Escape');
+      await wb.locator('.fw-fold').click();
+      if (await wb.locator('.fw-list').isVisible()) fail('the cycle list folds away');
+      const kept = await wb.evaluate(() => Object.keys(localStorage).some((k) => k.startsWith('fw-list-folded:')));
+      if (!kept) fail('a folded cycle list is remembered');
+      await wb.locator('.fw-fold').click();
+      if (!(await wb.locator('.fw-list').isVisible())) fail('the cycle list comes back');
     } catch (e) { fail(`Build in Forma: ${e.message}`); }
     await wb.close();
   }

@@ -127,7 +127,10 @@ try {
   console.log(`jobs: starting reads "${seen.starting}"; stale run: "${seen.stale}"; answer picker: ${JSON.stringify(seen.picker)}`);
   if (seen.starting !== 'starting') fail(`a job with an agent and no status.json should read "starting", got "${seen.starting}"`);
   if (!seen.stale.includes(`An agent from before the restart may still be running on this job (pid ${process.pid}). Clear it first.`)) fail(`stale run message missing: ${seen.stale}`);
-  if (seen.picker[0] !== 'The agent that ran it') fail(`the answer box's picker should start with "The agent that ran it", got ${JSON.stringify(seen.picker)}`);
+  // the job's agent (claude, not ready here) is named, says it is not ready, and carries the unconfined warning
+  const ranIt = "The agent that ran it (claude (not ready)) — can write outside the model's folder";
+  const pickerOk = await page.waitForFunction(([a, want]) => document.querySelector(`#jobs .job[title="${a}"] select.answer-agent option`)?.textContent === want, [asking, ranIt], { timeout: 8000 }).then(() => true, () => false);
+  if (!pickerOk) fail(`the answer box's picker should start with ${JSON.stringify(ranIt)}, got ${JSON.stringify(seen.picker)}`);
   await page.click(`${card(stale)} .stale-run button`);
   await page.waitForFunction((id) => { const c = document.querySelector(`#jobs .job[title="${id}"]`); return c && !c.querySelector('.stale-run') && c.querySelector('.state').textContent === 'failed'; }, stale, { timeout: 8000 });
   if (existsSync(join(dir(stale), 'run.json'))) fail('Clear should remove run.json');

@@ -59,3 +59,9 @@
 .mm-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0 var(--nf-s3); }
 .mm select { font: inherit; color: var(--nf-text); background: var(--nf-raised); border: 1px solid var(--nf-line); border-radius: var(--nf-radius); padding: 5px 8px; max-width: 100%; }
 .mm-form select { width: 100%; }
+.mm-pic-label { position: absolute; left: 6px; top: 6px; z-index: 1; font-size: 11px; color: var(--nf-text); background: var(--nf-panel); border: 1px solid var(--nf-line); border-radius: 999px; padding: 1px 8px; pointer-events: none; }
+/* Build in Forma: where a missing engine was looked for, small and in mono (the whole path in its title) */
+.mm-where { font: var(--nf-mono); font-size: 11px; color: var(--nf-dim); overflow-wrap: anywhere; }
+.mm-searched { margin: var(--nf-s2) 0; } .mm-setup-why { display: inline-flex; align-items: center; gap: var(--nf-s2); } .mm-ok { color: var(--nf-ok); }
+.mm-another { margin-top: var(--nf-s2); } .mm-another > summary { cursor: pointer; color: var(--nf-dim); } .mm-another[open] > summary { margin-bottom: var(--nf-s2); }
+.mm-made.mm-live { border: 1px solid var(--nf-accent); border-radius: var(--nf-radius); padding: var(--nf-s2) var(--nf-s3); }

@@ -167,6 +167,7 @@ describe('Build in Forma', () => {
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.equal(r.body.result.ready, true); assert.equal(r.body.result.gpu, false);
     assert.ok(['forma', 'formaRef', 'jolteon', 'python', 'scripts'].every((id) => r.body.result.checks.some((c) => c.id === id && c.ok)), JSON.stringify(r.body.result.checks));
+    assert.equal(typeof r.body.result.dir, 'string', 'status names the model-workflow folder it looked in');
   });
 
   it('POST /build launches the agent and two cycles are recorded', async () => {
@@ -426,6 +427,15 @@ describe('Build in Forma', () => {
     assert.ok(JSON.parse(readFileSync(join(jobDir, 'pins.json'), 'utf8')).every((p) => p.read === true), 'printed pins are marked read');
     rmSync(join(top, 'go'), { force: true });
     await settled(id);
+  });
+
+  it('a body over 24 MB gets 413 on /build/pins, and the other plugin routes keep their 2 MB limit', async () => {
+    const { id } = await start(FORM, [[{ hold: true }]]);
+    await until(async () => (await build(id)).running, 'the agent to run');
+    assert.equal((await post('/build/pins', { id, note: 'x', padding: 'y'.repeat(25 * 1024 * 1024) })).status, 413);
+    assert.equal((await post('/build/settings', { id, padding: 'y'.repeat(3 * 1024 * 1024) })).status, 413);
+    assert.ok(!existsSync(join(reviews, id, 'pins.json')), 'nothing is written');
+    assert.equal((await post('/build/stop', { id })).status, 200); await stopped(id);
   });
 
   it('pins on an ended build get 409', async () => {

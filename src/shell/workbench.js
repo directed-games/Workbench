@@ -138,6 +138,8 @@ window.nfWorkbench = {
   openView: (view, query) => openView(view, query).catch((e) => toast(e.message, 'error')),
   /** Runs a workbench command for a page ('nfgames.model-maker/new-model', { slug }). */
   run: (id, ...args) => commands.execute(String(id), ...args).catch((e) => toast(e.message, 'error')),
+  /** Hears a workbench event for a page ('plugins/changed'); returns { dispose }. */
+  on: (name, fn) => onEvent(String(name), fn),
 };
 
 // ---- which panels show: the side panel (tools), the inspector and the bottom panel (Jobs, Problems, Output), each

@@ -222,9 +222,11 @@ export function activate(api) {
     const e = await engines(), missing = new Map(e.missing.map((m) => [m.id, m]));
     const known = [['forma', 'Forma is built'], ['formaRef', 'forma-ref (the reference checker) is built'], ['jolteon', `Jolteon (the renderer) is built${e.jolteonGpu ? ', for the GPU' : ''}`],
       ['bonedry', 'BoneDry (rigging and motion) is built'], ['hullyeah', 'hullyeah (the mesh finisher) is built'], ['scripts', 'The workflow scripts are there'], ['python', 'Python has numpy and Pillow']];
-    const checks = known.map(([id, said]) => (missing.has(id) ? { id, ok: false, text: missing.get(id).text, help: missing.get(id).help } : { id, ok: true, text: said, help: '' }));
-    for (const m of e.missing) if (!known.some(([id]) => id === m.id)) checks.push({ id: m.id, ok: false, text: m.text, help: m.help, optional: true });
-    return { ready: e.missing.every((m) => m.optional), checks, gpu: !!e.jolteonGpu };
+    // a missing engine also says where it was looked for: path, and where (from the model-workflow folder, dir)
+    const miss = (m) => ({ id: m.id, ok: false, text: m.text, help: m.help, ...(m.path ? { path: m.path, where: m.where } : {}) });
+    const checks = known.map(([id, said]) => (missing.has(id) ? miss(missing.get(id)) : { id, ok: true, text: said, help: '' }));
+    for (const m of e.missing) if (!known.some(([id]) => id === m.id)) checks.push({ ...miss(m), optional: true });
+    return { ready: e.missing.every((m) => m.optional), checks, gpu: !!e.jolteonGpu, dir: e.dir };
   });
   // measure { slug, length? }: forma-ref's check of a draft's approved views (with the longest side, in metres, when given)
   api.services.provide('forma', 'measure', async ({ slug, length } = {}) => {
@@ -330,8 +332,10 @@ export function activate(api) {
     const from = Math.max(0, ...had.filter(isObj).map((p) => (Number.isInteger(p.n) && p.n > 0 && p.n < 1e6 ? p.n : 0)));
     const { pins, files } = checkPins(list, { from }), at = new Date().toISOString();
     const added = [...pins.map((p) => ({ ...p, read: false, at })), ...(note ? [{ n: from + pins.length + 1, note, read: false, at }] : [])];
-    for (const [name, bytes] of files) writeSafely(join(b.jobDir, name), bytes);
-    writeSafely(file, json([...had, ...added]));
+    // the screenshots first and pins.json last: when any write fails, the screenshots this request wrote are taken away again
+    const wrote = [];
+    try { for (const [name, bytes] of files) { writeSafely(join(b.jobDir, name), bytes); wrote.push(join(b.jobDir, name)); } writeSafely(file, json([...had, ...added])); }
+    catch (e) { for (const p of wrote) try { rmSync(p, { force: true }); } catch { /* left: named by no pin */ } throw e; }
     return { ok: true, id: b.id, added: added.map((p) => p.n) };
   }, { limit: LIMITS.body });
   // GET /setup/instructions: FOR-AGENTS.md as text, for the page to copy; { text: null, missing } while it is not in the

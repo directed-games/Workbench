@@ -181,7 +181,8 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
       extra: (image, { stage, img }) => (image.pickable ? notesPanel({ stage, img, disabled: !connected ? 'Image generation is not connected.' : running.size ? 'Wait for the round that is being generated.' : '', onSend: (sent) => { revise(image.step, image.path, sent); } }) : null) });
   }
   /** An image tile: a click opens it large, among `group` (or alone). `pick`, when it can be picked, is the corner control. */
-  const pic = (path, { on = false, pick = null, title = '', group = null } = {}) => h('div', { className: `mm-pic${on ? ' on' : ''}` },
+  const pic = (path, { on = false, pick = null, title = '', group = null, label = '' } = {}) => h('div', { className: `mm-pic${on ? ' on' : ''}` },   // label: a name shown on it
+    label ? h('span', { className: 'mm-pic-label', textContent: label }) : null,
     h('button', { className: 'mm-open', type: 'button', title: title || 'Look closer', onclick: () => large(group || [{ path, src: src(path), caption: title }], path) }, h('img', { src: src(path), alt: title || 'generated image', loading: 'lazy' })),
     pick ? h('button', { className: `mm-pick${on ? ' on' : ''}`, type: 'button', textContent: on ? '✓ Picked' : 'Pick', title: on ? 'This is the pick' : 'Pick this one', onclick: pick }) : null);
   const whyNot = () => (connected ? null : h('p', { className: 'mm-bad' }, 'Image generation is not connected. ', btn('Open Services', () => api.commands.execute('core/services'))));
@@ -268,7 +269,7 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
     const r = modelRun.result, after = r && r.report && r.report.after, mesh = r && r.report && r.report.mesh;
     if (!forma) { forma = createBuildCard({ api, form, draft: () => draft, redraw: () => draw() }); queueMicrotask(forma.start); }
     return [h('h2', { textContent: draft.name }),
-      h('div', { className: 'mm-grid small' }, ...all.map(([title, path]) => pic(path, { title, group: all.map(([t, q]) => ({ path: q, src: src(q), caption: t })) }))),
+      h('div', { className: 'mm-grid small' }, ...all.map(([title, path]) => pic(path, { title, label: title, group: all.map(([t, q]) => ({ path: q, src: src(q), caption: t })) }))),
       h('div', { className: 'mm-cards' }, forma.render(), h('section', { className: 'mm-card' },
       h('div', { className: 'mm-row' }, h('h3', { className: 'mm-card-title', textContent: 'Generate with ComfyUI' })),
       made.missing.length ? h('p', { className: 'mm-bad', textContent: `A model needs the front, left, back and right views. Missing: ${made.missing.join(', ')}. Add ${made.missing.length > 1 ? 'them' : 'it'} in Views.` })
