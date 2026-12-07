@@ -128,10 +128,10 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
     if (!row || !row.ready) throw Object.assign(new Error('No agent is ready: open Agents to connect one.'), { code: 409 });
     return row.id;
   }
-  /** Starts `agent` on job `id`: in the model's folder, with the job folder and this editor's folder (bin/match.mjs) added, and no service grants. */
+  /** Starts `agent` on job `id`: in the model's folder, with only the job folder added (the brief names bin/match.mjs by path: running it needs no write access), and no service grants. */
   async function startJob(agent, id, brief) {
     const dir = join(project.reviewsDir, id), job = JSON.parse(readFileSync(join(dir, 'job.json'), 'utf8')), asset = project.resolveAsset(job.model && job.model.path);
-    return agents.launch({ agent, jobDir: dir, workdir: asset ? dirname(asset.file) : project.root, addDirs: [dir, editorRoot], brief, grants: [], label: `review ${id}` });
+    return agents.launch({ agent, jobDir: dir, workdir: asset ? dirname(asset.file) : project.root, addDirs: [dir], brief, grants: [], label: `review ${id}` });
   }
   let services;
   const makePlugins = () => createPluginManager({ ...dirs, stateDir, project, jobs, events, providers, agents, services: () => services, port, fetchImpl, log: (...a) => console.error('plugins:', ...a) });
@@ -312,18 +312,24 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
           if (!dir) throw Object.assign(new Error('not a job id'), { code: 400 });
           if (typeof b.answer !== 'string' || !b.answer.trim() || b.answer.length > LIMITS.note) throw Object.assign(new Error(`answer: text of 1 to ${LIMITS.note} characters`), { code: 400 });
           if (!existsSync(join(dir, 'job.json'))) throw Object.assign(new Error(`no such job: ${id}`), { code: 404 });
-          const agent = await pickAgent(b.agent); if (!agent) throw Object.assign(new Error('an answer needs an agent to carry it on'), { code: 400 });
           const prev = existsSync(join(dir, 'status.json')) ? readFileSync(join(dir, 'status.json'), 'utf8') : null;
+          let status = null; try { status = JSON.parse(prev); } catch { /* none, or unreadable */ }
+          if (!status || typeof status !== 'object' || Array.isArray(status) || status.state !== 'needs-input') throw Object.assign(new Error('This job is not waiting for an answer.'), { code: 409 });
           if (agents.running().some((r) => resolve(r.jobDir) === resolve(dir))) throw Object.assign(new Error('an agent is already working on this job'), { code: 409 });
-          let status = {}; try { status = JSON.parse(prev); } catch { /* none, or unreadable */ }
+          const brief = `${briefFor(project, id)}
+
+The user answered your question: ${b.answer}. Carry on from the files.`;   // before anything is written: a job with an unknown workflow is a 400
+          const ran = (() => { try { return JSON.parse(readFileSync(join(dir, 'job.json'), 'utf8')).agent; } catch { return null; } })();
+          let agent = null;   // the one picked, else the one that ran it while it is still ready, else the default
+          if (b.agent !== undefined && b.agent !== null) agent = await pickAgent(b.agent);
+          else { try { agent = await pickAgent(typeof ran === 'string' && ran !== 'none' ? ran : undefined); } catch { agent = await pickAgent(undefined); } }
+          if (!agent) throw Object.assign(new Error('an answer needs an agent to carry it on'), { code: 400 });
           delete status.question;
           writeFileSync(join(dir, 'answer.json'), `${JSON.stringify({ answer: b.answer, at: new Date().toISOString() }, null, 2)}
 `);
           writeStatus(dir, { changedFiles: [], summary: '', ...status, state: 'working', updatedAt: new Date().toISOString() });
-          try { return send(200, { id, runId: (await startJob(agent, id, `${briefFor(project, id)}
-
-The user answered your question: ${b.answer}. Carry on from the files.`)).runId }); }
-          catch (e) { if (prev === null) rmSync(join(dir, 'status.json'), { force: true }); else writeFileSync(join(dir, 'status.json'), prev); throw e; }
+          try { return send(200, { id, runId: (await startJob(agent, id, brief)).runId }); }
+          catch (e) { rmSync(join(dir, 'answer.json'), { force: true }); writeFileSync(join(dir, 'status.json'), prev); throw e; }
         } catch (e) { return send([400, 404, 409].includes(e.code) ? e.code : 500, { error: e.message }); }
       }
       if (req.method === 'GET' && path === '/api/reviews') return send(200, { reviews: listReviews(project) });

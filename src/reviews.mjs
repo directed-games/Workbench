@@ -208,11 +208,16 @@ export function newJobs(reviewsDir, seen) {
   return out;
 }
 
-/** What an agent the workbench starts is told: the job's folder, the workflow's words, the model-review skill and how to report. */
+/** What an agent the workbench starts is told: the job's folder, the workflow's words, the model-review skill and how to report. The workflow's words come from this project's own config, by the id job.json names; every other field of job.json (a folder an agent can write to) is data and is not repeated here. 400 when the id is unknown. */
 export function briefFor(project, id) {
   const dir = join(project.reviewsDir, id), job = JSON.parse(readFileSync(join(dir, 'job.json'), 'utf8'));
-  const skill = readFileSync(join(project.ctx.editorRoot, 'skills', 'model-review', 'SKILL.md'), 'utf8');
-  return [`You are handling the workbench job in ${dir}. Read job.json there first.`, job.workflow && job.workflow.instructions || '', skill,
+  const workflow = project.reviewWorkflows.find((w) => job.workflow && w.id === job.workflow.id);
+  if (!workflow) bad('this job names a workflow the project does not have');
+  const root = project.ctx.editorRoot, skill = readFileSync(join(root, 'skills', 'model-review', 'SKILL.md'), 'utf8');
+  const loop = job.match && typeof job.match === 'object' && !Array.isArray(job.match) ? { ...normaliseLoop(job.match), views: VIEWS.filter((v) => Array.isArray(job.match.views) && job.match.views.includes(v)), cli: `node "${join(root, 'bin', 'match.mjs')}"` } : null;
+  const words = [workflow.instructions, workflow.instructionsFile && existsSync(workflow.instructionsFile) ? readFileSync(workflow.instructionsFile, 'utf8') : '', loop ? loopText(loop, id, project.root, workflow.id) : ''].filter(Boolean).join('\n\n');
+  return [`You are handling the workbench job in ${dir}. Read job.json there first.`, words, skill,
+    `The editor's scripts are in ${root}: run them by that path (node "${join(root, 'bin', 'match.mjs')}"), you cannot write there.`,
     'Report by writing status.json in the job folder as the skill says. The workbench started you; when the job is done, failed or needs the user, write status.json and exit.'].filter(Boolean).join('\n\n');
 }
 
