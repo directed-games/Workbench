@@ -164,3 +164,125 @@ test('a test that runs past its limit fails with "did not answer"', async () => 
     assert.equal(r.ok, false); assert.match(r.error, /did not answer/);
   } finally { t.done(); }
 });
+
+// --- Task 3: the launcher ---
+import { existsSync, utimesSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
+import { resolve as resolvePath } from 'node:path';
+
+// The stand-in answers the Test prompt, then runs `body` for a real brief.
+const AGENT = (body) => `if (s.includes('Reply with the single word')) { console.log('READY'); return; } ${body}`;
+const SLEEP = AGENT("console.log('started'); setTimeout(() => {}, 60000);");
+async function launcher(body, opts = {}) {
+  const t = setup(body), events = new EventEmitter(), seen = [];
+  for (const n of ['agents/started', 'agents/output', 'agents/exit']) events.on(n, (p) => seen.push([n, p]));
+  const agents = createAgents({ env: isolated(t.dir), stateDir: t.stateDir, events, ...opts });
+  assert.equal((await agents.test('claude')).ok, true);
+  const exits = []; agents.onExit((e) => exits.push(e));
+  const job = (n = 'job') => { const d = join(t.dir, n); mkdirSync(d, { recursive: true }); return d; };
+  const waitExit = async (ms = 8000) => { const end = Date.now() + ms; while (!exits.length && Date.now() < end) await new Promise((r) => setTimeout(r, 25)); assert.ok(exits.length, 'the run ended'); return exits[0]; };
+  return { t, agents, events, seen, exits, job, waitExit, workdir: t.dir };
+}
+
+test('launch pipes the brief to the agent and writes agent.log', async () => {
+  const L = await launcher(AGENT("console.log('GOT:' + s);"));
+  try {
+    const jobDir = L.job(), r = await L.agents.launch({ agent: 'claude', jobDir, workdir: L.workdir, brief: 'Build the hull.' });
+    assert.match(r.runId, /^[0-9a-f]+$/); assert.ok(r.pid > 0);
+    assert.equal(readFileSync(join(jobDir, 'brief.md'), 'utf8'), 'Build the hull.'); assert.ok(existsSync(join(jobDir, 'mcp.json')));
+    const e = await L.waitExit();
+    assert.equal(e.reason, 'exit'); assert.equal(e.code, 0); assert.equal(e.runId, r.runId); assert.equal(e.jobDir, resolvePath(jobDir));
+    assert.match(readFileSync(join(jobDir, 'agent.log'), 'utf8'), /GOT:Build the hull\./);
+    assert.equal(existsSync(join(jobDir, 'run.json')), false); assert.deepEqual(L.agents.running(), []);
+  } finally { L.t.done(); }
+});
+test('launch records run.json while the run is live and emits started, output (throttled) and exit', async () => {
+  const L = await launcher(AGENT("let n = 0; const t = setInterval(() => { console.log('line ' + n); if (++n === 30) { clearInterval(t); } }, 10);"), { outputThrottleMs: 200 });
+  try {
+    const jobDir = L.job(), r = await L.agents.launch({ agent: 'claude', jobDir, workdir: L.workdir, brief: 'x', label: 'Hull' });
+    const j = JSON.parse(readFileSync(join(jobDir, 'run.json'), 'utf8'));
+    assert.equal(j.runId, r.runId); assert.equal(j.agent, 'claude'); assert.equal(j.pid, r.pid); assert.equal(typeof j.startedAt, 'number');
+    await L.waitExit();
+    assert.deepEqual(L.seen[0], ['agents/started', { runId: r.runId, agent: 'claude', label: 'Hull' }]);
+    const out = L.seen.filter(([n]) => n === 'agents/output');
+    assert.ok(out.length >= 1 && out.length <= 8, `${out.length} output events`);
+    const text = out.map(([, p]) => p.text).join(''); assert.ok(text.includes('line 0') && text.includes('line 29'));
+    assert.deepEqual(L.seen.at(-1), ['agents/exit', { runId: r.runId, code: 0, reason: 'exit' }]);
+  } finally { L.t.done(); }
+});
+test('launch refuses a second run of the same job folder', async () => {
+  const L = await launcher(SLEEP);
+  try {
+    const jobDir = L.job(), a = await L.agents.launch({ agent: 'claude', jobDir, workdir: L.workdir, brief: 'x' });
+    await assert.rejects(L.agents.launch({ agent: 'claude', jobDir, workdir: L.workdir, brief: 'x' }), { code: 409 });
+    if (process.platform === 'win32') await assert.rejects(L.agents.launch({ agent: 'claude', jobDir: jobDir.toUpperCase(), workdir: L.workdir, brief: 'x' }), { code: 409 });
+    L.agents.stop(a.runId); await L.waitExit();
+    const b = await L.agents.launch({ agent: 'claude', jobDir, workdir: L.workdir, brief: 'x' }); L.agents.stop(b.runId);   // free again
+  } finally { L.t.done(); }
+});
+test('launch refuses an agent that is unknown or not ready, and an id like __proto__ is unknown', async () => {
+  const L = await launcher(SLEEP);
+  try {
+    for (const agent of ['gemini', 'zzz', '__proto__', 'toString']) await assert.rejects(L.agents.launch({ agent, jobDir: L.job(), workdir: L.workdir, brief: 'x' }), { code: 400 });
+    assert.equal(L.agents.adapterFor('toString'), null); assert.equal(L.agents.adapterFor('__proto__'), null); assert.equal(L.agents.adapterFor('constructor'), null);
+    await assert.rejects(L.agents.test('toString'), /unknown agent/);
+    L.agents.addCustom({ id: 'constructor', label: 'C', command: ['nope-tool'] });   // not blocked by Object.prototype
+    assert.equal(L.agents.adapterFor('constructor').custom, true); assert.equal((await only(L.agents, 'constructor')).tested, null);
+  } finally { L.t.done(); }
+});
+test('stop ends a stand-in that sleeps, and onExit reports reason "stopped"', async () => {
+  const L = await launcher(SLEEP);
+  try {
+    const r = await L.agents.launch({ agent: 'claude', jobDir: L.job(), workdir: L.workdir, brief: 'x' });
+    assert.equal(L.agents.stop(r.runId), true);
+    const e = await L.waitExit(); assert.equal(e.reason, 'stopped'); assert.equal(e.runId, r.runId);
+    assert.equal(L.agents.stop(r.runId), false); assert.equal(L.agents.stop('nope'), false);
+    assert.equal(L.seen.at(-1)[1].reason, 'stopped');
+  } finally { L.t.done(); }
+});
+test('a run silent past idleMs is stopped with reason "idle"', async () => {
+  const L = await launcher(SLEEP, { idleCheckMs: 50 });
+  try {
+    await L.agents.launch({ agent: 'claude', jobDir: L.job(), workdir: L.workdir, brief: 'x', idleMs: 300 });
+    const e = await L.waitExit(); assert.equal(e.reason, 'idle');
+  } finally { L.t.done(); }
+});
+test('touching status.json keeps an otherwise silent run alive', async () => {
+  const L = await launcher(SLEEP, { idleCheckMs: 50 });
+  try {
+    const jobDir = L.job(), r = await L.agents.launch({ agent: 'claude', jobDir, workdir: L.workdir, brief: 'x', idleMs: 400 });
+    for (let i = 0; i < 12; i++) { writeFileSync(join(jobDir, 'status.json'), `{"n":${i}}`); const t = new Date(Date.now() + i * 1000); utimesSync(join(jobDir, 'status.json'), t, t); await new Promise((res) => setTimeout(res, 100)); }
+    assert.equal(L.exits.length, 0); assert.equal(L.agents.running().length, 1);
+    L.agents.stop(r.runId); await L.waitExit();
+  } finally { L.t.done(); }
+});
+test('running() lists a live run and grantsFor(jobDir) returns its grants', async () => {
+  const L = await launcher(SLEEP);
+  try {
+    const jobDir = L.job(), r = await L.agents.launch({ agent: 'claude', jobDir, workdir: L.workdir, brief: 'x', label: 'Hull', grants: ['modeling', 'render'] });
+    const [run] = L.agents.running();
+    assert.equal(run.runId, r.runId); assert.equal(run.agent, 'claude'); assert.equal(run.jobDir, resolvePath(jobDir)); assert.equal(run.pid, r.pid); assert.equal(run.label, 'Hull'); assert.equal(typeof run.startedAt, 'number');
+    assert.deepEqual([...L.agents.grantsFor(jobDir)].sort(), ['modeling', 'render']);
+    if (process.platform === 'win32') assert.equal(L.agents.grantsFor(jobDir.toUpperCase()).size, 2);
+    assert.equal(L.agents.grantsFor(join(L.t.dir, 'other')).size, 0);
+    L.agents.stop(r.runId); await L.waitExit();
+    assert.equal(L.agents.grantsFor(jobDir).size, 0);
+  } finally { L.t.done(); }
+});
+test('an agent that exits at once reports its last lines', async () => {
+  const L = await launcher(AGENT("for (let i = 0; i < 60; i++) console.error('noise ' + i); console.error('Please run /login'); process.exit(3);"));
+  try {
+    await L.agents.launch({ agent: 'claude', jobDir: L.job(), workdir: L.workdir, brief: 'x' });
+    const e = await L.waitExit();
+    assert.equal(e.code, 3); assert.equal(e.reason, 'exit'); assert.equal(e.lastLines.length, 40); assert.equal(e.lastLines.at(-1), 'Please run /login'); assert.equal(e.lastLines[0], 'noise 21');
+  } finally { L.t.done(); }
+});
+test('a version probe that failed is not remembered: the next list asks again', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agents-')), mark = join(dir, 'mark');
+  const undo = fakeCommand(join(dir, 'bin'), 'claude', `if (process.argv.includes('--version')) { if (!require('fs').existsSync(${JSON.stringify(mark)})) process.exit(1); console.log('9.9.9'); }`);
+  try {
+    const agents = createAgents({ env: isolated(dir), stateDir: join(dir, 'state') });
+    assert.equal((await only(agents, 'claude')).version, null);
+    writeFileSync(mark, ''); assert.equal((await only(agents, 'claude')).version, '9.9.9');
+  } finally { undo(); rmSync(dir, { recursive: true, force: true }); }
+});

@@ -1,7 +1,8 @@
 // Agents the workbench can start headless: how each CLI is called, and where its program is found.
-import { existsSync, mkdirSync, statSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, statSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
-import { delimiter, dirname, isAbsolute, join } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { writeSafely } from './requests.mjs';
 import { commandFiles } from './services.mjs';
@@ -45,6 +46,7 @@ export function findProgram(name, { env = process.env, platform = process.platfo
 
 const HELP = { claude: 'Install Claude Code (claude.com/claude-code) and sign in once.', gemini: 'Install Gemini CLI (npm install -g @google/gemini-cli) and sign in once.', codex: 'Install Codex (the app or the CLI) and sign in once.' };
 const ORDER = ['claude', 'codex', 'gemini'], BARE = /^[A-Za-z0-9._-]+$/, ID = /^[a-z][a-z0-9-]{0,30}$/;
+const own = (o, k) => Object.hasOwn(o, k);
 const tail = (text, n) => text.length > n ? text.slice(-n) : text;
 const killTree = (c) => { try { if (process.platform === 'win32' && c.pid) spawnSync('taskkill', ['/pid', String(c.pid), '/T', '/F'], { windowsHide: true }); else c.kill('SIGKILL'); } catch { /* gone already */ } };
 
@@ -59,35 +61,35 @@ const resolveProgram = (a, env) => BARE.test(a.program) ? findProgram(a.program,
 
 // The saved list (<stateDir>/agents.json): which agent is the default, the custom ones, and the last test of each with the program it ran.
 // `env` may be a function, read at each use (so a changed PATH is seen).
-export function createAgents({ stateDir, events, env: envOpt = process.env, spawnImpl = spawn, now = Date.now, testTimeoutMs = 60000 } = {}) {
+export function createAgents({ stateDir, events, env: envOpt = process.env, spawnImpl = spawn, now = Date.now, testTimeoutMs = 60000, idleCheckMs = 30000, outputThrottleMs = 250 } = {}) {
   const file = join(stateDir, 'agents.json'), versions = new Map();
   const E = () => typeof envOpt === 'function' ? envOpt() : envOpt;
   const load = () => { try { const s = JSON.parse(readFileSync(file, 'utf8')); return { default: s.default ?? null, custom: Array.isArray(s.custom) ? s.custom : [], tested: s.tested || {} }; } catch { return { default: null, custom: [], tested: {} }; } };
   const save = (s) => { mkdirSync(stateDir, { recursive: true }); writeSafely(file, `${JSON.stringify(s, null, 2)}\n`); events?.emit?.('agents/changed', {}); };
   const adapters = (s) => [...ORDER.map((id) => ADAPTERS[id]), ...s.custom.map(customAdapter)];
-  const adapterFor = (id) => ADAPTERS[id] || (load().custom.filter((c) => c.id === id).map(customAdapter)[0] ?? null);
+  const adapterFor = (id) => (own(ADAPTERS, id) ? ADAPTERS[id] : null) || (load().custom.filter((c) => c.id === id).map(customAdapter)[0] ?? null);
   // A version is asked of the program once per change of its file (path, size, modified time): CLIs can take seconds to start.
   const stamp = (p) => [p.file, ...p.args].map((f) => { try { const t = statSync(f); return `${f}:${t.size}:${t.mtimeMs}`; } catch { return f; } }).join('|');
   // Asked without blocking the server (10 s limit, then the process is killed); the answer is kept in `versions`.
   const versionOf = (prog, a) => { const key = `${stamp(prog)}|${a.versionArgs}`; if (versions.has(key)) return Promise.resolve(versions.get(key));
     return new Promise((resolve) => { let out = '', done = false, child;
-      const end = (v) => { if (done) return; done = true; clearTimeout(timer); versions.set(key, v); resolve(v); };
+      const end = (v) => { if (done) return; done = true; clearTimeout(timer); if (v !== null) versions.set(key, v); resolve(v); };   // a failed probe is asked again next time
       const timer = setTimeout(() => { if (child) killTree(child); end(null); }, 10000);
       try { child = spawn(prog.file, [...prog.args, ...a.versionArgs], { windowsHide: true, env: E(), shell: false, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return end(null); }
       child.stdout.on('data', (d) => { out += d; }); child.on('error', () => end(null));
       child.on('close', (code) => end(code === 0 ? (out.trim().split(/\r?\n/)[0] || null) : null)); }); };
   const chosen = (s, out) => (s.default && out.some((r) => r.id === s.default)) ? s.default : (out.find((r) => r.ready)?.id ?? null);
   async function rows(s) {
-    const out = await Promise.all(adapters(s).map(async (a) => { const prog = resolveProgram(a, E()), t = s.tested[a.id], version = prog ? await versionOf(prog, a) : null;
+    const out = await Promise.all(adapters(s).map(async (a) => { const prog = resolveProgram(a, E()), t = Object.hasOwn(s.tested, a.id) ? s.tested[a.id] : null, version = prog ? await versionOf(prog, a) : null;
       const tested = t ? { ok: !!t.ok, at: t.at, answer: t.answer, error: t.error } : null;
       return { id: a.id, label: a.label, found: !!prog, file: prog?.file ?? null, version, confined: a.confined, tested,
-        ready: !!(prog && t?.ok && t.file === prog.file && t.version === version), isDefault: false, custom: !!a.custom, help: prog ? '' : (HELP[a.id] || `Not found: ${a.program}`) }; }));
+        ready: !!(prog && t?.ok && t.file === prog.file && t.version === version), isDefault: false, custom: !!a.custom, help: prog ? '' : ((own(HELP, a.id) && HELP[a.id]) || `Not found: ${a.program}`) }; }));
     const d = chosen(s, out); for (const r of out) r.isDefault = r.id === d; return out;
   }
 
   async function test(id) {
     const a = adapterFor(id); if (!a) throw new Error(`unknown agent '${id}'`);
-    const prog = resolveProgram(a, E()); if (!prog) return { ok: false, answer: '', error: HELP[id] || `Not found: ${a.program}` };
+    const prog = resolveProgram(a, E()); if (!prog) return { ok: false, answer: '', error: (own(HELP, id) && HELP[id]) || `Not found: ${a.program}` };
     const dir = mkdtempSync(join(tmpdir(), 'agent-test-')), briefFile = join(dir, 'brief.md'), version = await versionOf(prog, a);
     let result;
     try {
@@ -109,14 +111,67 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     const s = load(); s.tested[id] = { file: prog.file, version, ok: result.ok, at: now(), answer: result.answer, error: result.error }; save(s);
     return result;
   }
+
+  // Live runs by run id; a job folder (resolved, lower-cased on win32) has at most one.
+  const runs = new Map(), listeners = [], jobKey = (d) => { const r = resolve(d); return process.platform === 'win32' ? r.toLowerCase() : r; };
+  const fail = (code, message) => Object.assign(new Error(message), { code });
+  const statusMtime = (d) => { try { return statSync(join(d, 'status.json')).mtimeMs; } catch { return 0; } };
+  async function launch({ agent, jobDir, workdir, brief, addDirs = [], mcpServers = {}, grants = [], idleMs = 20 * 60 * 1000, label } = {}) {
+    if (typeof jobDir !== 'string' || !jobDir) throw fail(400, 'a job folder is needed');
+    const key = jobKey(jobDir), live = () => [...runs.values()].some((r) => r.key === key);
+    if (live()) throw fail(409, 'an agent is already working in this job folder');
+    const all = await rows(load()), id = agent ?? all.find((r) => r.isDefault)?.id, row = typeof id === 'string' ? all.find((r) => r.id === id) : null;
+    if (!row) throw fail(400, `unknown agent '${id}'`); if (!row.ready) throw fail(400, `agent '${id}' is not ready: test it first`);
+    if (live()) throw fail(409, 'an agent is already working in this job folder');   // another launch got in while the list was read
+    const a = adapterFor(id), prog = resolveProgram(a, E()); if (!prog) throw fail(400, row.help || `Not found: ${a.program}`);
+    const jd = resolve(jobDir), wd = resolve(workdir || jobDir), briefFile = join(jd, 'brief.md'), logFile = join(jd, 'agent.log');
+    mkdirSync(jd, { recursive: true }); writeFileSync(briefFile, String(brief ?? ''));
+    const c = a.command({ briefFile, workdir: wd, addDirs, mcpServers, jobDir: jd });
+    for (const [f, text] of Object.entries(c.files)) { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); }
+    const runId = randomBytes(6).toString('hex'), startedAt = now(), win = process.platform === 'win32';
+    const child = spawnImpl(prog.file, [...prog.args, ...c.args], { cwd: wd, env: E(), shell: false, windowsHide: true, stdio: [c.stdin ? 'pipe' : 'ignore', 'pipe', 'pipe'], detached: !win });
+    const run = { runId, key, agent: id, jobDir: jd, pid: child.pid, startedAt, label, grants: new Set(grants), child, reason: 'exit' };
+    runs.set(runId, run);
+    writeSafely(join(jd, 'run.json'), `${JSON.stringify({ runId, agent: id, pid: child.pid, startedAt }, null, 2)}\n`);
+    events?.emit?.('agents/started', { runId, agent: id, label });
+    // Output: everything to agent.log; the last lines kept; one agents/output event per throttle window.
+    let recent = '', pending = '', lastEmit = 0, timer = null, active = now(), statusAt = statusMtime(jd);
+    const flush = () => { clearTimeout(timer); timer = null; if (!pending) return; const text = pending; pending = ''; lastEmit = Date.now(); events?.emit?.('agents/output', { runId, text }); };
+    const onData = (d) => { const text = String(d); active = now(); try { appendFileSync(logFile, text); } catch { /* the log is a convenience */ }
+      recent = tail(recent + text, 16384); pending += text;
+      if (Date.now() - lastEmit >= outputThrottleMs) flush(); else if (!timer) { timer = setTimeout(flush, outputThrottleMs - (Date.now() - lastEmit)); timer.unref?.(); } };
+    child.stdout?.on('data', onData); child.stderr?.on('data', onData);
+    // Idle: no output and no change to status.json for idleMs.
+    const idle = setInterval(() => { const m = statusMtime(jd); if (m !== statusAt) { statusAt = m; active = now(); } if (now() - active >= idleMs) stop(runId, 'idle'); }, idleCheckMs);
+    let ended = false;
+    const finish = (code, extra = '') => { if (ended) return; ended = true; clearInterval(idle); clearTimeout(run.killTimer); if (extra) onData(extra); flush(); runs.delete(runId);
+      try { rmSync(join(jd, 'run.json'), { force: true }); } catch { /* gone */ }
+      const lastLines = recent.split(/\r?\n/).filter((l) => l.trim()).slice(-40);
+      events?.emit?.('agents/exit', { runId, code, reason: run.reason });
+      for (const fn of listeners) { try { fn({ runId, jobDir: jd, code, reason: run.reason, lastLines }); } catch { /* a listener's failure is its own */ } } };
+    child.on('error', (e) => finish(null, `${e.message}\n`)); child.on('close', (code) => finish(code));
+    child.stdin?.on('error', () => {}); if (c.stdin) child.stdin?.end(readFileSync(briefFile));
+    return { runId, pid: child.pid };
+  }
+  // The whole process tree: taskkill /T on win32; elsewhere the process group, SIGTERM then SIGKILL after 5 s.
+  function stop(runId, reason = 'stopped') {
+    const run = runs.get(runId); if (!run) return false;
+    if (run.stopping) return true; run.stopping = true; run.reason = reason;
+    if (process.platform === 'win32') killTree(run.child);
+    else { const sig = (s) => { try { process.kill(-run.pid, s); } catch { try { run.child.kill(s); } catch { /* gone */ } } }; sig('SIGTERM'); run.killTimer = setTimeout(() => sig('SIGKILL'), 5000); run.killTimer.unref?.(); }
+    return true;
+  }
   return {
-    list: () => rows(load()), test, adapterFor,
+    list: () => rows(load()), test, adapterFor, launch, stop,
+    running: () => [...runs.values()].map(({ runId, agent, jobDir, pid, startedAt, label }) => ({ runId, agent, jobDir, pid, startedAt, label })),
+    grantsFor: (jobDir) => { const key = jobKey(jobDir); return new Set([...runs.values()].filter((r) => r.key === key).flatMap((r) => [...r.grants])); },
+    onExit: (fn) => { listeners.push(fn); },
     defaultAgent: async () => { const s = load(); return chosen(s, await rows(s)); },
     setDefault(id) { const s = load(); if (!adapters(s).some((a) => a.id === id)) throw new Error(`unknown agent '${id}'`); s.default = id; save(s); },
     addCustom({ id, label, command }) {
       const s = load();
       if (typeof id !== 'string' || !ID.test(id)) throw new Error('the id is lowercase letters, digits and dashes, starting with a letter (31 characters at most)');
-      if (ADAPTERS[id]) throw new Error(`'${id}' is a built-in agent id`);
+      if (own(ADAPTERS, id)) throw new Error(`'${id}' is a built-in agent id`);
       if (s.custom.some((c) => c.id === id)) throw new Error(`agent '${id}' already exists`);
       if (!Array.isArray(command) || !command.length || !command.every((x) => typeof x === 'string' && x)) throw new Error('the command is a list of strings: the program, then its arguments');
       s.custom.push({ id, label: typeof label === 'string' && label ? label : id, command: [...command] }); save(s);
