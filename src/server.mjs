@@ -412,6 +412,7 @@ The user answered your question: ${b.answer}. Carry on from the files.`;   // be
   server.events = events; server.ready = ready; server.agents = agents;
   const closeServer = server.close.bind(server);
   // closing stops every run first (an agent never outlives the workbench), and lets go of the agents' exit listeners
-  server.close = (cb) => { matcher.stop(); requests.stop(); agents.stopAll().catch(() => {}).finally(() => { for (const off of offExit) off(); events.close(); plugins.close().finally(() => closeServer(cb)); }); return server; };
+  // (an `agents` a host passes in may lack stopAll or an unsubscribe: closing still finishes)
+  server.close = (cb) => { matcher.stop(); requests.stop(); Promise.resolve().then(() => agents.stopAll?.()).catch(() => {}).finally(() => { for (const off of offExit) if (typeof off === 'function') off(); events.close(); plugins.close().finally(() => closeServer(cb)); }); return server; };
   return server;
 }
