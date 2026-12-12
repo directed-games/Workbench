@@ -299,7 +299,14 @@ test('a version probe that failed is not remembered: the next list asks again', 
 });
 
 // --- Task 3 fix round: a run always ends, and a bad subscriber cannot break it ---
-const reap = (pid) => { try { if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); else process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } };
+const reap = (pid) => {
+  try {
+    if (process.platform === 'win32') {
+      try { execFileSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); }
+      catch { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+    } else process.kill(-pid, 'SIGKILL');
+  } catch { /* gone */ }
+};
 import { execFileSync, spawnSync } from 'node:child_process';
 
 test('a subscriber that throws does not crash the server, orphan the child or skip onExit', async () => {
@@ -480,17 +487,25 @@ const CLAUDE_STREAM = (text) => [
   { type: 'rate_limit_event', rate_limit_info: { status: 'allowed' } },
   { type: 'result', subtype: 'success', is_error: false, duration_ms: 1200, result: text, total_cost_usd: 0.01, usage: { input_tokens: 3, output_tokens: 2 } },
 ].map((o) => JSON.stringify(o)).join('\n');
-test('each adapter turns its stream-json into the words a person reads', () => {
+test('each adapter turns its stream-json into structured readable activity', () => {
   const c = ADAPTERS.claude.parse;
-  assert.equal(c(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Hello' }, { type: 'tool_use', name: 'Bash', input: {} }] } })), 'Hello');
+  assert.equal(c(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Hello' }, { type: 'tool_use', name: 'Bash', input: { command: 'npm test' } }] } })), 'Hello\n▸ Running npm test');
+  assert.equal(c(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Edit', input: { file_path: 'src/app.js' } }, { type: 'tool_use', name: 'Read', input: { file_path: 'README.md' } }] } })), '▸ Editing src/app.js\n▸ Reading README.md');
   assert.equal(c(JSON.stringify({ type: 'result', result: 'Done.' })), 'Done.');
   for (const o of [{ type: 'system', subtype: 'init' }, { type: 'user', message: { content: [{ type: 'tool_result', content: 'x' }] } }, { type: 'rate_limit_event' }]) assert.equal(c(JSON.stringify(o)), null);
   assert.equal(c('Please run /login'), 'Please run /login');   // a program's own words (stderr) pass through
-  const x = ADAPTERS.codex.parse;   // the line codex 0.173.0 printed in a real run
+  const x = ADAPTERS.codex.parse;   // codex stream-json events
   assert.equal(x('{"type":"item.completed","item":{"type":"agent_message","text":"READY"}}'), 'READY');
-  for (const l of ['{"type":"thread.started","thread_id":"t"}', '{"type":"turn.completed","usage":{"input_tokens":1}}', '{"type":"item.completed","item":{"type":"reasoning","text":"thinking"}}']) assert.equal(x(l), null);
-  const g = ADAPTERS.gemini.parse;   // the documented stream-json shape (not run here): tolerant
+  assert.equal(x('{"type":"item.started","item":{"id":"c1","type":"command_execution","command":"git status"}}'), '▸ Running git status');
+  assert.equal(x('{"type":"item.completed","item":{"id":"f1","type":"file_change","changes":[{"path":"src/a.mjs"}]}}'), '▸ Editing src/a.mjs');
+  assert.equal(x('{"type":"item.completed","item":{"id":"m1","type":"mcp_tool_call","server":"forma","tool":"eval"}}'), '▸ Tool forma.eval');
+  assert.equal(x('{"type":"item.completed","item":{"type":"reasoning","text":"Checking hull symmetry"}}'), '… Checking hull symmetry');
+  assert.equal(x('{"type":"error","message":"Rate limit"}'), '✕ Rate limit');
+  for (const l of ['{"type":"thread.started","thread_id":"t"}', '{"type":"turn.completed","usage":{"input_tokens":1}}']) assert.equal(x(l), null);
+  const g = ADAPTERS.gemini.parse;
   assert.equal(g('{"type":"message","role":"assistant","content":"Hi there","delta":true}'), 'Hi there');
+  assert.equal(g('{"type":"tool_use","tool_name":"read_file","parameters":{"path":"src/x.js"}}'), '▸ read_file src/x.js');
+  assert.equal(g('{"type":"tool_result","status":"error","output":"ENOENT"}'), '✕ ENOENT');
   assert.equal(g('{"type":"message","role":"user","content":"the brief"}'), null);
   assert.equal(g('{"type":"init","session_id":"s"}'), null); assert.equal(g('{"type":"result","status":"success"}'), null);
   assert.equal(g('{"type":"message","role":"assistant","content":[{"text":"a"},{"text":"b"}]}'), 'ab');
@@ -507,11 +522,11 @@ test('a claude stream-json stand-in gives readable output events, last lines and
     console.log(${JSON.stringify(CLAUDE_STREAM('I checked the hull.'))}); process.exit(2);`, { outputThrottleMs: 0 });
   try {
     const tested = (await only(L.agents, 'claude')).tested;
-    assert.equal(tested.ok, true); assert.equal(tested.answer, 'READY\nREADY');   // the assistant's message, then the result
+    assert.equal(tested.ok, true); assert.equal(tested.answer, 'READY');   // deduplicated: assistant and result carried the same text
     const jobDir = L.job(); await L.agents.launch({ agent: 'claude', jobDir, workdir: L.workdir, brief: 'x' });
     const e = await L.waitExit();
     const out = L.seen.filter(([n]) => n === 'agents/output').map(([, p]) => p.text).join('');
-    assert.equal(out, 'I checked the hull.\nI checked the hull.\n'); assert.deepEqual(e.lastLines, ['I checked the hull.', 'I checked the hull.']);
+    assert.equal(out, 'I checked the hull.\n'); assert.deepEqual(e.lastLines, ['I checked the hull.']);
     assert.match(readFileSync(join(jobDir, 'agent.log'), 'utf8'), /"type":"rate_limit_event"/);
   } finally { L.t.done(); }
 });

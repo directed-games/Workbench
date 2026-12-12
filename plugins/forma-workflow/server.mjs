@@ -245,6 +245,7 @@ export function activate(api) {
       if (now.state.state === 'working' && decision.next === 'checkpoint') next = { stage, state: 'needs-input', question: QUESTION.checkpoint(cycles.at(-2)?.stage ?? stage) };
       if (now.state.state === 'working' && decision.next === 'out-of-cycles') next = { stage, state: 'needs-input', question: QUESTION.out, final: 'out' };
       save(now, next, cycles);
+      if (record.built) api.events.emit('models/changed', { path: `${now.job.model.dir}/${now.job.model.slug}.glb`, source: 'forma-workflow', build: now.id, cycle: record.n });
       const pins = unreadPins(now); markPinsRead(now, pins);
       return { record, decision, pins: shown(now, pins), left: Math.max(0, max - cycles.length) };
     } finally { clearInterval(ticker); clearInterval(talker); if (inFlight.get(b.id) === ac) inFlight.delete(b.id); }

@@ -19,9 +19,17 @@ const existsOrLink = (f) => { try { lstatSync(f); return true; } catch { return 
 /** A cycle folder's cycle.json, when it is a plain file of at most 1 MB holding an object; else null. */
 const recordOf = (f) => { try { if (!plainFile(f) || lstatSync(f).size > 1024 * 1024) return null; const r = JSON.parse(readFileSync(f, 'utf8')); return r && typeof r === 'object' ? r : null; } catch { return null; } };
 
-/** Kills a child and everything it started: taskkill /T on win32, the process group elsewhere (children are started detached there). */
+/** Kills a child and everything it started: taskkill /T on win32 (falling back to c.kill if taskkill fails), the process group elsewhere (children are started detached there). */
 export function killTree(c) {
-  try { if (process.platform === 'win32') { if (c.pid) spawn('taskkill', ['/pid', String(c.pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' }).on('error', () => {}); } else process.kill(-c.pid, 'SIGKILL'); } catch { try { c.kill('SIGKILL'); } catch { /* gone already */ } }
+  const direct = () => { try { c.kill('SIGKILL'); } catch { try { c.kill(); } catch { /* gone already */ } } };
+  try {
+    if (process.platform === 'win32') {
+      if (!c.pid) return direct();
+      const tk = spawn('taskkill', ['/pid', String(c.pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' });
+      tk.on('error', direct);
+      tk.on('close', (code) => { if (code !== 0) direct(); });
+    } else process.kill(-c.pid, 'SIGKILL');
+  } catch { direct(); }
 }
 const aborted = () => Object.assign(new Error('The cycle was stopped.'), { name: 'AbortError' });
 

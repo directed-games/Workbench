@@ -24,14 +24,86 @@ const readGeminiSystem = (file) => { let t; try { t = readFileSync(file, 'utf8')
   const o = JSON.parse(stripComments(t.replace(/^\uFEFF/, ''))); if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error('not a settings object'); return o; };
 // One line of output → the words a person reads, or null for bookkeeping. A line that is not a JSON object is the
 // program's own words (an error on stderr, say) and passes through; `pick` reads the agent's text from a JSON event.
-const words = (pick) => (line) => { const t = String(line).trim(); if (!t) return null; if (t[0] !== '{') return t;
+const short = (t, max = 120) => { const s = String(t ?? '').replace(/\s+/g, ' ').trim(); return s.length > max ? `${s.slice(0, max - 1)}…` : s; };
+const words = (pick) => (line, state = null) => { const t = String(line).trim(); if (!t) return null; if (t[0] !== '{') return t;
   let o; try { o = JSON.parse(t); } catch { return t; }
-  let r; try { r = pick(o); } catch { r = null; } return typeof r === 'string' && r.trim() ? r.trim() : null; };
+  let r; try { r = pick(o, state); } catch { r = null; } return typeof r === 'string' && r.trim() ? r.trim() : null; };
 const texts = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => (typeof x === 'string' ? x : x && x.type !== 'tool_use' && typeof x.text === 'string' ? x.text : '')).join('') : null);
+function formatClaudeTool(block) {
+  const name = String(block?.name || 'tool'), inp = block?.input && typeof block.input === 'object' ? block.input : {};
+  if (name === 'Bash') return `▸ Running ${short(inp.command || inp.description || 'command')}`;
+  if (name === 'Edit' || name === 'Write' || name === 'MultiEdit' || name === 'NotebookEdit') return `▸ Editing ${short(inp.file_path || inp.path || inp.notebook_path || 'file')}`;
+  if (name === 'Read') return `▸ Reading ${short(inp.file_path || inp.path || 'file')}`;
+  if (name === 'Glob' || name === 'Grep') return `▸ Searching ${short(inp.pattern || inp.path || name)}`;
+  if (name.startsWith('mcp__')) return `▸ Tool ${name.slice(5).replace(/__/g, '.')}`;
+  const arg = inp.file_path || inp.path || inp.command || inp.query || '';
+  return `▸ ${name}${arg ? ` ${short(arg)}` : ''}`;
+}
+function formatClaudeContent(c, state) {
+  if (typeof c === 'string') { if (state && c.trim()) state.lastAssistant = c.trim(); return c; }
+  if (!Array.isArray(c)) return null;
+  const parts = [], plain = [];
+  for (const x of c) {
+    if (typeof x === 'string' && x.trim()) { parts.push(x.trim()); plain.push(x.trim()); }
+    else if (x && x.type === 'tool_use') parts.push(formatClaudeTool(x));
+    else if (x && typeof x.text === 'string' && x.text.trim()) { parts.push(x.text.trim()); plain.push(x.text.trim()); }
+  }
+  if (state && plain.length) state.lastAssistant = plain.join('\n');
+  return parts.length ? parts.join('\n') : null;
+}
+function formatCodexEvent(o, state) {
+  if (o.type === 'error' || o.type === 'turn.failed') {
+    const msg = o.message || o.error?.message || (typeof o.error === 'string' ? o.error : '');
+    return msg ? `✕ ${short(msg, 200)}` : null;
+  }
+  if ((o.type !== 'item.completed' && o.type !== 'item.started') || !o.item || typeof o.item !== 'object') return null;
+  const item = o.item, kind = item.type ?? item.item_type, id = item.id ?? null;
+  if (kind === 'agent_message') return o.type === 'item.completed' && typeof item.text === 'string' ? item.text : null;
+  if (kind === 'command_execution') {
+    const cmd = short(item.command || 'command');
+    if (o.type === 'item.started') { if (state && id) (state.started ||= new Set()).add(id); return `▸ Running ${cmd}`; }
+    if (typeof item.exit_code === 'number' && item.exit_code !== 0) return `✕ Command failed (exit ${item.exit_code}): ${cmd}`;
+    if (state?.started?.has(id)) return null;
+    return `▸ Running ${cmd}`;
+  }
+  if (kind === 'file_change') {
+    if (o.type !== 'item.completed') return null;
+    const files = Array.isArray(item.changes) ? item.changes.map((c) => c?.path).filter(Boolean) : item.path ? [item.path] : [];
+    return `▸ Editing ${short(files.join(', ') || 'files')}`;
+  }
+  if (kind === 'mcp_tool_call') {
+    const who = [item.server, item.tool || item.name].filter(Boolean).join('.') || 'mcp';
+    if (o.type === 'item.started') { if (state && id) (state.started ||= new Set()).add(id); return `▸ Tool ${who}`; }
+    if (item.error) return `✕ Tool ${who}: ${short(item.error.message || item.error, 160)}`;
+    if (state?.started?.has(id)) return null;
+    return `▸ Tool ${who}`;
+  }
+  if (kind === 'reasoning') {
+    const body = item.text || item.summary || '';
+    return o.type === 'item.completed' && body ? `… ${short(body, 140)}` : null;
+  }
+  if (kind === 'error') {
+    const msg = item.message || item.text || '';
+    return msg ? `✕ ${short(msg, 200)}` : null;
+  }
+  return null;
+}
+function formatGeminiEvent(o) {
+  if (o.type === 'message' && o.role !== 'user') return texts(o.content);
+  if (o.type === 'tool_use') {
+    const name = String(o.tool_name || o.name || 'Tool'), p = o.parameters && typeof o.parameters === 'object' ? o.parameters : {};
+    const arg = p.command || p.file_path || p.path || p.pattern || '';
+    return `▸ ${name}${arg ? ` ${short(arg)}` : ''}`;
+  }
+  if (o.type === 'tool_result' && (o.status === 'error' || o.is_error)) return `✕ ${short(o.output || o.error || 'tool failed', 180)}`;
+  if (o.type === 'error') return `✕ ${short(o.message || o.error || 'error', 200)}`;
+  if (o.type === 'result' && (o.status === 'error' || o.error)) return `✕ ${short(o.error?.message || o.error || 'failed', 200)}`;
+  return null;
+}
 /** The readable text of a run's raw output: each whole line through `parse`, each kept one ending in a newline. */
-export function readableText(parse, raw) {
+export function readableText(parse, raw, state = {}) {
   const lines = String(raw).split('\n'); if (lines.at(-1) === '') lines.pop();
-  return lines.map((l) => parse(l.replace(/\r$/, ''))).filter((x) => typeof x === 'string').map((x) => `${x}\n`).join('');
+  return lines.map((l) => parse(l.replace(/\r$/, ''), state)).filter((x) => typeof x === 'string').map((x) => `${x}\n`).join('');
 }
 
 // command(run) → { args (each a whole argument), stdin: 'brief' | null, files: { absPath: text } written before the start,
@@ -45,8 +117,18 @@ export const ADAPTERS = {
     command: ({ addDirs, mcpServers, jobDir }) => { const mcp = join(jobDir, 'mcp.json');
       return { args: ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits', '--allowedTools', TOOLS, '--mcp-config', mcp, '--strict-mcp-config', ...addDirs.flatMap((d) => ['--add-dir', d])],
         stdin: 'brief', files: { [mcp]: json({ mcpServers }) }, env: { BASH_DEFAULT_TIMEOUT_MS: '600000', BASH_MAX_TIMEOUT_MS: '600000' } }; },
-    // the text of assistant messages, and the final result
-    parse: words((o) => (o.type === 'assistant' ? texts(o.message && o.message.content) : o.type === 'result' ? o.result : null)) },
+    // assistant messages (text + structured tool calls), and the final result (deduplicated against the last assistant message)
+    parse: words((o, state) => {
+      if (o.type === 'assistant') return formatClaudeContent(o.message && o.message.content, state);
+      if (o.type === 'result') {
+        const res = typeof o.result === 'string' ? o.result.trim() : '';
+        if (!res) return null;
+        if (o.is_error) return `✕ ${res}`;
+        if (state && state.lastAssistant && (state.lastAssistant === res || state.lastAssistant.endsWith(res))) return null;
+        return res;
+      }
+      return null;
+    }) },
   // Gemini cannot confine its writes. Its MCP servers go in a settings file of the job folder that it reads as its system
   // settings (GEMINI_CLI_SYSTEM_SETTINGS_PATH, gemini-cli 0.29: merged last, MCP servers added to the user's own); the model's
   // folder is never written. That file replaces the machine's own system settings (machineSettings: the variable when the
@@ -68,15 +150,15 @@ export const ADAPTERS = {
       return { args: ['-p', 'Follow the instructions given on standard input.', '--approval-mode', 'yolo', '--output-format', 'stream-json', ...(addDirs.length ? ['--include-directories', addDirs.join(',')] : [])],
         stdin: 'brief', files: { [join(jobDir, 'gemini-settings.json')]: json({ ...machine, mcpServers: { ...own, ...mcpServers } }) }, env: { GEMINI_CLI_SYSTEM_SETTINGS_PATH: join(jobDir, 'gemini-settings.json') },
         envDefaults: { GEMINI_CLI_SYSTEM_DEFAULTS_PATH: join(geminiSystemDir(), 'system-defaults.json') } }; },
-    // the documented stream-json shape (not yet seen from a real run): a message's content, not the user's own
-    parse: words((o) => (o.type === 'message' && o.role !== 'user' ? texts(o.content) : null)) },
+    // stream-json messages, tool calls and errors
+    parse: words((o) => formatGeminiEvent(o)) },
   // Codex takes each MCP server as -c overrides (TOML values; a JSON string is a valid TOML string) and the brief on stdin (-).
   codex: { id: 'codex', label: 'Codex', program: 'codex', confined: true, versionArgs: ['--version'],
     command: ({ workdir, addDirs = [], mcpServers }) => ({ args: ['exec', '--json', '--skip-git-repo-check', '--sandbox', 'workspace-write', '-C', workdir, ...addDirs.flatMap((d) => ['--add-dir', d]),
       ...Object.entries(mcpServers).flatMap(([n, s]) => ['-c', `mcp_servers.${n}.command=${JSON.stringify(s.command)}`, '-c', `mcp_servers.${n}.args=${JSON.stringify(s.args || [])}`, ...Object.entries(s.env || {}).flatMap(([k, v]) => ['-c', `mcp_servers.${n}.env.${k}=${JSON.stringify(String(v))}`])]), '-'],
-      stdin: 'brief', files: {} }),
-    // a finished agent message: {"type":"item.completed","item":{"type":"agent_message","text":"…"}}
-    parse: words((o) => (o.type === 'item.completed' && o.item && (o.item.type ?? o.item.item_type) === 'agent_message' ? o.item.text : null)) },
+      stdin: 'brief', files: {}, env: { CODEX_COMMAND_TIMEOUT_MS: '600000', BASH_DEFAULT_TIMEOUT_MS: '600000', BASH_MAX_TIMEOUT_MS: '600000' } }),
+    // agent messages, command executions, file edits, MCP tool calls, reasoning and errors
+    parse: words((o, state) => formatCodexEvent(o, state)) },
 };
 
 // PATH first, then the usual install places. A real executable wins; on win32 an npm .cmd shim is run as node + its JavaScript entry (no shell).
@@ -101,7 +183,15 @@ const own = (o, k) => Object.hasOwn(o, k);
 const tail = (text, n) => text.length > n ? text.slice(-n) : text;
 const alive = (pid) => { if (!Number.isInteger(pid) || pid <= 0) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 export const staleRunMessage = (pid) => `An agent from before the restart may still be running on this job (pid ${pid}). Clear it first.`;
-const killTree = (c) => { try { if (process.platform === 'win32' && c.pid) spawnSync('taskkill', ['/pid', String(c.pid), '/T', '/F'], { windowsHide: true }); else c.kill('SIGKILL'); } catch { /* gone already */ } };
+const directKill = (c) => { try { c.kill('SIGKILL'); } catch { try { c.kill(); } catch { /* gone already */ } } };
+const killTree = (c) => {
+  try {
+    if (process.platform === 'win32' && c.pid) {
+      const r = spawnSync('taskkill', ['/pid', String(c.pid), '/T', '/F'], { windowsHide: true });
+      if (r.error || r.status !== 0) directKill(c);
+    } else c.kill('SIGKILL');
+  } catch { directKill(c); }
+};
 
 // A custom agent's adapter: its command with {brief} {workdir} {mcpConfig} replaced where they are a whole argument; never confined.
 function customAdapter({ id, label, command }) {
@@ -157,7 +247,13 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
       result = await new Promise((resolve) => {
         let out = '', done = false, child;
         const end = (r) => { if (done) return; done = true; clearTimeout(timer); resolve(r); };
-        const timer = setTimeout(() => { killTree(child); end({ ok: false, answer: tail(readableText(a.parse, out).trim(), 500), error: 'did not answer within 60 s' }); }, testTimeoutMs);
+        const timer = setTimeout(() => {
+          const res = { ok: false, answer: tail(readableText(a.parse, out).trim(), 500), error: 'did not answer within 60 s' };
+          killTree(child);
+          if (!child || child.exitCode !== null || child.killed) return end(res);
+          const settle = setTimeout(() => end(res), 400); settle.unref?.();
+          child.once('close', () => { clearTimeout(settle); end(res); });
+        }, testTimeoutMs);
         try { child = spawnImpl(prog.file, [...prog.args, ...c.args], { cwd: dir, env: { ...c.envDefaults, ...E(), ...c.env }, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { return end({ ok: false, answer: '', error: e.message }); }
         child.stdout?.on('data', (d) => { out += d; }); child.stderr?.on('data', (d) => { out += d; });
         child.on('error', (e) => end({ ok: false, answer: tail(readableText(a.parse, out).trim(), 500), error: e.message }));
@@ -166,7 +262,7 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
           end({ ok, answer: tail(said, 500), error: ok ? '' : (tail(lines.slice(-5).join('\n'), 500) || (code === 0 ? 'did not answer READY' : `exited with code ${code}`)) }); });
         child.stdin?.on('error', () => {}); child.stdin?.end(c.stdin === 'brief' ? readFileSync(briefFile) : undefined);
       });
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    } finally { try { rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 }); } catch { /* Windows temp dir cleanup */ } }
     const s = load(); s.tested[id] = { file: prog.file, version, ok: result.ok, at: now(), answer: result.answer, error: result.error }; save(s);
     return result;
   }
@@ -221,26 +317,27 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     // Output: the raw lines to agent.log; the readable words (each whole line through the adapter's parse) kept as the last
     // lines and sent as one agents/output event per throttle window. Nothing after the run has finished.
     let recent = '', pending = '', lastEmit = 0, timer = null, seenAt = activity(jd), ended = false;
+    const parseState = {};
     const flush = () => { clearTimeout(timer); timer = null; if (!pending) return; const text = pending; pending = ''; lastEmit = Date.now(); emit('agents/output', { runId, text }); };
     const say = (words) => { if (!words) return; recent = tail(recent + words, 16384); pending += words;
       if (Date.now() - lastEmit >= outputThrottleMs) flush(); else if (!timer) { timer = setTimeout(flush, outputThrottleMs - (Date.now() - lastEmit)); timer.unref?.(); } };
     const partial = new Map();   // per stream: the start of a line not yet ended
     const onData = (st) => (d) => { if (ended) return; const raw = String(d); run.active = now(); try { writeSync(log, raw); } catch { /* the log is a convenience */ }
-      const all = (partial.get(st) || '') + raw, cut = all.lastIndexOf('\n'); partial.set(st, all.slice(cut + 1)); if (cut >= 0) say(readableText(a.parse, all.slice(0, cut + 1))); };
+      const all = (partial.get(st) || '') + raw, cut = all.lastIndexOf('\n'); partial.set(st, all.slice(cut + 1)); if (cut >= 0) say(readableText(a.parse, all.slice(0, cut + 1), parseState)); };
     // the workbench's own words about a run: in agent.log and the readable output alike
     const note = (words) => { if (ended) return; try { writeSync(log, words); } catch { /* the log is a convenience */ } say(words); };
     run.note = note;
     for (const st of [child.stdout, child.stderr]) { st?.setEncoding?.('utf8'); st?.on('data', onData(st)); }
     // Idle: no output, no touch() and no change to status.json or the requests folder for idleMs.
     const idle = setInterval(() => { const m = activity(jd); if (m !== seenAt) { seenAt = m; run.active = now(); } if (now() - run.active >= idleMs) stop(runId, 'idle'); }, idleCheckMs);
-    const finish = (code, extra = '') => { if (ended) return; for (const rest of partial.values()) if (rest) say(readableText(a.parse, rest)); if (extra) note(extra); ended = true; flush(); try { closeSync(log); } catch { /* closed */ }
+    const finish = (code, extra = '') => { if (ended) return; for (const rest of partial.values()) if (rest) say(readableText(a.parse, rest, parseState)); if (extra) note(extra); ended = true; flush(); try { closeSync(log); } catch { /* closed */ }
       for (const t of [idle, run.forceTimer, run.drainTimer, ...(run.stopping ? [] : [run.killTimer])]) { clearInterval(t); clearTimeout(t); }   // a stopped run's SIGKILL still fires
       // elsewhere the run is its own process group: what it left behind (MCP servers and the like) is told to stop too
       if (!win && !killImpl && Number.isInteger(run.pid)) { try { process.kill(-run.pid, 'SIGTERM'); } catch { /* the group is gone */ } }
       runs.delete(runId); try { rmSync(join(jd, 'run.json'), { force: true }); } catch { /* gone */ }
-      const lastLines = recent.split('\n').filter((l) => l.trim()).slice(-40);
+      const lastLines = recent.split('\n').filter((l) => l.trim()).slice(-40), endedAt = now();
       emit('agents/exit', { runId, code, reason: run.reason });
-      for (const fn of [...listeners]) { try { fn({ runId, agent: id, jobDir: jd, code, reason: run.reason, lastLines, idleMs }); } catch { /* a listener's failure is its own */ } } };   // a copy: a listener may unsubscribe as it runs
+      for (const fn of [...listeners]) { try { fn({ runId, agent: id, label, jobDir: jd, startedAt, endedAt, code, reason: run.reason, lastLines, idleMs }); } catch { /* a listener's failure is its own */ } } };   // a copy: a listener may unsubscribe as it runs
     run.finish = finish;
     // The process ending finishes the run once its pipes have closed ('close'), or after a bounded wait when a descendant still holds them.
     child.on('error', (e) => { if (child.pid === undefined) finish(null, `${e.message}\n`); });   // only a failed start ends the run; a failed kill does not
@@ -253,8 +350,16 @@ export function createAgents({ stateDir, events, env: envOpt = process.env, spaw
     emit('agents/started', { runId, agent: id, label });
     return { runId, pid: child.pid };
   }
-  // The whole process tree: taskkill /T on win32 (not waited for); elsewhere the process group, SIGTERM then SIGKILL after 5 s.
-  const taskkill = (run) => { try { spawn('taskkill', ['/pid', String(run.pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' }).on('error', () => {}); } catch { /* gone */ } };
+  // The whole process tree: taskkill /T on win32 (falling back to child.kill if taskkill fails); elsewhere the process group, SIGTERM then SIGKILL after 5 s.
+  const taskkill = (run) => {
+    const fallback = () => directKill(run.child);
+    try {
+      if (!run.pid) return fallback();
+      const tk = spawn('taskkill', ['/pid', String(run.pid), '/T', '/F'], { shell: false, windowsHide: true, stdio: 'ignore' });
+      tk.on('error', fallback);
+      tk.on('close', (code) => { if (code !== 0) fallback(); });
+    } catch { fallback(); }
+  };
   const sig = (run, g) => { try { process.kill(-run.pid, g); } catch { try { run.child.kill(g); } catch { /* gone */ } } };
   const kill = (run) => {
     if (killImpl) return killImpl(run.child, run);

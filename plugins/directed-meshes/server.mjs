@@ -118,7 +118,7 @@ export function activate(api) {
       category: String(body.category || 'props'),
       tags: Array.isArray(body.tags) ? body.tags : String(body.tags || '').split(',').map((s) => s.trim()).filter(Boolean),
       provenance: String(body.provenance || 'human_refined'),
-      tools_used: Array.isArray(body.tools_used) ? body.tools_used : String(body.tools_used || 'NFGames-Map-Editor').split(',').map((s) => s.trim()).filter(Boolean),
+      tools_used: Array.isArray(body.tools_used) ? body.tools_used : String(body.tools_used || 'Directed-Workbench').split(',').map((s) => s.trim()).filter(Boolean),
       generator_license: String(body.generator_license || 'clean'),
       public_license: String(body.public_license || 'cc0'),
       training_opt_in: body.training_opt_in === true,
@@ -167,6 +167,7 @@ export function activate(api) {
     }
 
     api.events.emit('imported', { id: mesh.id, slug, path: relGlb, refsWritten });
+    api.events.emit('models/changed', { path: relGlb, source: 'directed-meshes', slug });
     return { ok: true, path: relGlb, modelParam: `directed/${slug}/${slug}.glb`, refsWritten, mesh };
   });
 }

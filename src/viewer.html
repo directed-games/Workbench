@@ -3,10 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>model review</title>
+<title>Directed Workbench — Models</title>
+<link rel="stylesheet" href="/shell/theme.css">
 <script type="importmap">/*@importmap*/</script>
 <style>
-:root { color-scheme: dark; --bg: #14171d; --panel: #1c2029; --line: #2c3240; --text: #d8dee9; --dim: #8a93a6; --accent: #ffb366; --ok: #6fcf97; --bad: #ff7a7a; }
+:root { color-scheme: dark; --bg: var(--nf-bg, #14171d); --panel: var(--nf-panel, #1c2029); --raised: var(--nf-raised, #252a35); --line: var(--nf-line, #2c3240); --text: var(--nf-text, #d8dee9); --dim: var(--nf-dim, #8a93a6); --accent: var(--nf-accent, #ffb366); --ok: var(--nf-ok, #6fcf97); --bad: var(--nf-error, #ff7a7a); }
 * { box-sizing: border-box; } [hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.45 ui-sans-serif, system-ui, sans-serif; }
 body { display: grid; grid-template-columns: 260px 1fr 340px; grid-template-rows: 40px 1fr; height: 100vh; }
@@ -20,9 +21,10 @@ aside { overflow: auto; background: var(--panel); border-right: 1px solid var(--
 main { display: flex; min-width: 0; overflow: hidden; }
 #main { position: relative; flex: 1; min-width: 0; overflow: hidden; }
 #view { display: block; width: 100%; height: 100%; }
-button, select, input, textarea { font: inherit; color: var(--text); background: #252a35; border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+button, select, input, textarea { font: inherit; color: var(--text); background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
 button { cursor: pointer; } button:disabled { opacity: .45; cursor: default; } button.on { border-color: var(--accent); color: var(--accent); }
-button.primary { background: var(--accent); color: #1a1206; border-color: var(--accent); font-weight: 600; }
+button.primary { background: var(--accent); color: var(--nf-on-accent, #1a1206); border-color: var(--accent); font-weight: 600; }
+button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 textarea { width: 100%; resize: vertical; min-height: 48px; } select { width: 100%; }
 .dim { color: var(--dim); } .bad { color: var(--bad); } .ok { color: var(--ok); }
 h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 14px 0 6px; }
@@ -43,6 +45,13 @@ h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: v
 .refs img { width: 56px; height: 56px; object-fit: cover; border-radius: 4px; border: 1px solid var(--line); cursor: zoom-in; }
 .refs button { position: absolute; top: -7px; right: -7px; padding: 0 5px; font-size: 11px; border-radius: 50%; }
 .job { border-top: 1px solid var(--line); padding: 6px 0; }
+.job-thumbs { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 4px; }
+.job-thumbs figure { margin: 0; display: grid; justify-items: center; gap: 2px; }
+.job-thumbs img { width: 52px; height: 52px; object-fit: cover; border-radius: 4px; border: 1px solid var(--line); cursor: zoom-in; background: var(--raised); }
+.job-thumbs figcaption { font-size: 10px; color: var(--dim); max-width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+#diskNotice { position: absolute; top: 48px; left: 10px; z-index: 4; display: flex; align-items: center; gap: 8px; background: rgba(28, 32, 41, .95); border: 1px solid var(--accent); border-radius: 8px; padding: 6px 10px; font-size: 12px; }
+.toolbar-sep { width: 1px; align-self: stretch; background: var(--line); margin: 2px 2px; }
 .state { font-size: 11px; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--line); }
 .state.done { color: var(--ok); border-color: var(--ok); } .state.failed, .state.unknown { color: var(--bad); border-color: var(--bad); }
 .state.working, .state.needs-input, .state.starting { color: var(--accent); border-color: var(--accent); }
@@ -113,7 +122,7 @@ h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: v
   <div id="toolbar" hidden>
     <button id="pinMode" title="Pin mode (P): click the model to drop a pin; drag a pin to move it">📍 Pin</button>
     <button id="resetView" title="Frame the whole model">Reset view</button>
-    <select id="lighting" title="Lighting"><option value="studio">Studio</option><option value="space">Dark space</option></select>
+    <select id="lighting" title="Lighting"><option value="studio">Studio</option><option value="portrait">Portrait studio</option><option value="space">Dark space</option></select>
     <select id="shading" title="Shading: Textured (maps and project materials), Clay (neutral grey), or Vertex mask (raw COLOR_0)">
       <option value="textured">Textured</option>
       <option value="clay">Clay</option>
@@ -124,7 +133,12 @@ h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: v
     <button id="gridBtn" title="The floor grid (the same switch as the map's grid)">Grid</button>
     <button id="statsBtn" title="Model dimensions, geometry, materials and textures">Stats</button>
     <button id="matsBtn" title="Inspect and tint individual material slots">Materials</button>
+    <span id="workflowSep" class="toolbar-sep" hidden></span>
+    <button id="placeOnMap" hidden title="Open Map Editor and start placing this model">Place on map</button>
+    <button id="openDraft" hidden title="Open the New model draft that made this model">Open draft</button>
+    <button id="openBuild" hidden title="Open the Forma build for this model">Open build</button>
   </div>
+  <div id="diskNotice" hidden><span>Model updated on disk.</span><button id="diskReload" class="primary">Reload</button><button id="diskDismiss" title="Dismiss">×</button></div>
   <div id="inspectDock">
     <section id="statsPanel" class="hud-card" hidden>
       <div class="hud-head"><h2>Model stats</h2><button id="statsClose" title="Close">×</button></div>
@@ -263,6 +277,8 @@ async function startThree() {
   controls = new OrbitControls(camera, renderer.domElement); controls.enableDamping = true;
   envTexture = new T.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
   key = new T.DirectionalLight(0xffffff, 1.5); key.position.set(5, 8, 5); scene.add(key);
+  scene.userData.fillLight = new T.DirectionalLight(0xeef2ff, 0); scene.userData.fillLight.position.set(-4, 3, 4); scene.add(scene.userData.fillLight);
+  scene.userData.rimLight = new T.DirectionalLight(0xfff5ea, 0); scene.userData.rimLight.position.set(0, 5, -5); scene.add(scene.userData.rimLight);
   setLighting('studio');
   placeGrid(); nfGrid.onChange(showGrid); showGrid(nfGrid.get());
   ktx2Loader = new KTX2Loader().setTranscoderPath(`${base}examples/jsm/libs/basis/`).detectSupport(renderer);
@@ -291,8 +307,17 @@ async function startThree() {
 function resize() { const m = $('main'); renderer.setSize(m.clientWidth, m.clientHeight, false); camera.aspect = m.clientWidth / Math.max(1, m.clientHeight); camera.updateProjectionMatrix(); }
 function setLighting(which) {
   scene.environment = envTexture;
-  if (which === 'space') { scene.background = new T.Color(0x05070b); scene.environmentIntensity = 0.25; key.intensity = 3.5; }
-  else { scene.background = new T.Color(0x2a2f38); scene.environmentIntensity = 1; key.intensity = 1.5; }
+  const fill = scene.userData.fillLight, rim = scene.userData.rimLight;
+  if (which === 'space') {
+    scene.background = new T.Color(0x05070b); scene.environmentIntensity = 0.25; key.intensity = 3.5; key.position.set(5, 8, 5);
+    if (fill) fill.intensity = 0; if (rim) rim.intensity = 0; renderer.toneMappingExposure = 1.0;
+  } else if (which === 'portrait') {
+    scene.background = new T.Color(0x4c4f55); scene.environmentIntensity = 0.42; key.intensity = 1.15; key.position.set(2.4, 2.2, 3.2);
+    if (fill) fill.intensity = 0.48; if (rim) rim.intensity = 0.55; renderer.toneMappingExposure = 0.96;
+  } else {
+    scene.background = new T.Color(0x2a2f38); scene.environmentIntensity = 1; key.intensity = 1.5; key.position.set(5, 8, 5);
+    if (fill) fill.intensity = 0; if (rim) rim.intensity = 0; renderer.toneMappingExposure = 1.0;
+  }
 }
 // the floor grid: under the model, its cells a round size (1, 2 or 5 times a power of ten) about a tenth of the model,
 // reaching well past it; it follows the one switch every grid shares (shell/grid.js)
@@ -819,9 +844,10 @@ async function listDrafts() {
     drafts = on ? (await api(`/api/p/${MAKER}/drafts`)).drafts : [];
   } catch { drafts = []; }
   const box = $('drafts');
-  if (!drafts.length) { box.replaceChildren(); return; }
+  if (!drafts.length) { box.replaceChildren(); updateOriginLinks(); return; }
   nfTree.render(box, nfTree.build(drafts.map((d) => ({ ...d, path: `Drafts/${d.slug}` })), { closed: draftFolders.closed }), { onToggle: (path, open) => draftFolders.toggle(path, open),
     row: (d) => el('button', { className: 'model', title: `A draft of a new model: ${d.status}`, onclick: () => wb.run(`${MAKER}/new-model`, { slug: d.slug, name: d.name }) }, d.name, el('span', { className: 'draft-step', textContent: d.status })) });
+  updateOriginLinks();
 }
 // the list is shown again whenever this tab is shown again (its side panel is lent back to the workbench)
 let draftsTimer = null; addEventListener('nf:lent', (e) => { if (e.detail?.region !== 'side') return; clearTimeout(draftsTimer); draftsTimer = setTimeout(listDrafts, 50); });
@@ -862,7 +888,14 @@ async function openModel(m, { keepCamera = false } = {}) {
   try {
     const url = `/api/model?path=${encodeURIComponent(m.path)}`;
     if (isFbx) { loaded = await fbxLoader.loadAsync(url); loadedClips = loaded.animations || []; }
-    else { const gltf = await loader.loadAsync(url); loaded = gltf.scene; loadedClips = gltf.animations || []; }
+    else {
+      const gltf = await loader.loadAsync(url); loaded = gltf.scene; loadedClips = gltf.animations || [];
+      try {
+        const { upgradeCharbabyMaterials } = await import('/shell/charbaby-materials.js');
+        const cbCount = await upgradeCharbabyMaterials(T, loaded, gltf.parser);
+        if (cbCount > 0 && $('lighting').value === 'studio') { $('lighting').value = 'portrait'; setLighting('portrait'); }
+      } catch { /* non-charbaby model or offline */ }
+    }
   } catch (e) { if (token === loadToken) say(`could not load ${m.path}: ${e.message}`, 'bad'); return; }
   if (token !== loadToken) { dispose(loaded); return; }
   stopAnimations();
@@ -896,7 +929,8 @@ async function openModel(m, { keepCamera = false } = {}) {
   draft = kept || { note: '', workflow: $('workflow').value, pins: [] };
   $('note').value = draft.note || '';
   if (draft.workflow && [...$('workflow').options].some((o) => o.value === draft.workflow && !o.disabled)) $('workflow').value = draft.workflow;
-  rebuildMarkers(); drawPins(); drawBuild(); updateSend(); loadRefs(m.path); loadMatch(m.path);
+  $('diskNotice').hidden = true;
+  rebuildMarkers(); drawPins(); drawBuild(); updateOriginLinks(); updateSend(); loadRefs(m.path); loadMatch(m.path);
   const baseStatus = baseStatusText();
   say(maskOnlyMeshes > 0 && !preferredShading ? `${baseStatus} · loading project materials…` : baseStatus);
   const { resolved } = await resolveModelMaterials(model, token);
@@ -1159,8 +1193,10 @@ function drawMatch() {
     for (const w of (ok.consistency && ok.consistency.warnings) || []) warn.push(w);
     if (ok.consistency && !ok.consistency.checked) { /* fewer than three views: nothing to compare */ }
   } else table.hidden = true;
+  const ownedByBuild = !!liveBuild();
+  if (ok && ownedByBuild) warn.push('Improve to target is paused while the active Forma build owns this model — send pins to the build below.');
   $('matchWarn').replaceChildren(...warn.map((t) => el('div', { textContent: `⚠ ${t}` })));
-  loop.hidden = !ok; $('improve').disabled = !ok || !model;
+  loop.hidden = !ok || ownedByBuild; $('improve').disabled = !ok || !model || ownedByBuild;
   if (ok) $('matchHead').textContent = `Match with its references · ${f2(ok.mean[loopSettings().score])}`; else $('matchHead').textContent = 'Match with its references';
 }
 // each reference's score under its thumbnail, and the model's outline over it in the large panel
@@ -1200,19 +1236,42 @@ const projectPath = (p) => (!info || !info.models || info.models === '.' ? p : `
 const liveBuild = () => { if (!modelPath) return null; const dir = projectPath(modelPath).split('/').slice(0, -1).join('/'); return builds.find((b) => (b.state === 'working' || b.state === 'needs-input') && b.dir === dir) || null; };
 // the newest build of this model, when its .glb is no longer what its last cycle made (the plugin compares their SHA-256)
 const changedBuild = () => { if (!modelPath) return null; const dir = projectPath(modelPath).split('/').slice(0, -1).join('/'), b = builds.find((x) => x.dir === dir); return b && Number.isInteger(b.changed) ? b : null; };
+const anyBuild = () => { if (!modelPath) return null; const dir = projectPath(modelPath).split('/').slice(0, -1).join('/'); return builds.find((x) => x.dir === dir) || null; };
+const matchingDraft = () => {
+  if (!modelPath || !drafts.length) return null;
+  const full = projectPath(modelPath).replace(/\\/g, '/');
+  const m = /(?:^|\/)models\/([^/]+)\/\1\.glb$/i.exec(full);
+  if (!m) return null;
+  const slug = m[1], baseSlug = slug.endsWith('-comfy') ? slug.slice(0, -6) : slug;
+  return drafts.find((d) => d.slug === slug || d.slug === baseSlug) || null;
+};
+function updateOriginLinks() {
+  const wb = workbench();
+  const canPlace = !!(wb && wb.openView && modelPath && /\.glb$/i.test(modelPath));
+  const d = wb && wb.run ? matchingDraft() : null;
+  const b = wb && wb.run ? anyBuild() : null;
+  $('placeOnMap').hidden = !canPlace;
+  $('placeOnMap').onclick = canPlace ? () => wb.openView('map', { place: projectPath(modelPath) }) : null;
+  $('openDraft').hidden = !d;
+  $('openDraft').onclick = d ? () => wb.run(`${MAKER}/new-model`, { slug: d.slug, name: d.name }) : null;
+  $('openBuild').hidden = !b;
+  $('openBuild').onclick = b ? () => wb.run('nfgames.forma-workflow/open-build', { id: b.id, name: b.name }) : null;
+  $('workflowSep').hidden = !(canPlace || d || b);
+}
 // Build in Forma off or not installed (a 404): asked again only once the workbench's plugins change
 let buildsOff = false;
 try { window.top.nfWorkbench?.on?.('plugins/changed', () => { buildsOff = false; loadBuilds(); }); } catch { /* not in the workbench */ }
 async function loadBuilds() {
   if (buildsOff) return;
   try { const r = await fetch('/api/p/nfgames.forma-workflow/builds'); if (r.status === 404) buildsOff = true; builds = r.ok ? await r.json() : []; if (!Array.isArray(builds)) builds = []; } catch { builds = []; }
-  drawBuild();
+  drawBuild(); updateOriginLinks();
 }
 let shownBuild;
 function drawBuild() {
   const b = liveBuild(), c = changedBuild(), key = b || c ? `${b?.id}|${b?.state}|${c?.id}|${c?.changed}` : null;
   if (key === shownBuild) return;
   shownBuild = key;
+  drawMatch();
   const banner = $('buildBanner'); banner.hidden = !b && !c;
   $('workflowHead').hidden = $('workflow').hidden = $('agentRow').hidden = !!b;
   $('send').textContent = b ? 'Send to the build' : 'Send to agent';
@@ -1284,6 +1343,18 @@ function drawJobs(reviews) {
     }
     if (j.summary) kids.push(el('div', { textContent: j.summary }));
     if (j.question) kids.push(el('div', { className: 'bad', textContent: `Question: ${j.question}` }));
+    const thumbs = [
+      ...((j.images && j.images.overlays) || []).map((name) => ({ name, label: name.replace(/^round-(\d+)-overlay-/, 'r$1 ').replace(/\.[^.]+$/, '') })),
+      ...((j.images && j.images.afterPins) || []).map((name) => ({ name, label: name.replace(/^pin-(\d+)-after/, 'pin $1 after').replace(/\.[^.]+$/, '') })),
+    ];
+    if (thumbs.length) {
+      kids.push(el('div', { className: 'job-thumbs' }, ...thumbs.map((t) => {
+        const imgSrc = `/api/review/file?id=${encodeURIComponent(j.id)}&name=${encodeURIComponent(t.name)}`;
+        return el('figure', {},
+          el('img', { src: imgSrc, alt: t.label, title: `${t.name} — click to enlarge`, loading: 'lazy', onclick: () => zoom(imgSrc) }),
+          el('figcaption', { textContent: t.label }));
+      })));
+    }
     // an agent from before a restart may still be working on it: nothing starts on the job until the user clears it (nothing is killed)
     if (j.staleRun) {
       const clear = el('button', { textContent: 'Clear', title: 'The agent is gone: forget it and mark the job failed (nothing is stopped)' });
@@ -1302,9 +1373,74 @@ function drawJobs(reviews) {
       btn.onclick = async () => { if (!ans.value.trim()) return; btn.disabled = true; try { await post('/api/review/answer', { id: j.id, answer: ans.value, ...(who.value ? { agent: who.value } : {}) }); answers.delete(j.id); answerAgents.delete(j.id); pollJobs(); } catch (e) { say(`not sent: ${e.message}`, 'bad'); btn.disabled = false; } };
       kids.push(el('div', {}, ans, who, btn));
     }
-    if (j.state === 'done' && j.modelChanged && j.model === modelPath) kids.push(el('button', { textContent: 'Reload model', onclick: async () => { await listModels(); const m = models.find((x) => x.path === j.model); if (m) { await openModel(m, { keepCamera: true }); } } }));
+    const acts = [];
+    if (j.state === 'done' && j.modelChanged && j.model === modelPath) {
+      acts.push(el('button', { textContent: 'Reload model', onclick: async () => { await listModels(); const m = models.find((x) => x.path === j.model); if (m) { await openModel(m, { keepCamera: true }); } } }));
+    }
+    if ((j.state === 'failed' || j.state === 'unknown') && !j.staleRun) {
+      const retry = el('button', { textContent: 'Retry', title: 'Restart the agent on this review job' });
+      retry.onclick = async () => {
+        retry.disabled = true; retry.textContent = 'Retrying…';
+        try {
+          const picked = $('agentPick')?.value;
+          await post('/api/review/retry', { id: j.id, ...(picked && picked !== 'none' ? { agent: picked } : {}) });
+          pollJobs();
+        } catch (e) { say(`retry failed: ${e.message}`, 'bad'); retry.disabled = false; retry.textContent = 'Retry'; }
+      };
+      acts.push(retry);
+    }
+    if (acts.length) kids.push(el('div', { className: 'job-actions' }, ...acts));
     return el('div', { className: 'job', title: j.id }, ...kids);
   }));
+}
+
+// ---- cross-tab live updates (models/changed), clean model selection without iframe reload, and shell shortcuts
+async function selectModelByPath(want) {
+  if (!want || !T) return;
+  const find = () => {
+    const norm = String(want).replace(/\\/g, '/'), ends = models.filter((x) => x.path.endsWith(`/${norm}`));
+    return models.find((x) => x.path === norm || projectPath(x.path) === norm)
+      || models.find((x) => x.path === `${info.modelsFolder}/${norm}`)
+      || (ends.length === 1 ? ends[0] : null);
+  };
+  let found = find();
+  if (!found) { await listModels(); found = find(); }
+  if (found) await openModel(found);
+  else say(`no such model: ${want}. Pick one on the left.`, 'bad');
+}
+async function handleModelsChanged(data = {}) {
+  await listModels();
+  updateOriginLinks();
+  const changed = data && typeof data.path === 'string' ? data.path.replace(/\\/g, '/') : '';
+  if (modelPath && (!changed || changed === modelPath || changed === projectPath(modelPath))) {
+    $('diskNotice').hidden = false;
+  }
+}
+$('diskReload').onclick = async () => {
+  $('diskNotice').hidden = true;
+  await listModels();
+  const m = models.find((x) => x.path === modelPath);
+  if (m) await openModel(m, { keepCamera: true });
+};
+$('diskDismiss').onclick = () => { $('diskNotice').hidden = true; };
+if (embedded) {
+  try { workbench()?.on?.('models/changed', handleModelsChanged); } catch { /* offline */ }
+  window.addEventListener('message', (e) => {
+    if (e.origin !== location.origin || !e.data || typeof e.data !== 'object') return;
+    if (e.data.type === 'nf:selectModel' && e.data.model) selectModelByPath(e.data.model);
+  });
+  addEventListener('keydown', (e) => {
+    const mod = e.metaKey || e.ctrlKey, k = e.key.toLowerCase();
+    if ((mod && ['k', 'b', 'i', 'j', 'g'].includes(k)) || (e.altKey && !mod && k === 'w')) {
+      e.preventDefault();
+      window.top.postMessage({ type: 'nf:shortcut', key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, altKey: e.altKey }, location.origin);
+    }
+  });
+} else {
+  try {
+    const es = new EventSource('/api/events');
+    es.addEventListener('models/changed', (ev) => { try { handleModelsChanged(JSON.parse(ev.data)); } catch { handleModelsChanged({}); } });
+  } catch { /* EventSource unavailable */ }
 }
 
 // ---- start
@@ -1317,16 +1453,14 @@ wireRefs();
 info = await api('/api/viewer');
 try { matLib = await api('/api/materials'); } catch { matLib = { sets: {}, plain: {} }; }
 setLoopControls(info.match.last); Object.assign($('mTarget'), { min: info.match.limits.target.min, max: info.match.limits.target.max, step: info.match.limits.target.step }); $('mTarget').value = info.match.last.target;
-document.title = `${info.title ? `${info.title}: ` : ''}model review`;
+document.title = `${info.title ? `${info.title}: ` : ''}Directed Workbench — Models`;
 for (const w of info.workflows) $('workflow').append(el('option', { value: w.id, textContent: w.enabled ? w.label : `${w.label} (not set up yet)`, disabled: !w.enabled, title: w.description }));
 if (info.three.installed) await startThree(); else showInstall();
 await listModels();
 // a link from before names a model from the models folder (where New model writes, and what the palette offers): that
 // one opens; failing that, the one model whose path ends with it
-const want = new URLSearchParams(location.search).get('model'), ends = want ? models.filter((x) => x.path.endsWith(`/${want}`)) : [];
-const first = want && (models.find((x) => x.path === want) || models.find((x) => x.path === `${info.modelsFolder}/${want}`) || (ends.length === 1 ? ends[0] : null));
-if (want && !first) say(`no such model: ${want}${ends.length > 1 ? ` (${ends.length} models end with it)` : ''}. Pick one on the left.`, 'bad');
-if (first && T) await openModel(first);
+const want = new URLSearchParams(location.search).get('model');
+if (want && T) await selectModelByPath(want);
 loadAgents(); window.addEventListener('focus', loadAgents); pollJobs();
 window.__viewer = {
   get ready() { return !!T; },

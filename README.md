@@ -834,8 +834,8 @@ Step ③'s second card, **Generate with ComfyUI**, runs on your own computer, an
 editor. Its box **What this step needs** checks each and says what to do about one that is missing:
 
 - **The workflows folder**: a checkout of
-  [comfy-ui-model-workflows](https://github.com/directed-games/comfy-ui-model-workflows), set in Settings under
-  **3D model generation**. It holds the ComfyUI workflow and the Blender script the step runs.
+  [comfy-ui-ai-video-3d-workflows](https://github.com/directed-games/comfy-ui-ai-video-3d-workflows), set in Settings under
+  **3D model generation** (and shared automatically with **ComfyUI Image (Ideogram 4.6 Dev)**). It holds the ComfyUI 3D and Ideogram 4.6 image workflows and the Blender scripts.
 - **ComfyUI**, running (at `http://127.0.0.1:8188` unless you set another address), with the node types the
   workflow uses and its model files. The workflows repository's setup guide says what to install; a graphics card
   with about 16 GB of memory is what it was built on.

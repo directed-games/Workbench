@@ -1,26 +1,26 @@
 <style>
-#nfnav { display: flex; align-items: center; gap: 12px; font: 13px/1.4 ui-sans-serif, system-ui, sans-serif; }
-#nfnav .views { display: flex; gap: 2px; padding: 2px; background: #14171d; border: 1px solid #2c3240; border-radius: 7px; }
-#nfnav .view { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; font: inherit; color: #b9c1d0; background: none; border: 0; border-radius: 5px; cursor: pointer; white-space: nowrap; }
-#nfnav .view:hover { color: #fff; } #nfnav .view.on { background: #33291c; color: #ffb366; font-weight: 600; }
-#nfnav .view .dot { width: 6px; height: 6px; border-radius: 50%; background: #ffb366; display: none; } #nfnav .view.dirty .dot { display: inline-block; }
-#nfnav .proj { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; max-width: 220px; font: inherit; color: inherit; background: none; border: 1px solid #2c3240; border-radius: 6px; cursor: pointer; }
-#nfnav .proj:hover { border-color: #3a4150; } #nfnav .proj span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#nfnav { display: flex; align-items: center; gap: 12px; font: var(--nf-font, 13px/1.4 ui-sans-serif, system-ui, sans-serif); }
+#nfnav .views { display: flex; gap: 2px; padding: 2px; background: var(--nf-bg, #14171d); border: 1px solid var(--nf-line, #2c3240); border-radius: 7px; }
+#nfnav .view { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; font: inherit; color: var(--nf-dim, #b9c1d0); background: none; border: 0; border-radius: 5px; cursor: pointer; white-space: nowrap; }
+#nfnav .view:hover { color: var(--nf-text, #fff); } #nfnav .view.on { background: color-mix(in srgb, var(--nf-accent, #ffb366) 18%, var(--nf-bg, #14171d)); color: var(--nf-accent, #ffb366); font-weight: 600; }
+#nfnav .view .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--nf-accent, #ffb366); display: none; } #nfnav .view.dirty .dot { display: inline-block; }
+#nfnav .proj { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; max-width: 200px; font: inherit; color: inherit; background: none; border: 1px solid var(--nf-line, #2c3240); border-radius: 6px; cursor: pointer; }
+#nfnav .proj:hover { border-color: var(--nf-dim, #3a4150); } #nfnav .proj span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #nfnav svg { flex: none; }
-#nfDialog { width: min(640px, 92vw); padding: 0; border: 1px solid #2c3240; border-radius: 10px; background: #1c2029; color: #d8dee9; font: 13px/1.45 ui-sans-serif, system-ui, sans-serif; }
+#nfDialog { width: min(640px, 92vw); padding: 0; border: 1px solid var(--nf-line, #2c3240); border-radius: 10px; background: var(--nf-panel, #1c2029); color: var(--nf-text, #d8dee9); font: var(--nf-font, 13px/1.45 ui-sans-serif, system-ui, sans-serif); }
 #nfDialog::backdrop { background: rgba(0, 0, 0, .55); }
-#nfDialog header { padding: 10px 14px; border-bottom: 1px solid #2c3240; display: flex; gap: 8px; align-items: center; } #nfDialog header b { flex: 1; }
+#nfDialog header { padding: 10px 14px; border-bottom: 1px solid var(--nf-line, #2c3240); display: flex; gap: 8px; align-items: center; } #nfDialog header b { flex: 1; }
 #nfDialog .body { padding: 10px 14px; overflow: auto; max-height: 56vh; }
-#nfDialog .crumbs { margin-bottom: 8px; word-break: break-all; } #nfDialog .crumbs a { color: #9fb4d4; cursor: pointer; }
+#nfDialog .crumbs { margin-bottom: 8px; word-break: break-all; } #nfDialog .crumbs a { color: var(--nf-link, #9fb4d4); cursor: pointer; }
 #nfDialog ul { list-style: none; margin: 0 0 10px; padding: 0; }
 #nfDialog li { display: flex; gap: 8px; align-items: center; padding: 4px 6px; border-radius: 5px; cursor: pointer; }
-#nfDialog li:hover { background: #252a35; } #nfDialog li .n { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#nfDialog .tag { font-size: 11px; padding: 0 6px; border-radius: 8px; background: #33291c; color: #ffb366; } #nfDialog .tag.m { background: #1c3330; color: #5fc9c0; }
-#nfDialog footer { padding: 10px 14px; border-top: 1px solid #2c3240; display: flex; gap: 8px; align-items: center; } #nfDialog footer .msg { flex: 1; font-size: 12px; }
-#nfDialog .bad { color: #ff7a7a; } #nfDialog .dim { color: #8a93a6; }
-#nfDialog button { font: inherit; cursor: pointer; padding: 4px 10px; border-radius: 6px; border: 1px solid #2c3240; background: #252a35; color: inherit; }
-#nfDialog button.primary { background: #ffb366; color: #1a1206; border-color: #ffb366; font-weight: 600; }
-#nfDialog h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #8a93a6; margin: 4px 0 6px; }
+#nfDialog li:hover { background: var(--nf-raised, #252a35); } #nfDialog li .n { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#nfDialog .tag { font-size: 11px; padding: 0 6px; border-radius: 8px; background: #33291c; color: var(--nf-accent, #ffb366); } #nfDialog .tag.m { background: #1c3330; color: var(--nf-model, #5fc9c0); }
+#nfDialog footer { padding: 10px 14px; border-top: 1px solid var(--nf-line, #2c3240); display: flex; gap: 8px; align-items: center; } #nfDialog footer .msg { flex: 1; font-size: 12px; }
+#nfDialog .bad { color: var(--nf-error, #ff7a7a); } #nfDialog .dim { color: var(--nf-dim, #8a93a6); }
+#nfDialog button { font: inherit; cursor: pointer; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--nf-line, #2c3240); background: var(--nf-raised, #252a35); color: inherit; }
+#nfDialog button.primary { background: var(--nf-accent, #ffb366); color: var(--nf-on-accent, #1a1206); border-color: var(--nf-accent, #ffb366); font-weight: 600; }
+#nfDialog h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--nf-dim, #8a93a6); margin: 4px 0 6px; }
 </style>
 <nav id="nfnav" aria-label="Views">
   <div class="views" role="group">

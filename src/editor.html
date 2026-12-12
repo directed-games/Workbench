@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Map editor</title>
+<title>Directed Workbench — Map Editor</title>
+<link rel="stylesheet" href="/shell/theme.css">
 <style>
-  :root { --bg: #14171d; --panel: #1c2029; --ink: #d8dee9; --dim: #8a93a6; --line: #2c3240; --accent: #ffb366; --bad: #ff6b5e; --warn: #f2c14e; --ok: #8fd694; }
+  :root { --bg: var(--nf-bg, #14171d); --panel: var(--nf-panel, #1c2029); --raised: var(--nf-raised, #252a35); --ink: var(--nf-text, #d8dee9); --dim: var(--nf-dim, #8a93a6); --line: var(--nf-line, #2c3240); --accent: var(--nf-accent, #ffb366); --bad: var(--nf-error, #ff6b5e); --warn: var(--nf-warn, #f2c14e); --ok: var(--nf-ok, #8fd694); }
   * { box-sizing: border-box; }
   html, body { height: 100%; }
   body { margin: 0; background: var(--bg); color: var(--ink); font: 13px/1.4 system-ui, "Segoe UI", sans-serif; display: grid; grid-template-columns: 250px 1fr 372px; overflow: hidden; }
@@ -13,14 +14,20 @@
   #left { border-right: 1px solid var(--line); }
   #right { border-left: 1px solid var(--line); }
   main { position: relative; height: 100vh; min-width: 0; }
-  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; background: #14171d; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; background: var(--bg); }
   h1 { font-size: 15px; margin: 0 0 6px; }
   h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--dim); margin: 16px 0 6px; border-top: 1px solid var(--line); padding-top: 10px; }
-  button, select, input, textarea { font: inherit; color: var(--ink); background: #252a35; border: 1px solid var(--line); border-radius: 6px; padding: 3px 7px; }
+  button, select, input, textarea { font: inherit; color: var(--ink); background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: 3px 7px; }
   button { cursor: pointer; }
   button:hover:not(:disabled) { border-color: var(--accent); }
   button:disabled { opacity: .45; cursor: default; }
-  button.primary { background: var(--accent); color: #1a1206; border-color: var(--accent); font-weight: 600; }
+  button.primary { background: var(--accent); color: var(--nf-on-accent, #1a1206); border-color: var(--accent); font-weight: 600; }
+  button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #createMapCard { position: absolute; inset: 0; z-index: 6; display: grid; place-items: center; background: var(--bg); padding: 24px; }
+  #createMapCard .card { width: 100%; max-width: 380px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; }
+  #createMapCard h2 { margin: 0; border: 0; padding: 0; font-size: 14px; text-transform: none; letter-spacing: 0; color: var(--ink); }
+  #createMapCard p { margin: 0; color: var(--dim); font-size: 12px; }
+  #createMapCard .err { color: var(--bad); font-size: 12px; min-height: 1em; }
   textarea { width: 100%; min-height: 84px; resize: vertical; }
   .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 4px 0; }
   .row label { color: var(--dim); min-width: 52px; }
@@ -69,7 +76,7 @@
   body.wb #toolbar #viewBar button.on { background: var(--accent); }
   body.wb #toolbar #tools { margin: 0; flex: none; flex-wrap: nowrap; } body.wb #toolbar #head { margin: 0; font-size: 13px; flex: none; display: flex; gap: 8px; align-items: center; } body.wb #toolbar #maps { float: none !important; }
   body.wb #toolbar #status { margin: 0; min-height: 0; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--dim); }
-  body.wb canvas { top: 36px; height: calc(100% - 36px); } body.wb #hud { left: 10px; top: 44px; } body.wb #banner { top: 44px; }
+  body.wb canvas { top: 36px; height: calc(100% - 36px); } body.wb #createMapCard { top: 36px; } body.wb #hud { left: 10px; top: 44px; } body.wb #banner { top: 44px; }
   #insp { background: var(--panel); padding: 4px 12px 30px; } #insp #selHead, #insp #probPart { display: none; } #insp h2:first-child { border-top: 0; padding-top: 0; }
 </style>
 </head>
@@ -91,7 +98,7 @@
   <div class="keys"><b>drag</b> move · <b>drag empty ground</b> (or the right button anywhere) pan · <b>wheel</b> zoom · <b>Shift drag</b> box select · <b>Shift/Ctrl click</b> add to selection · <b>handle</b> or <b>R</b> / <b>Shift R</b> turn 15° (<b>Alt</b>: free, 1°) · <b>arrows</b> nudge one snap step (<b>Shift</b> 1 m) · <b>Page Up</b> / <b>Page Down</b> lift, lower · <b>Ctrl D</b> duplicate · <b>Del</b> remove · <b>Ctrl Z</b> / <b>Ctrl Y</b> undo, redo · <b>Ctrl S</b> save · <b>F</b> fit · <b>Esc</b> stop / deselect · <b>Tab</b> top view / 3D</div>
   <div class="keys" style="margin-top:6px"><b>In 3D:</b> <b>drag empty space</b> orbit · <b>right drag</b> pan · <b>wheel</b> zoom · <b>click</b> select · <b>drag the red, green, blue arrow</b> move along x, y (up), z · <b>drag a box</b> slide it on the ground · <b>drag the white ring</b> turn · a piece lifted near the top of what is under it lands on it</div>
 </aside>
-<main><canvas id="gl"></canvas><canvas id="map"></canvas><div id="toolbar" hidden></div><div id="viewBar"><button id="viewTop" class="on" title="The plan from above (Tab switches)">Top</button><button id="view3d" title="The plan in 3D: boxes from the kinds' sizes (Tab switches)">3D</button></div><div id="hud"></div><div id="banner"></div></main>
+<main><canvas id="gl"></canvas><canvas id="map"></canvas><div id="toolbar" hidden></div><div id="viewBar"><button id="viewTop" class="on" title="The plan from above (Tab switches)">Top</button><button id="view3d" title="The plan in 3D: boxes from the kinds' sizes (Tab switches)">3D</button></div><div id="hud"></div><div id="banner"></div><div id="createMapCard" hidden></div></main>
 <aside id="right">
   <h1 id="head"><span id="title">Map</span> <select id="maps" style="float:right;display:none"></select></h1>
   <div class="row" id="tools"><button class="primary" id="save" title="Ctrl S">Save</button><button id="undo" title="Ctrl Z">Undo</button><button id="redo" title="Ctrl Y">Redo</button><label style="min-width:0"><input type="checkbox" id="snap" checked> <span id="snapText">snap 0.25 m</span></label><span id="dirty"></span></div>
@@ -937,6 +944,11 @@ for (const type of ['keydown', 'keyup']) window.addEventListener(type, (e) => { 
 window.addEventListener('keydown', (e) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
   const mod = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
+  if (embedded && ((mod && ['k', 'b', 'i', 'j', 'g'].includes(key)) || (e.altKey && !mod && key === 'w'))) {
+    e.preventDefault();
+    window.top.postMessage({ type: 'nf:shortcut', key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, altKey: e.altKey }, location.origin);
+    return;
+  }
   // while something is being dragged, no other edit: Esc and Ctrl Z stop the drag (it goes back), every other key waits
   if (drag && drag.before && !['alt', 'shift', 'control', 'meta'].includes(key)) { e.preventDefault(); if (key === 'escape' || (mod && key === 'z')) { cancelDrag(); status('Stopped the move.'); } return; }
   if (mod && key === 's') { e.preventDefault(); save(); return; }
@@ -1259,9 +1271,80 @@ async function loadRulePlants() {
   draw();
 }
 
+let pendingPlace = new URLSearchParams(location.search).get('place') || null;
+async function refreshKinds() {
+  if (!plan) return;
+  try {
+    const r = await fetch(api('state')), body = await r.json();
+    if (!r.ok || !body.kinds) return;
+    kindsInfo = body.kinds;
+    buildPalette();
+    draw();
+  } catch { /* ignore transient refresh errors */ }
+}
+async function placeModel(want) {
+  if (!want) return;
+  if (!plan) { pendingPlace = want; return; }
+  const norm = String(want).replace(/\\/g, '/').replace(/^\.\//, '');
+  const findKind = () => Object.keys(kindsInfo).find((k) => {
+    const m = kindsInfo[k]?.model ? String(kindsInfo[k].model).replace(/\\/g, '/').replace(/^\.\//, '') : '';
+    return m && (m === norm || norm.endsWith(`/${m}`) || m.endsWith(`/${norm}`));
+  });
+  let kind = findKind();
+  if (!kind) { await refreshKinds(); kind = findKind(); }
+  if (kind) {
+    placing = kind;
+    markPalette();
+  } else {
+    status(`Model not found in this map's palette (${norm}).`, 'bad');
+  }
+}
+if (embedded) {
+  try { workbench()?.on?.('models/changed', () => { refreshKinds(); }); } catch { /* offline */ }
+  window.addEventListener('message', (e) => {
+    if (e.origin !== location.origin || !e.data || typeof e.data !== 'object') return;
+    if (e.data.type === 'nf:placeModel' && e.data.model) placeModel(e.data.model);
+  });
+} else {
+  try {
+    const es = new EventSource('/api/events');
+    es.addEventListener('models/changed', () => { refreshKinds(); });
+  } catch { /* EventSource unavailable */ }
+}
+
+function showCreateMap() {
+  const host = $('createMapCard');
+  host.hidden = false;
+  const nameIn = h('input', { type: 'text', value: 'plaza', placeholder: 'plaza' });
+  const wIn = h('input', { type: 'number', value: '40', min: '10', max: '500', step: '2' });
+  const dIn = h('input', { type: 'number', value: '40', min: '10', max: '500', step: '2' });
+  const err = h('div', { class: 'err' });
+  const go = h('button', { class: 'primary', textContent: 'Create map' });
+  go.onclick = async () => {
+    err.textContent = ''; go.disabled = true; go.textContent = 'Creating…';
+    try {
+      const r = await fetch('/api/maps', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: nameIn.value.trim() || 'plaza', width: Number(wIn.value) || 40, depth: Number(dIn.value) || 40 }) });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`);
+      host.hidden = true;
+      location.search = `?map=${encodeURIComponent(body.name)}${pendingPlace ? `&place=${encodeURIComponent(pendingPlace)}` : ''}`;
+    } catch (e) {
+      err.textContent = e.message; go.disabled = false; go.textContent = 'Create map';
+    }
+  };
+  host.replaceChildren(h('div', { class: 'card' },
+    h('h2', { textContent: 'Create your first map' }),
+    h('p', { textContent: 'This project has no maps yet. Create a starter layout.json to place models, props, doors, and spawn points.' }),
+    row('Name', nameIn),
+    row('Size (m)', wIn, h('span', { class: 'dim', textContent: '×' }), dIn),
+    err,
+    h('div', { class: 'row', style: 'justify-content:flex-end' }, go)));
+}
+
 async function load() {
   const listed = await fetch('/api/maps').then((r) => r.json()).catch(() => ({ maps: [] }));
-  if (!listed.maps.length) { $('title').textContent = 'No maps yet'; status('This project has no maps yet (a map is <maps>/<name>/layout.json). Its models are under Models.'); $('palette').replaceChildren(h('p', { class: 'small dim', textContent: 'No map is open.' })); window.__map.ready = true; return; }
+  if (!listed.maps.length) { $('title').textContent = 'No maps yet'; status('This project has no maps yet. Create one to start laying out your level.'); $('palette').replaceChildren(h('p', { class: 'small dim', textContent: 'No map is open.' })); showCreateMap(); window.__map.ready = true; return; }
+  $('createMapCard').hidden = true;
   const r = await fetch(api('state')), body = await r.json();
   if (!r.ok) { status(body.error || 'could not load the map', 'bad'); return; }
   S = body; UI = body.ui; D = UI.display; plan = body.plan; kindsInfo = body.kinds; savedJson = JSON.stringify(plan);
@@ -1269,7 +1352,7 @@ async function load() {
   plants = body.plants; savedPlantsJson = JSON.stringify(plants); plantKinds = body.plantKinds || {}; plantLabels = body.plantLabels || {}; pointKindOf = body.pointKindOf || {}; PLANT_DRAW = body.plantDraw || {}; stamps = body.stamps || null;
   if (body.plantRules) { EXCLUDE_R = body.plantRules.excludeRadius ?? 0.6; DEBRIS = body.plantRules.debris || []; FOLLOWS = body.plantRules.follows || []; }
   $('snapText').textContent = `snap ${snapStep()} m`;
-  document.title = `${plan.name || S.name}: ${UI.title || 'map editor'}`; $('title').textContent = `${plan.name || S.name} map`;
+  document.title = `${plan.name || S.name}: ${UI.title || 'Directed Workbench'}`; $('title').textContent = `${plan.name || S.name} map`;
   try { const { maps } = await (await fetch('/api/maps')).json(); if (maps.length > 1) { const m = $('maps'); m.style.display = ''; m.append(...maps.map((n) => h('option', { value: n, textContent: n, selected: n === S.name }))); m.onchange = () => { location.search = `?map=${encodeURIComponent(m.value)}`; }; } } catch { /* one map */ }
   R3 = V3.renderer($('gl'));
   if (!R3) { $('view3d').disabled = true; $('view3d').title = 'This browser has no WebGL: the 3D view needs it.'; }
@@ -1280,6 +1363,7 @@ async function load() {
   applyPreview(body); buildLayers(); changed();
   status(`Loaded ${S.file}.` + (S.dryRun ? ' DRY RUN: heavy steps are stubs.' : ''));
   await loadOverlays(); await loadRulePlants(); pollJob();
+  if (pendingPlace) { const p = pendingPlace; pendingPlace = null; await placeModel(p); }
   window.__map.ready = true;
 }
 // For the tools that drive this page (tests, screenshots).

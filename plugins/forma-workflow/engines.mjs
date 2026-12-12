@@ -82,7 +82,7 @@ export async function findEngines({ workflowDir, editorRoot, python, platform = 
   if (gone.length) say('scripts', `The workflow scripts are missing: ${gone.map((p) => basename(p)).join(', ')}`, dirname(out.scripts.litReview));
   // the MCP programs are optional: cycles use the command-line programs; an agent just gets no server for one that is not built
   if (out.forma && !out.formaMcp) say('forma-mcp', 'forma-mcp (Forma for the agent) is not built', want.formaMcp, true);
-  if (!out.jolteonMcp) say('jolteon-mcp', 'jolteon-mcp (Jolteon for the agent) is not built', want.jolteonMcp, true);
+  if (out.jolteon && !out.jolteonMcp) say('jolteon-mcp', 'jolteon-mcp (Jolteon for the agent) is not built', want.jolteonMcp, true);
   if (out.hullyeah && !out.hullyeahMcp) say('hullyeah-mcp', 'hullyeah-mcp (hullyeah for the agent) is not built', want.hullyeahMcp, true);
   if (!out.python) {
     if (foundPython) out.missing.push({ id: 'python', text: 'Python is missing numpy or Pillow', help: 'Python was found but cannot import numpy and PIL. Install them: pip install numpy pillow' });

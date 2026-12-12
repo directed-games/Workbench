@@ -90,12 +90,14 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
         remove: (rel) => rmSync(inProject(rel, { self: false }), { recursive: true, force: true }),
       },
       jobs: {
-        run: (label, steps) => {
+        run: (label, steps, opts = {}) => {
           for (const s of steps) if (Array.isArray(s.command) && !programs.some((name) => String(name).toLowerCase() === programOf(s.command[0]))) throw new Error(`${p.id} did not declare ${programOf(s.command[0])} in touches.commands`);
-          const run = jobs.runSteps({ kind: p.id, label, steps }, { onDone: (j) => events.emit('jobs/done', { id: j.id, kind: j.kind, label: j.label, state: j.state }) });
-          events.emit('jobs/started', { id: run.job.id, kind: p.id, label });
+          const resource = opts && opts.resource === 'gpu' ? 'gpu' : 'cpu';
+          const run = jobs.runSteps({ kind: p.id, label, steps, resource }, { onDone: (j) => events.emit('jobs/done', { id: j.id, kind: j.kind, label: j.label, state: j.state, resource: j.resource }) });
+          events.emit('jobs/started', { id: run.job.id, kind: p.id, label, resource, steps: run.job.steps });
           return run;
         },
+        stop: (id) => (typeof jobs.stop === 'function' ? jobs.stop(id) : false),
       },
       routes: {
         get: (path, fn) => { rec.routes.set(`GET ${path}`, fn); return own(() => rec.routes.delete(`GET ${path}`)); },
@@ -108,7 +110,15 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
         /** For a route to return: the project file `rel` itself, sent with its type (an image, JSON, text; else as bytes). */
         file: (rel) => new FileAnswer(inProject(rel), FILE_TYPES[extname(String(rel)).toLowerCase()] || 'application/octet-stream'),
       },
-      events: { emit: (name, data) => events.emit(`${p.id}/${name}`, data) },
+      events: {
+        emit: (name, data = {}) => {
+          if (name === 'models/changed') {
+            project.invalidateAssets?.();
+            return events.emit('models/changed', { plugin: p.id, ...data });
+          }
+          return events.emit(`${p.id}/${name}`, data);
+        },
+      },
       services: {
         provide: (service, action, fn) => {
           const k = `${p.id}/${service}/${action}`;
@@ -182,6 +192,13 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
       settings: {
         get: (k) => (k in mine() ? mine()[k] : defaults[k]),
         set: (k, v) => { const all = readJson(settingsFile, {}); all[p.id] = { ...(all[p.id] || {}), [k]: v }; writeJson(settingsFile, all); },
+        getFrom: (otherId, k) => {
+          const other = find(otherId);
+          if (!other || !other.manifest) return undefined;
+          const saved = readJson(settingsFile, {})[otherId] || {};
+          if (k in saved) return saved[k];
+          return other.manifest.contributes?.settings?.[k]?.default;
+        },
       },
       storage,
       log: (...a) => log(`[${p.id}]`, ...a),

@@ -26,8 +26,8 @@ export async function markedCopy(img, pins) {
  * The side panel of the large view for one image. stage holds the image (pins are placed in it, by percentage);
  * onSend({ pins, note, count, marked }) starts the new round.
  */
-export function notesPanel({ stage, img, onSend, disabled = '' }) {
-  const pins = []; let marking = false, sending = false, count = 2;
+export function notesPanel({ stage, img, onSend, disabled = '', supportsSnapback = false }) {
+  const pins = []; let marking = false, sending = false, count = 2, snapback = true;
   const list = h('div', { className: 'mm-notes-list' }), say = h('p', { className: 'mm-note' });
   const all = h('textarea', { className: 'mm-notes-all', maxLength: 1000, placeholder: 'Anything about the whole picture (optional)', oninput: () => ready() });
   const add = h('button', { className: 'mm-btn mm-notes-add', type: 'button', onclick: () => mark(!marking) });
@@ -61,13 +61,15 @@ export function notesPanel({ stage, img, onSend, disabled = '' }) {
     sending = true; ready(); say.textContent = 'Sending…';
     try {
       const kept = filled().map((p) => ({ x: p.x, y: p.y, note: p.note.trim() }));
-      await onSend({ pins: kept, note: all.value.trim(), count, marked: kept.length ? await markedCopy(img, kept) : null });
+      await onSend({ pins: kept, note: all.value.trim(), count, marked: kept.length ? await markedCopy(img, kept) : null, ...(supportsSnapback ? { snapback } : {}) });
     } catch (e) { say.textContent = e.message; say.className = 'mm-bad'; sending = false; ready(); }
   }
   mark(false); draw();
   return h('div', { className: 'mm-notes' }, h('h3', { textContent: 'Not quite right?' }),
     h('p', { className: 'mm-note', textContent: 'Pin what should change, say how, and a new round is made from this picture.' }),
     add, say, list, h('label', { textContent: 'Overall' }), all,
+    supportsSnapback ? h('label', { className: 'mm-inline mm-snapback', title: 'Ideogram 4.6 Snapback keeps unedited pixels faithful to the original image' },
+      h('input', { type: 'checkbox', checked: snapback, onchange: (e) => { snapback = e.target.checked; } }), ' Snapback (preserve unedited areas)') : null,
     h('div', { className: 'mm-row' }, h('span', { className: 'mm-note', textContent: 'How many' }), many, h('span', { className: 'grow' }), send),
     disabled ? h('p', { className: 'mm-bad', textContent: disabled }) : null);
 }

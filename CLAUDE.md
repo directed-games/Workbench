@@ -19,13 +19,13 @@ every feature; this file says how to work here and what is waiting to be done.
 
 | Part | Where |
 |---|---|
-| New model: concept, views, then the model | `plugins/model-maker/` (page and drafts), `plugins/comfy-model/` (the model service) |
+| New model: concept, views, then the model | `plugins/model-maker/` (page and drafts), `plugins/comfy-image/` (local Ideogram 4.6 Dev image service), `plugins/codex-image/` (Codex image service), `plugins/comfy-model/` (the 3D model service) |
 | The scorer, run in Blender as a fixed command | `src/match/score.py`, started by `src/match.mjs` |
 | The command line a session uses | `bin/match.mjs` (`score`, `outline`, `start`, `round`, `status`, `finish`) |
 | A loop's rounds and when it stops | `src/matchloop.mjs`, `decide` and `drift` in `src/match.mjs` |
 | Review jobs and their workflows | `src/reviews.mjs`, `skills/model-review/SKILL.md` |
 | Agents: finding, testing, starting and stopping them | `src/agents.mjs` (adapters; only codex is `confined`), the Agents screen in `src/shell/workbench.js`, launch and answer in `src/server.mjs` |
-| The ComfyUI workflow and the Blender scripts | the other repository, `comfy-ui-model-workflows` (its `pipeline.json` names them) |
+| The ComfyUI workflows (3D, Ideogram 4.6, video) and Blender scripts | the other repository, `comfy-ui-ai-video-3d-workflows` (its `pipeline.json` names them; shared client in `src/comfy.mjs`) |
 | Build in Forma: the build, its cycles and checkpoints | `plugins/forma-workflow/` (`server.mjs` routes and the `forma` service, `build.mjs` the build and brief, `cycle.mjs` one cycle, `engines.mjs` finding the engines, `web/` the Build tab); the card in step ③ is `plugins/model-maker/web/build-card.js` |
 | What a build agent runs and reads | `bin/forma-cycle.mjs` (`round`, `wait`, `finish`), `skills/forma-build/SKILL.md` (appended to every brief) |
 | Setting up the engines | `FOR-AGENTS.md` (public text: no private names or paths), given to the default agent by `POST /setup` |
@@ -73,7 +73,7 @@ inspection is skipped.
 
 1. `npm test` in the editor. Expect every test to pass, with the Blender suites running (not skipped). If Blender is
    not on the PATH, the config's `blender` or the plugin's Blender setting names it.
-2. In `comfy-ui-model-workflows`:
+2. In `comfy-ui-ai-video-3d-workflows`:
    `blender --background --factory-startup --python-exit-code 1 --python tools/test_inspect.py`
    Expect `INSPECT_TEST ok`.
 3. **One real generation.** Start the editor on a project with a draft whose views are approved. In step 3:

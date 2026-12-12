@@ -23,6 +23,8 @@ const commands = createCommands(), selection = createSelection(), documents = cr
 const tools = createRegistry(), editors = createRegistry(), panels = createRegistry(), inspectors = createRegistry(), statusItems = createRegistry();
 const problems = createProblems(), output = [], listeners = new Map(), loaded = new Map(), declared = [];
 const mounted = new Map();   // document id → { el, cleanup }
+const isPluginUsable = (id) => plugins.some((p) => p.id === id && ['ready', 'active'].includes(p.state));
+const fmtDur = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`; };
 
 // ---- events from the host
 // EventSource only delivers named events it subscribed to: each name is subscribed the first time someone asks for it;
@@ -31,7 +33,7 @@ const stream = new EventSource('/api/events'), subscribed = new Set();
 function subscribe(name) { if (name === '*' || subscribed.has(name)) return; subscribed.add(name); stream.addEventListener(name, (e) => dispatch(name, JSON.parse(e.data || '{}'))); }
 function onEvent(name, fn) { subscribe(name); if (!listeners.has(name)) listeners.set(name, new Set()); listeners.get(name).add(fn); return { dispose: () => listeners.get(name)?.delete(fn) }; }
 function dispatch(name, data) { for (const fn of listeners.get(name) || []) try { fn(data); } catch (e) { log(`listener for ${name}: ${e.message}`); } for (const fn of listeners.get('*') || []) try { fn(name, data); } catch { /* a listener's problem */ } }
-for (const name of ['plugins/changed', 'plugins/failed', 'jobs/started', 'jobs/done', 'settings/changed', 'project/changed', 'services/changed', 'services/confirm', 'services/started', 'services/done', 'agents/started', 'agents/output', 'agents/exit', 'agents/changed']) subscribe(name);
+for (const name of ['plugins/changed', 'plugins/failed', 'jobs/started', 'jobs/output', 'jobs/done', 'settings/changed', 'project/changed', 'models/changed', 'services/changed', 'services/confirm', 'services/started', 'services/done', 'agents/started', 'agents/output', 'agents/exit', 'agents/changed', 'nfgames.forma-workflow/changed', 'nfgames.model-maker/changed']) subscribe(name);
 function log(text) { output.push(`${new Date().toLocaleTimeString()}  ${text}`); if (output.length > 500) output.shift(); if (bottomTab === 'core/output') renderBottom(); }
 
 // ---- the page plugin API, one per plugin
@@ -46,7 +48,7 @@ function makeApi(p, rec) {
     documents: { open: (o) => documents.open({ ...o, editor: full(o.editor) }), close: documents.close, setDirty: documents.setDirty, setTitle: documents.setTitle },
     fetch: (path, options = {}) => json(`/api/p/${p.id}${path}`, { ...options, headers: { 'Content-Type': 'application/json', ...(options.headers || {}) } }),
     events: { on: (name, fn) => own(onEvent(name, fn)) },
-    ui: { toast, dialog, confirm: confirmDialog, palette: openPalette },
+    ui: { toast, dialog, confirm: confirmDialog, palette: openPalette, openTool: (toolKey) => setTool(full(toolKey)) },
     selection: { get: selection.get, set: (type, items) => selection.set(type, items), on: (fn) => own(selection.on(fn)) },
     problems: { set: (list) => { problems.set(p.id, list); own({ dispose: () => problems.drop(p.id) }); } },
     settings: { get: () => json(`/api/plugins/${p.id}/settings`).then((s) => s.values), set: (key, value) => post(`/api/plugins/${p.id}/settings`, { key, value }) },
@@ -119,7 +121,7 @@ function renderViews() {
 document.addEventListener('nf:view', (e) => showView(e.detail));
 /** The frame of a view's page (the map editor's, the model viewer's), once its tab is there. */
 const frameOf = (view) => { const d = documents.list().find((x) => x.uri === `/${view}`), m = d && mounted.get(d.id); return (m && m.el.querySelector('iframe')) || null; };
-/** Shows a view's tab and, with a query, takes its page there ('viewer', { model }) unless it is there already. */
+/** Shows a view's tab and, with a query, takes its page there ('viewer', { model } or 'map', { place }) without reloading an already-ready frame. */
 async function openView(view, query = null) {
   if (!VIEWS[view]) return;
   await commands.execute(VIEWS[view]);
@@ -127,7 +129,22 @@ async function openView(view, query = null) {
   const target = `/${view}?${new URLSearchParams(query)}`;
   for (let i = 0; i < 40; i++) {   // the tab's frame is made once its plugin has loaded
     const f = frameOf(view);
-    if (f) { let at = null; try { at = f.contentWindow.location.pathname + f.contentWindow.location.search; } catch { /* still loading */ } if (at !== target) f.src = target; return; }
+    if (f) {
+      try {
+        const w = f.contentWindow;
+        if (view === 'viewer' && query.model && w && w.__viewer && w.__viewer.ready) {
+          w.postMessage({ type: 'nf:selectModel', model: query.model }, location.origin);
+          return;
+        }
+        if (view === 'map' && query.place && w && w.__map && w.__map.ready) {
+          w.postMessage({ type: 'nf:placeModel', model: query.place }, location.origin);
+          return;
+        }
+      } catch { /* still loading */ }
+      let at = null; try { at = f.contentWindow.location.pathname + f.contentWindow.location.search; } catch { /* still loading */ }
+      if (at !== target) f.src = target;
+      return;
+    }
     await new Promise((r) => setTimeout(r, 50));
   }
 }
@@ -153,15 +170,40 @@ const LAYOUT_KEY = 'nfgames.workbench.hidden';   // the name is from when only t
 let layout = readLayout(null);
 try { layout = readLayout(localStorage.getItem(LAYOUT_KEY)); } catch { /* none kept */ }
 const keepLayout = () => { try { localStorage.setItem(LAYOUT_KEY, writeLayout(layout)); } catch { /* not kept: fine */ } };
-/** Puts the layout on the page: hidden panels, and the two widths clamped to this window (too narrow: no Inspector). */
+const FULL_BLEED_EDITORS = new Set([
+  'core/home', 'core/plugins', 'core/settings', 'core/services', 'core/agents',
+  'nfgames.model-maker/new-model', 'nfgames.forma-workflow/build', 'nfgames.charbaby/studio',
+]);
+let sideOverrideDoc = null, inspOverrideDoc = null;
+function autoCollapsed() {
+  const doc = documents.active();
+  const full = !!(doc && FULL_BLEED_EDITORS.has(doc.editor));
+  return {
+    side: full && !activeTool && !lent('side') && sideOverrideDoc !== doc.id,
+    inspector: full && !lent('inspector') && !selection.get().type && inspOverrideDoc !== doc.id,
+  };
+}
+/** Puts the layout on the page: hidden panels, auto-collapsed dead chrome on full-bleed screens, and clamped widths. */
 function applyLayout() {
-  const wb = $('wb'), w = clampWidths(layout, innerWidth);
+  const wb = $('wb'), w = clampWidths(layout, innerWidth), auto = autoCollapsed();
   for (const p of PANELS) wb.classList.toggle(`no-${p.key}`, layout.hidden.includes(p.key) || (p.key === 'inspector' && !w.inspector));
+  wb.classList.toggle('auto-no-side', !layout.hidden.includes('side') && auto.side);
+  wb.classList.toggle('auto-no-inspector', !layout.hidden.includes('inspector') && auto.inspector);
   wb.style.setProperty('--side-w', `${w.side}px`); wb.style.setProperty('--inspector-w', `${w.inspector}px`);
 }
 /** Hides or shows a panel. The bottom panel "hidden" rests as a strip of its tabs. */
-function togglePanel(key, hide = !layout.hidden.includes(key)) {
-  layout.hidden = PANELS.map((p) => p.key).filter((k) => (k === key ? hide : layout.hidden.includes(k)));
+function togglePanel(key, hide = null) {
+  const doc = documents.active(), auto = autoCollapsed();
+  const currentlyHidden = layout.hidden.includes(key) || (key === 'side' && auto.side) || (key === 'inspector' && auto.inspector);
+  const nextHide = hide === null ? !currentlyHidden : !!hide;
+  if (!nextHide && doc) {
+    if (key === 'side' && auto.side) sideOverrideDoc = doc.id;
+    if (key === 'inspector' && auto.inspector) inspOverrideDoc = doc.id;
+  } else if (nextHide) {
+    if (key === 'side' && doc && sideOverrideDoc === doc.id) sideOverrideDoc = null;
+    if (key === 'inspector' && doc && inspOverrideDoc === doc.id) inspOverrideDoc = null;
+  }
+  layout.hidden = PANELS.map((p) => p.key).filter((k) => (k === key ? nextHide : layout.hidden.includes(k)));
   keepLayout(); applyLayout(); renderLayout(); if (key === 'bottom') renderBottom();
 }
 addEventListener('resize', applyLayout);
@@ -178,11 +220,13 @@ for (const [id, key] of [['sideGrip', 'side'], ['inspectorGrip', 'inspector']]) 
   });
 }
 function renderLayout() {
+  const auto = autoCollapsed();
   const g = h('button', { title: `${window.nfGrid.get() ? 'Hide' : 'Show'} the grids in every view (${showKeys(parseKeys('Mod+G', { mac }), { mac })})`, onclick: () => window.nfGrid.toggle() });
   g.setAttribute('aria-label', 'Grids'); g.setAttribute('aria-pressed', String(window.nfGrid.get()));
   g.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M1.5 5.5h13M1.5 10.5h13M5.5 1.5v13M10.5 1.5v13"/></svg>';
   $('layout').replaceChildren(g, h('span', { className: 'layout-sep' }), ...PANELS.map((p) => {
-    const shown = !layout.hidden.includes(p.key), c = commands.list().find((x) => x.id === p.cmd);
+    const shown = !layout.hidden.includes(p.key) && !(p.key === 'side' && auto.side) && !(p.key === 'inspector' && auto.inspector);
+    const c = commands.list().find((x) => x.id === p.cmd);
     const b = h('button', { title: `${p.key === 'bottom' ? (shown ? 'Close' : 'Open') : shown ? 'Hide' : 'Show'} the ${p.title.toLowerCase()}${c && c.keys ? ` (${showKeys(parseKeys(c.keys, { mac }), { mac })})` : ''}`, onclick: () => togglePanel(p.key) });
     b.setAttribute('aria-label', p.title); b.setAttribute('aria-pressed', String(shown));
     b.innerHTML = `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">${p.icon}</svg>`;
@@ -206,11 +250,11 @@ function renderActivity() {
   $('activityCore').replaceChildren(btn({ key: 'core/services', icon: '🔌', title: 'Services' }), btn({ key: 'core/agents', icon: '🤖', title: 'Agents' }), btn({ key: 'core/plugins', icon: '🧩', title: 'Plugins' }), btn({ key: 'core/settings', icon: '⚙', title: 'Settings' }));
 }
 async function setTool(key) {
-  activeTool = key; renderActivity();
-  if (key === 'core/plugins' || key === 'core/settings' || key === 'core/services' || key === 'core/agents') { activeTool = null; renderActivity(); return commands.execute(key); }
+  activeTool = key; renderActivity(); applyLayout(); renderLayout();
+  if (key === 'core/plugins' || key === 'core/settings' || key === 'core/services' || key === 'core/agents') { activeTool = null; renderActivity(); applyLayout(); renderLayout(); return commands.execute(key); }
   const t = model.tools.find((x) => x.key === key);
   if (t) { togglePanel('side', false); renderSide(); try { await ensure(t.plugin); } catch { return; } }
-  renderSide();
+  renderSide(); applyLayout(); renderLayout();
 }
 // The side panel shows the selected item: a tool picked in the rail, else the shown tab's own panel (the map editor's
 // pieces, Show, Legend and Keys; the model viewer's models), which its page lends while the tab is shown.
@@ -220,7 +264,7 @@ function lentParts() {
   const d = documents.active(), m = d && mounted.get(d.id), f = m && m.el.querySelector('iframe');
   try { return (f && f.contentWindow && f.contentWindow.__nfLent) || null; } catch { return null; }
 }
-const lent = (region) => lentFor(region, { activeTool, frame: lentParts() });
+function lent(region) { return lentFor(region, { activeTool, frame: lentParts() }); }
 /** Shows a lent part in a region's body, once: drawing the region again leaves a part that is already there alone. */
 const shownLent = { inspector: null, bottom: null };
 function showLent(region, part, body) {
@@ -258,10 +302,33 @@ function renderSide() {
 }
 tools.onChange(renderSide);
 
+function docNeedsAttention(d) {
+  if (!d) return false;
+  if (d.editor === 'nfgames.forma-workflow/build') return attention.builds.some((b) => b.state === 'needs-input' && b.id === d.uri);
+  if (d.uri === '/viewer') return attention.reviews.some((r) => r.state === 'needs-input');
+  return false;
+}
 function renderDocs() {
   const docs = documents.list(), active = documents.active();
-  $('tabs').replaceChildren(...docs.map((d) => h('div', { className: `doc-tab${active && d.id === active.id ? ' on' : ''}${d.dirty ? ' dirty' : ''}`, title: d.uri || d.title, onclick: () => documents.focus(d.id) },
-    h('span', { textContent: d.title }), h('span', { className: 'x', textContent: '✕', onclick: (e) => { e.stopPropagation(); documents.close(d.id); } }))));
+  $('tabs').setAttribute('role', 'tablist');
+  $('tabs').replaceChildren(...docs.map((d) => {
+    const isOn = !!(active && d.id === active.id), attn = docNeedsAttention(d);
+    const closeBtn = h('span', {
+      role: 'button', tabIndex: 0, className: 'x', textContent: '✕',
+      title: `Close ${d.title}`,
+      onclick: (e) => { e.stopPropagation(); documents.close(d.id); },
+      onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); documents.close(d.id); } },
+    });
+    closeBtn.setAttribute('aria-label', `Close ${d.title}`);
+    const tab = h('button', {
+      type: 'button', role: 'tab',
+      className: `doc-tab${isOn ? ' on' : ''}${d.dirty ? ' dirty' : ''}${attn ? ' has-attn' : ''}`,
+      title: attn ? `${d.title} — waiting for your input` : (d.uri || d.title),
+      onclick: () => documents.focus(d.id),
+    }, h('span', { textContent: d.title }), attn ? h('span', { className: 'attn-dot', title: 'Waiting for your input' }) : null, closeBtn);
+    tab.setAttribute('aria-selected', String(isOn));
+    return tab;
+  }));
   for (const [id, m] of mounted) if (!docs.some((d) => d.id === id)) { if (typeof m.cleanup === 'function') m.cleanup(); m.el.remove(); mounted.delete(id); }
   for (const d of docs) if (!mounted.has(d.id)) mountDoc(d);
   for (const [id, m] of mounted) m.el.hidden = !active || id !== active.id;
@@ -274,7 +341,7 @@ async function mountDoc(d) {
   if (d.editor === 'core/settings') { m.cleanup = renderSettingsScreen(el); return; }
   if (d.editor === 'core/services') { m.cleanup = renderServicesScreen(el); return; }
   if (d.editor === 'core/agents') { m.cleanup = renderAgentsScreen(el); return; }
-  if (d.editor === 'core/home') { renderHomeScreen(el); return; }
+  if (d.editor === 'core/home') { m.cleanup = renderHomeScreen(el); return; }
   const owner = d.editor.split('/')[0];
   if (!editors.has(d.editor)) { el.append(h('p', { className: 'nf-empty', textContent: 'Loading…' })); try { await ensure(owner); } catch { return; } }
   const factory = editors.get(d.editor);
@@ -288,16 +355,111 @@ documents.on(() => {
   renderDocs(); renderStatus(); renderViews();
   for (const view of ['map', 'viewer']) if (!documents.list().some((d) => d.uri === `/${view}`)) problems.drop(view);   // a closed page's problems go with it
   const now = documents.active()?.id ?? null;
-  if (now !== shownDoc) { shownDoc = now; activeTool = null; renderActivity(); renderSide(); renderInspector(); renderBottom(); }
+  if (now !== shownDoc) { shownDoc = now; activeTool = null; renderActivity(); renderSide(); renderInspector(); renderBottom(); applyLayout(); renderLayout(); }
 });
-document.addEventListener('nf:panel', () => { if (!activeTool) renderSide(); renderInspector(); renderBottom(); });
+document.addEventListener('nf:panel', () => { if (!activeTool) renderSide(); renderInspector(); renderBottom(); applyLayout(); renderLayout(); });
 document.addEventListener('nf:title', () => { const i = lent('inspector'); if (i) $('inspectorTitle').textContent = i.title; renderBottom(); });
-// Home: a place to start, for now
-async function renderHomeScreen(el) {
-  const p = (await json('/api/projects').catch(() => ({ current: {} }))).current;
-  el.append(h('div', { className: 'home' }, h('h1', { textContent: p.title || p.name || 'Home' }), h('p', { className: 'nf-muted', textContent: p.root || '' }),
-    h('p', { textContent: 'Pick a view in the bar above, a tool on the left, or press ⌘K.' }),
-    h('div', { className: 'actions' }, h('button', { className: 'nf-btn', textContent: 'Map editor', onclick: () => showView('map') }), h('button', { className: 'nf-btn', textContent: 'Models', onclick: () => showView('viewer') }))));
+
+// ---- Home: actionable Agentic Studio Dashboard
+function renderHomeScreen(el) {
+  let gone = false, seq = 0;
+  const tag = (text, tone = '') => { const t = h('nf-tag', { textContent: text }); if (tone) t.setAttribute('tone', tone); return t; };
+  const pill = (dotCls, label, detail, onclick) => h('button', { type: 'button', className: 'home-pill', onclick },
+    h('span', { className: `dot ${dotCls}` }), h('b', { textContent: label }), h('span', { className: 'nf-muted', textContent: detail }));
+
+  async function draw() {
+    const n = ++seq;
+    const hasMaker = isPluginUsable('nfgames.model-maker');
+    const hasForma = isPluginUsable('nfgames.forma-workflow');
+    const hasCharbaby = isPluginUsable('nfgames.charbaby');
+    const hasMeshes = isPluginUsable('nfgames.directed-meshes');
+    const [projRes, agentRes, svcRes, revRes, draftsRes, buildsRes] = await Promise.all([
+      json('/api/projects').catch(() => ({ current: {} })),
+      json('/api/agent').catch(() => ({ ready: false, connected: false })),
+      json('/api/services').catch(() => ({ services: [] })),
+      json('/api/reviews').catch(() => ({ reviews: [] })),
+      hasMaker ? json('/api/p/nfgames.model-maker/drafts').catch(() => ({ drafts: [] })) : Promise.resolve({ drafts: [] }),
+      hasForma ? json('/api/p/nfgames.forma-workflow/builds').catch(() => []) : Promise.resolve([]),
+    ]);
+    if (gone || n !== seq) return;
+    const p = projRes.current || {};
+    const drafts = Array.isArray(draftsRes.drafts) ? draftsRes.drafts : [];
+    const builds = Array.isArray(buildsRes) ? buildsRes : [];
+    const reviews = Array.isArray(revRes.reviews) ? revRes.reviews : [];
+    const services = Array.isArray(svcRes.services) ? svcRes.services : [];
+
+    // Quick create / open actions
+    const actionCards = [
+      hasMaker ? h('button', { type: 'button', className: 'home-card primary', onclick: () => commands.execute('nfgames.model-maker/new-model').catch((e) => toast(e.message, 'error')) },
+        h('span', { className: 'hc-icon', textContent: '✨' }), h('b', { textContent: '+ New Model' }), h('span', { textContent: 'Concept → views → Forma or ComfyUI 3D' })) : null,
+      hasCharbaby ? h('button', { type: 'button', className: 'home-card', onclick: () => commands.execute('nfgames.charbaby/open-charbaby').catch((e) => toast(e.message, 'error')) },
+        h('span', { className: 'hc-icon', textContent: '🧑' }), h('b', { textContent: '+ New Character' }), h('span', { textContent: 'Charbaby Studio & portrait look' })) : null,
+      h('button', { type: 'button', className: 'home-card', onclick: () => showView('map') },
+        h('span', { className: 'hc-icon', textContent: '🗺' }), h('b', { textContent: 'Map Editor' }), h('span', { textContent: 'Top-down & 3D level layout' })),
+      h('button', { type: 'button', className: 'home-card', onclick: () => showView('viewer') },
+        h('span', { className: 'hc-icon', textContent: '🧊' }), h('b', { textContent: 'Models Viewer' }), h('span', { textContent: 'Inspect, animate, pin & review GLB/FBX' })),
+      hasMeshes ? h('button', { type: 'button', className: 'home-card', onclick: () => setTool('nfgames.directed-meshes/library') },
+        h('span', { className: 'hc-icon', textContent: '📦' }), h('b', { textContent: 'Directed Meshes' }), h('span', { textContent: 'Browse, import & share assets' })) : null,
+    ].filter(Boolean);
+
+    // Readiness strip
+    const imgSvcs = services.filter((s) => s.id === 'image');
+    const modelSvc = services.find((s) => s.key === 'nfgames.comfy-model/model');
+    const comfyImgSvc = services.find((s) => s.key === 'nfgames.comfy-image/image');
+    const codexImgSvc = services.find((s) => s.key === 'nfgames.codex-image/image');
+    const agentDot = agentRes.ready || agentRes.connected ? 'ok' : 'bad';
+    const agentDetail = agentRes.ready ? `${agentRes.label || agentRes.default} ready` : agentRes.connected ? `${agentRes.agent} watching` : 'Not connected';
+    const imgDot = (codexImgSvc?.connected || comfyImgSvc) ? (codexImgSvc?.connected ? 'ok' : 'warn') : 'bad';
+    const imgDetail = [comfyImgSvc ? 'Ideogram 4.6 (ComfyUI)' : null, codexImgSvc?.connected ? 'Codex ✓' : codexImgSvc ? 'Codex' : null].filter(Boolean).join(' · ') || `${imgSvcs.length} image provider`;
+    const formaLive = builds.filter((b) => ['working', 'needs-input'].includes(b.state));
+    const formaDot = hasForma ? (formaLive.some((b) => b.state === 'needs-input') ? 'warn' : 'ok') : 'bad';
+    const formaDetail = !hasForma ? 'Plugin off' : formaLive.length ? `${formaLive.length} active build${formaLive.length === 1 ? '' : 's'}` : 'Forma (Sculta) enabled';
+    const readiness = [
+      pill(agentDot, 'Agent', agentDetail, () => commands.execute('core/agents')),
+      pill(imgDot, 'Images & 3D', modelSvc ? `${imgDetail} · ComfyUI 3D` : imgDetail, () => commands.execute('core/services')),
+      pill(formaDot, 'Forma (Sculta)', formaDetail, () => commands.execute(hasForma ? 'core/settings' : 'core/plugins')),
+    ];
+
+    // In-Progress columns
+    const activeBuilds = builds.filter((b) => ['working', 'needs-input'].includes(b.state)).concat(builds.filter((b) => !['working', 'needs-input'].includes(b.state))).slice(0, 5);
+    const activeReviews = reviews.filter((r) => ['needs-input', 'working', 'starting', 'queued'].includes(r.state)).concat(reviews.filter((r) => !['needs-input', 'working', 'starting', 'queued'].includes(r.state))).slice(0, 5);
+
+    const colDrafts = h('div', { className: 'home-col' },
+      h('h3', { textContent: `Model Drafts (${drafts.length})` }),
+      ...(drafts.length ? drafts.slice(0, 5).map((d) => h('div', { className: 'home-item' },
+        h('div', { className: 'home-item-info' }, h('b', { textContent: d.name }), h('span', { textContent: d.slug })),
+        tag(d.status, d.status === 'ready' ? 'ok' : 'accent'),
+        h('button', { type: 'button', className: 'nf-btn', textContent: 'Resume', onclick: () => commands.execute('nfgames.model-maker/new-model', { slug: d.slug, name: d.name }).catch((e) => toast(e.message, 'error')) })))
+        : [h('p', { className: 'nf-muted', textContent: 'No drafts yet. Start with + New Model.' })]));
+
+    const colBuilds = h('div', { className: 'home-col' },
+      h('h3', { textContent: `Forma Builds (${builds.length})` }),
+      ...(activeBuilds.length ? activeBuilds.map((b) => h('div', { className: 'home-item' },
+        h('div', { className: 'home-item-info' }, h('b', { textContent: b.name || b.id }), h('span', { textContent: `cycle ${b.cycles ?? 0}/${b.max ?? '?'}${typeof b.mean === 'number' ? ` · mean ${b.mean.toFixed(2)}` : ''}` })),
+        tag(b.state === 'needs-input' ? 'checkpoint' : b.state, b.state === 'needs-input' ? 'warn' : b.state === 'done' ? 'ok' : b.state === 'failed' ? 'error' : 'accent'),
+        h('button', { type: 'button', className: `nf-btn${b.state === 'needs-input' ? ' primary' : ''}`, textContent: 'Open', onclick: () => commands.execute('nfgames.forma-workflow/open-build', { id: b.id, name: b.name }).catch((e) => toast(e.message, 'error')) })))
+        : [h('p', { className: 'nf-muted', textContent: 'No Forma builds yet.' })]));
+
+    const colReviews = h('div', { className: 'home-col' },
+      h('h3', { textContent: `Model Reviews (${reviews.length})` }),
+      ...(activeReviews.length ? activeReviews.map((r) => h('div', { className: 'home-item' },
+        h('div', { className: 'home-item-info' }, h('b', { textContent: r.model || r.id }), h('span', { textContent: r.question || r.summary || `${r.pins} pin${r.pins === 1 ? '' : 's'}` })),
+        tag(r.state, r.state === 'needs-input' ? 'warn' : r.state === 'done' ? 'ok' : r.state === 'failed' ? 'error' : 'accent'),
+        h('button', { type: 'button', className: `nf-btn${r.state === 'needs-input' ? ' primary' : ''}`, textContent: 'View', onclick: () => openView('viewer', r.model ? { model: r.model } : null) })))
+        : [h('p', { className: 'nf-muted', textContent: 'No review jobs yet.' })]));
+
+    el.replaceChildren(h('div', { className: 'home' },
+      h('div', { className: 'home-hero' },
+        h('div', {}, h('h1', { textContent: p.title || p.name || 'Directed Workbench' }), h('p', { className: 'nf-muted', textContent: p.root || '' })),
+        h('button', { type: 'button', className: 'nf-btn', textContent: 'Open project…', onclick: () => commands.execute('core/open-project') })),
+      h('section', { className: 'home-sec' }, h('h2', { textContent: 'Create & Open' }), h('div', { className: 'home-actions' }, ...actionCards)),
+      h('section', { className: 'home-sec' }, h('h2', { textContent: 'Pipeline Readiness' }), h('div', { className: 'home-strip' }, ...readiness)),
+      h('section', { className: 'home-sec' }, h('h2', { textContent: 'In Progress' }), h('div', { className: 'home-grid' }, colDrafts, colBuilds, colReviews))));
+  }
+
+  draw();
+  const subs = ['agents/changed', 'agents/exit', 'services/changed', 'plugins/changed', 'nfgames.forma-workflow/changed', 'nfgames.model-maker/changed'].map((ev) => onEvent(ev, () => draw()));
+  return () => { gone = true; subs.forEach((s) => s.dispose()); };
 }
 
 let inspectorCleanups = [];
@@ -317,21 +479,106 @@ function renderInspector() {
     if (inspectors.has(i.key)) show(); else ensure(i.plugin).then(show).catch(() => {});
   }
 }
-selection.on(() => { renderInspector(); renderStatus(); });
+selection.on(() => { renderInspector(); renderStatus(); applyLayout(); renderLayout(); });
+
+// ---- cross-tab attention (Forma checkpoints, Review questions, Service approvals)
+let attention = { builds: [], reviews: [], requests: [] }, attentionBooted = false;
+const announcedAttention = new Set();
+const waitingCount = () => attention.builds.filter((b) => b.state === 'needs-input').length + attention.reviews.filter((r) => r.state === 'needs-input').length + attention.requests.length;
+
+function jumpToAttention() {
+  const wbBuild = attention.builds.find((b) => b.state === 'needs-input');
+  if (wbBuild) { commands.execute('nfgames.forma-workflow/open-build', { id: wbBuild.id, name: wbBuild.name }).catch(() => {}); return; }
+  const wbReview = attention.reviews.find((r) => r.state === 'needs-input');
+  if (wbReview) { openView('viewer', wbReview.model ? { model: wbReview.model } : null); return; }
+  bottomTab = 'core/activity'; togglePanel('bottom', false); renderBottom();
+}
+function updateAttentionBar() {
+  const count = waitingCount(), btn = $('attentionInd');
+  if (!btn) return;
+  btn.hidden = count === 0;
+  if (count > 0) {
+    btn.replaceChildren(h('span', { className: 'attn-dot' }), ` ${count} waiting`);
+    btn.title = 'Click to jump to the item waiting for your input';
+  }
+}
+async function refreshAttention() {
+  const hasForma = isPluginUsable('nfgames.forma-workflow');
+  const [buildsRes, revRes, reqRes] = await Promise.all([
+    hasForma ? json('/api/p/nfgames.forma-workflow/builds').catch(() => []) : Promise.resolve([]),
+    json('/api/reviews').catch(() => ({ reviews: [] })),
+    json('/api/services/requests').catch(() => ({ requests: [] })),
+  ]);
+  const prevCount = waitingCount();
+  attention = {
+    builds: Array.isArray(buildsRes) ? buildsRes : [],
+    reviews: Array.isArray(revRes.reviews) ? revRes.reviews : [],
+    requests: Array.isArray(reqRes.requests) ? reqRes.requests : [],
+  };
+  const waitingBuilds = attention.builds.filter((b) => b.state === 'needs-input');
+  const waitingReviews = attention.reviews.filter((r) => r.state === 'needs-input');
+  if (!attentionBooted) {
+    attentionBooted = true;
+    for (const b of waitingBuilds) announcedAttention.add(`build:${b.id}:${b.cycles}`);
+    for (const r of waitingReviews) announcedAttention.add(`review:${r.id}`);
+  } else {
+    for (const b of waitingBuilds) {
+      const k = `build:${b.id}:${b.cycles}`;
+      if (!announcedAttention.has(k)) {
+        announcedAttention.add(k);
+        toast(`Forma build "${b.name || b.id}" reached a checkpoint`, 'warn', {
+          action: { label: 'Jump to build', onClick: () => commands.execute('nfgames.forma-workflow/open-build', { id: b.id, name: b.name }).catch(() => {}) },
+        });
+      }
+    }
+    for (const r of waitingReviews) {
+      const k = `review:${r.id}`;
+      if (!announcedAttention.has(k)) {
+        announcedAttention.add(k);
+        toast(`Review on ${r.model || r.id} has a question`, 'warn', {
+          action: { label: 'Jump to Models', onClick: () => openView('viewer', r.model ? { model: r.model } : null) },
+        });
+      }
+    }
+  }
+  updateAttentionBar();
+  renderDocs();
+  if (bottomTab === 'core/activity' || waitingCount() !== prevCount) renderBottom();
+}
+if ($('attentionInd')) $('attentionInd').onclick = jumpToAttention;
 
 function renderBottom() {
   const strip = layout.hidden.includes('bottom');
-  const tabs = [{ key: 'core/jobs', title: `Jobs${jobsRunning ? ' ●' : ''}` }, { key: 'core/agent', title: `Agent${agentRuns.some((r) => !r.done) ? ' ●' : ''}` }, { key: 'core/problems', title: `Problems${countProblems() ? ` (${countProblems()})` : ''}` }, { key: 'core/output', title: 'Output' }, ...model.panels.filter((p) => p.region === 'bottom')];
+  const wCount = waitingCount();
+  const tabs = [
+    { key: 'core/jobs', title: `Jobs${jobsRunning ? ' ●' : ''}` },
+    { key: 'core/agent', title: `Agent${agentRuns.some((r) => !r.done) ? ' ●' : ''}` },
+    { key: 'core/activity', title: `Activity${wCount ? ` (${wCount})` : ''}`, attn: wCount > 0 },
+    { key: 'core/problems', title: `Problems${countProblems() ? ` (${countProblems()})` : ''}` },
+    { key: 'core/output', title: 'Output' },
+    ...model.panels.filter((p) => p.region === 'bottom'),
+  ];
   const part = lent('bottom'), lentKey = part && `lent/${part.key}`;
   if (part) tabs.push({ key: lentKey, title: part.title });
   if (bottomTab.startsWith('lent/') && bottomTab !== lentKey) bottomTab = 'core/jobs';   // that page's tab is no longer shown
   if (bottomTab !== lentKey || !part) hideLent('bottom');
-  $('bottomTabs').replaceChildren(...tabs.map((t) => h('span', { className: `nf-tab${!strip && bottomTab === t.key ? ' on' : ''}`, textContent: t.title, title: strip ? `Open ${t.title}` : bottomTab === t.key ? 'Close the panel' : '',
-    onclick: () => { if (!strip && bottomTab === t.key) return togglePanel('bottom', true); bottomTab = t.key; if (strip) togglePanel('bottom', false); else renderBottom(); } })));
+  $('bottomTabs').setAttribute('role', 'tablist');
+  $('bottomTabs').replaceChildren(...tabs.map((t) => {
+    const isOn = !strip && bottomTab === t.key;
+    const btn = h('button', {
+      type: 'button', role: 'tab',
+      className: `nf-tab${isOn ? ' on' : ''}`,
+      title: strip ? `Open ${t.title}` : bottomTab === t.key ? 'Close the panel' : '',
+      onclick: () => { if (!strip && bottomTab === t.key) return togglePanel('bottom', true); bottomTab = t.key; if (strip) togglePanel('bottom', false); else renderBottom(); },
+    }, t.title, t.attn ? h('span', { className: 'attn-dot' }) : null);
+    btn.setAttribute('aria-selected', String(isOn));
+    return btn;
+  }));
   const body = $('bottomBody');
   if (part && bottomTab === lentKey) return showLent('bottom', part, body);
   if (bottomTab === 'core/jobs') return renderJobs(body);
   if (bottomTab === 'core/agent') return renderAgentTab(body);
+  if (bottomTab === 'core/activity') return renderActivityTab(body);
   if (bottomTab === 'core/problems') {
     const all = problems.all();
     body.replaceChildren(all.length ? h('ul', { className: 'nf-log nf-problems' }, ...all.map((p) => h('li', { className: `${problems.canGo(p) ? 'go' : ''}${p.error ? ' error' : ''}`, title: problems.canGo(p) ? 'click to show it' : '', onclick: () => problems.go(p) },
@@ -346,12 +593,85 @@ function renderBottom() {
 }
 const countProblems = () => problems.count();
 problems.on(() => { renderStatus(); renderBottom(); });
+
+function renderActivityTab(body) {
+  const tag = (text, tone = '') => { const t = h('nf-tag', { textContent: text }); if (tone) t.setAttribute('tone', tone); return t; };
+  const cards = [];
+  for (const r of attention.requests) {
+    cards.push(h('div', { className: 'act-card attn' },
+      tag('approval', 'warn'),
+      h('div', { className: 'act-info' }, h('b', { textContent: `${r.service}: ${r.action}` }), h('span', { textContent: r.reason || 'Agent waiting for service approval' })),
+      h('button', { type: 'button', className: 'nf-btn primary', textContent: 'Review', onclick: () => confirmAgentRequest(r) })));
+  }
+  const activeBuilds = attention.builds.filter((b) => ['needs-input', 'working'].includes(b.state));
+  for (const b of activeBuilds) {
+    const waiting = b.state === 'needs-input';
+    cards.push(h('div', { className: `act-card${waiting ? ' attn' : ''}` },
+      tag(waiting ? 'checkpoint' : 'building', waiting ? 'warn' : 'accent'),
+      h('div', { className: 'act-info' }, h('b', { textContent: `Forma build: ${b.name || b.id}` }),
+        h('span', { textContent: `cycle ${b.cycles ?? 0} of ${b.max ?? '?'}${typeof b.mean === 'number' ? ` · mean ${b.mean.toFixed(2)}` : ''}` })),
+      h('button', { type: 'button', className: `nf-btn${waiting ? ' primary' : ''}`, textContent: 'Open build', onclick: () => commands.execute('nfgames.forma-workflow/open-build', { id: b.id, name: b.name }).catch((e) => toast(e.message, 'error')) })));
+  }
+  const shownReviews = attention.reviews.filter((r) => ['needs-input', 'working', 'starting', 'queued'].includes(r.state)).concat(attention.reviews.filter((r) => !['needs-input', 'working', 'starting', 'queued'].includes(r.state)).slice(0, 6));
+  for (const r of shownReviews) {
+    const waiting = r.state === 'needs-input';
+    cards.push(h('div', { className: `act-card${waiting ? ' attn' : ''}` },
+      tag(r.state, waiting ? 'warn' : r.state === 'done' ? 'ok' : r.state === 'failed' ? 'error' : 'accent'),
+      h('div', { className: 'act-info' }, h('b', { textContent: `Review: ${r.model || r.id}` }),
+        h('span', { textContent: r.question || r.summary || `${r.pins} pin${r.pins === 1 ? '' : 's'}${r.workflow ? ` · ${r.workflow}` : ''}` })),
+      h('button', { type: 'button', className: `nf-btn${waiting ? ' primary' : ''}`, textContent: 'Open in Models', onclick: () => openView('viewer', r.model ? { model: r.model } : null) })));
+  }
+  if (!cards.length) {
+    body.replaceChildren(h('p', { className: 'nf-muted', textContent: 'No active builds, reviews, or approvals waiting.' }));
+    return;
+  }
+  body.replaceChildren(h('div', { className: 'act-list' }, ...cards));
+}
+
+// ---- live-streaming Jobs tab + 10-job history + Stop
+let selectedJobId = null, jobStream = null;   // jobStream: { id, pre, stepEl, timerEl, startedAt }
+const jobsTabNow = () => bottomTab === 'core/jobs' && !layout.hidden.includes('bottom');
+async function stopCurrentJob() {
+  try {
+    const r = await post('/api/job/stop', {});
+    toast(r.stopped ? 'Stopping job…' : 'No job is running.');
+  } catch (e) { toast(e.message, 'error'); }
+}
+if ($('jobInd')) $('jobInd').onclick = () => { bottomTab = 'core/jobs'; togglePanel('bottom', false); renderBottom(); };
+if ($('jobStop')) $('jobStop').onclick = stopCurrentJob;
+
 async function renderJobs(body) {
-  const j = await json('/api/job').catch(() => null);
+  const url = selectedJobId ? `/api/job?id=${encodeURIComponent(selectedJobId)}` : '/api/job';
+  const j = await json(url).catch(() => null);
   if (bottomTab !== 'core/jobs') return;
-  if (!j || j.state === 'idle') { body.replaceChildren(h('p', { className: 'nf-muted', textContent: 'No job has run yet.' })); return; }
-  body.replaceChildren(h('p', {}, h('nf-tag', { textContent: j.state, tone: j.state === 'done' ? 'ok' : j.state === 'failed' ? 'error' : 'accent' }), ` ${j.label || j.kind}`), ...(j.state === 'running' ? [h('nf-progress')] : []), h('pre', { className: 'nf-log', textContent: j.log }));
-  for (const t of body.querySelectorAll('nf-tag')) t.setAttribute('tone', t.tone);
+  const history = Array.isArray(j?.history) ? j.history : [];
+  if (!j || (j.state === 'idle' && !history.length)) {
+    jobStream = null;
+    body.replaceChildren(h('p', { className: 'nf-muted', textContent: 'No job has run yet.' }));
+    return;
+  }
+  const activeId = j.id ?? history[0]?.id ?? null;
+  const histBar = history.length > 1 ? h('div', { className: 'job-hist' }, ...history.map((x) => h('button', {
+    type: 'button',
+    className: `nf-btn${x.id === activeId ? ' primary' : ''}`,
+    textContent: `${x.label || x.kind} · ${x.state}`,
+    onclick: () => { selectedJobId = x.id; renderBottom(); },
+  }))) : null;
+  const stateTone = j.state === 'done' ? 'ok' : j.state === 'failed' || j.state === 'stopped' ? 'error' : 'accent';
+  const stateTag = h('nf-tag', { textContent: j.state }); stateTag.setAttribute('tone', stateTone);
+  const resTag = h('nf-tag', { textContent: (j.resource || 'cpu').toUpperCase() }); resTag.setAttribute('tone', j.resource === 'gpu' ? 'model' : '');
+  const totalSteps = Array.isArray(j.steps) ? j.steps.length : 0;
+  const stepText = totalSteps ? `Step ${Math.min((j.step ?? 0) + 1, totalSteps)}/${totalSteps}${j.steps[j.step] ? `: ${j.steps[j.step]}` : ''}` : '';
+  const stepEl = h('span', { className: 'nf-muted', textContent: stepText });
+  const elapsedMs = j.startedAt ? (j.endedAt || Date.now()) - j.startedAt : 0;
+  const timerEl = h('span', { className: 'nf-muted', textContent: j.startedAt ? fmtDur(elapsedMs) : '' });
+  const pre = h('pre', { className: 'nf-log', textContent: j.log || (j.state === 'running' ? 'Starting…' : '') });
+  const bar = h('div', { className: 'job-bar' },
+    stateTag, resTag, h('b', { textContent: j.label || j.kind || 'Job' }), stepEl, timerEl,
+    ...(j.state === 'running' ? [h('button', { type: 'button', className: 'nf-btn danger', textContent: 'Stop', onclick: stopCurrentJob })] : []));
+  body.replaceChildren(...(histBar ? [histBar] : []), bar, ...(j.state === 'running' ? [h('nf-progress')] : []), pre);
+  pre.scrollTop = pre.scrollHeight;
+  jobStream = j.state === 'running' ? { id: j.id, pre, stepEl, timerEl, startedAt: j.startedAt } : null;
 }
 
 function renderStatus() {
@@ -389,25 +709,51 @@ function renderPluginsScreen(el) {
   draw(); const sub = onEvent('plugins/changed', () => refreshPlugins().then(draw)); return () => sub.dispose();
 }
 function renderSettingsScreen(el) {
-  const page = h('div', { className: 'doc-page' }, h('h2', { textContent: 'Settings' }));
-  if (!model.settings.length) page.append(h('p', { className: 'nf-muted', textContent: 'No plugin has settings.' }));
-  for (const s of model.settings) {
-    const box = h('nf-panel', { title: s.name }); page.append(box);
-    json(`/api/plugins/${s.plugin}/settings`).then(({ schema, values }) => {
-      const inner = box.querySelector('.nf-panel-body') || box;
-      for (const [key, def] of Object.entries(schema)) {
-        const save = (value) => post(`/api/plugins/${s.plugin}/settings`, { key, value }).then(() => toast(`Saved ${def.title || key}`)).catch((e) => toast(e.message, 'error'));
-        const type = def.type || typeof def.default, title = def.title || key;
-        let field;
-        if (Array.isArray(def.enum)) { field = h('nf-select'); field.setAttribute('label', title); field.options = def.enum.map((v) => ({ value: String(v) })); field.value = String(values[key]); field.addEventListener('change', () => save(type === 'number' ? Number(field.value) : field.value)); }
-        else if (type === 'boolean') { const box2 = h('input', { type: 'checkbox', checked: !!values[key], onchange: () => save(box2.checked) }); field = h('nf-field', {}, box2); field.setAttribute('label', title); }
-        else if (type === 'number') { field = h('nf-number'); field.setAttribute('label', title); field.setAttribute('value', values[key]); field.addEventListener('change', () => save(field.value)); }
-        else { const input = h('input', { className: 'nf-input', value: values[key] ?? '', onchange: () => save(input.value) }); field = h('nf-field', {}, input); field.setAttribute('label', title); }
-        inner.append(field);
-      }
-    }).catch((e) => box.append(h('p', { className: 'nf-muted', textContent: e.message })));
-  }
-  el.replaceChildren(page); return null;
+  let gone = false;
+  const draw = () => {
+    const page = h('div', { className: 'doc-page' }, h('h2', { textContent: 'Settings' }));
+    if (!model.settings.length) page.append(h('p', { className: 'nf-muted', textContent: 'No plugin has settings.' }));
+    for (const s of model.settings) {
+      const box = h('nf-panel', { title: s.name }); page.append(box);
+      json(`/api/plugins/${s.plugin}/settings`).then(({ schema, values }) => {
+        if (gone) return;
+        const inner = box.querySelector('.nf-panel-body') || box;
+        inner.replaceChildren();
+        for (const [key, def] of Object.entries(schema)) {
+          const type = def.type || typeof def.default;
+          const title = def.title || key;
+          const hasDefault = Object.hasOwn(def, 'default');
+          const isDefault = hasDefault && values[key] === def.default;
+          const save = (value) => post(`/api/plugins/${s.plugin}/settings`, { key, value })
+            .then(() => { toast(`Saved ${key}`); draw(); })
+            .catch((e) => toast(e.message, 'error'));
+          let ctl;
+          if (Array.isArray(def.enum)) {
+            const sel = h('select', { onchange: () => save(type === 'number' ? Number(sel.value) : sel.value) },
+              ...def.enum.map((v) => h('option', { value: String(v), textContent: String(v), selected: String(values[key]) === String(v) })));
+            ctl = sel;
+          } else if (type === 'boolean') {
+            const chk = h('input', { type: 'checkbox', checked: !!values[key], onchange: () => save(chk.checked) });
+            ctl = h('label', { className: 'nf-setting-toggle' }, chk, h('span', { textContent: chk.checked ? 'Enabled' : 'Disabled' }));
+          } else if (type === 'number') {
+            const inp = h('input', { className: 'nf-input', type: 'number', step: 'any', value: values[key] ?? '', onchange: () => { const v = Number(inp.value); if (Number.isFinite(v)) save(v); } });
+            ctl = inp;
+          } else {
+            const inp = h('input', { className: 'nf-input', type: 'text', value: values[key] ?? '', onchange: () => save(inp.value) });
+            ctl = inp;
+          }
+          const resetBtn = hasDefault && !isDefault ? h('button', { type: 'button', className: 'nf-btn ghost', textContent: 'Reset', title: `Reset to ${JSON.stringify(def.default)}`, onclick: () => save(def.default) }) : null;
+          inner.append(h('div', { className: 'nf-setting-row' },
+            h('div', { className: 'nf-setting-head' }, h('span', { className: 'nf-setting-label', textContent: title }), h('span', { className: 'nf-setting-key', textContent: key }), resetBtn),
+            h('div', { className: 'nf-setting-ctl' }, ctl)));
+        }
+      }).catch((e) => { if (!gone) box.append(h('p', { className: 'nf-muted', textContent: e.message })); });
+    }
+    el.replaceChildren(page);
+  };
+  draw();
+  const subs = [onEvent('settings/changed', draw), onEvent('plugins/changed', draw)];
+  return () => { gone = true; subs.forEach((s) => s.dispose()); };
 }
 
 // ---- services: calls that may need the user's yes, the Services screen, agent requests that cost
@@ -450,11 +796,11 @@ async function confirmAgentRequest({ id, reason, service, action }) {
   try { await post('/api/services/requests/answer', { id, approve: yes }); } catch (e) { toast(e.message, 'error'); }
 }
 // ---- agents: the Agents screen, the Agent tab (runs and their live output) and the top bar
-const agentRuns = [];   // live runs, then the last 10 finished: { runId, agent, label, text (its readable words, the last 256 KB), done, code, reason }
-let agentSel = null, agentPre = null;   // agentPre: the run whose text the Agent tab shows now, and its <pre>
+const agentRuns = [];   // live runs, then the last 15 finished: { runId, agent, label, startedAt, endedAt, text, logLoaded, done, code, reason }
+let agentSel = null, agentPre = null;   // agentPre: the run whose text the Agent tab shows now, its <pre>, and timer element
 const RUN_TEXT = 256 * 1024;
 const runOf = (id) => agentRuns.find((r) => r.runId === id);
-const trimRuns = () => { const done = agentRuns.filter((r) => r.done); for (const r of done.slice(0, Math.max(0, done.length - 10))) agentRuns.splice(agentRuns.indexOf(r), 1); };
+const trimRuns = () => { const done = agentRuns.filter((r) => r.done); for (const r of done.slice(15)) agentRuns.splice(agentRuns.indexOf(r), 1); };
 const agentTabNow = () => bottomTab === 'core/agent' && !layout.hidden.includes('bottom');
 const keepText = (r, text) => { r.text += text; if (r.text.length > RUN_TEXT) r.text = r.text.slice(-RUN_TEXT); };
 // new words are added to the <pre> as they come; it is filled again from the kept text only once it holds half as much again as is kept
@@ -466,20 +812,49 @@ function appendRun(r, text) {
   if (p.len > RUN_TEXT * 1.5) { p.pre.textContent = r.text; p.len = r.text.length; }
   if (end) p.pre.scrollTop = p.pre.scrollHeight;
 }
-async function readRunLog(r) { try { const j = await json(`/api/agents/log?runId=${r.runId}&from=0`); keepText(r, j.text); } catch { /* the log is gone or not written yet */ } }
-onEvent('agents/started', ({ runId, agent, label }) => { agentRuns.unshift({ runId, agent, label: label || agent, text: '', done: false }); agentSel = runId; log(`agent ${label || agent} started`); renderBottom(); refreshAgent(); });
+async function readRunLog(r) {
+  try {
+    const j = await json(`/api/agents/log?runId=${encodeURIComponent(r.runId)}&from=0`);
+    r.text = ''; r.logLoaded = true;
+    keepText(r, j.text || '');
+  } catch { r.logLoaded = true; }
+}
+onEvent('agents/started', ({ runId, agent, label }) => { agentRuns.unshift({ runId, agent, label: label || agent, startedAt: Date.now(), endedAt: null, text: '', logLoaded: true, done: false }); agentSel = runId; log(`agent ${label || agent} started`); renderBottom(); refreshAgent(); });
 onEvent('agents/output', ({ runId, text }) => { const r = runOf(runId); if (!r) return; keepText(r, text); appendRun(r, text); });
-onEvent('agents/exit', ({ runId, code, reason }) => { const r = runOf(runId); if (r) { r.done = true; r.code = code; r.reason = reason; trimRuns(); } log(`agent ${r?.label || runId} ended (${reason}${code === null || code === undefined ? '' : `, code ${code}`})`); renderBottom(); refreshAgent(); });
+onEvent('agents/exit', ({ runId, code, reason }) => { const r = runOf(runId); if (r) { r.done = true; r.code = code; r.reason = reason; r.endedAt = Date.now(); trimRuns(); } log(`agent ${r?.label || runId} ended (${reason}${code === null || code === undefined ? '' : `, code ${code}`})`); renderBottom(); refreshAgent(); refreshAttention(); });
 onEvent('agents/changed', () => refreshAgent());
-// runs already going when the page opened
-json('/api/agents').then(async ({ running }) => { for (const x of running) if (!runOf(x.runId)) { const r = { runId: x.runId, agent: x.agent, label: x.label || x.agent, text: '', done: false }; agentRuns.push(r); await readRunLog(r); agentSel ??= r.runId; } if (running.length) renderBottom(); }).catch(() => {});
+// runs already going or recently finished when the page opened
+json('/api/agents').then(async ({ running = [], recent = [] }) => {
+  for (const x of running) if (!runOf(x.runId)) { const r = { runId: x.runId, agent: x.agent, label: x.label || x.agent, startedAt: x.startedAt || Date.now(), endedAt: null, text: '', logLoaded: false, done: false }; agentRuns.push(r); await readRunLog(r); agentSel ??= r.runId; }
+  for (const x of recent) if (!runOf(x.runId)) { agentRuns.push({ runId: x.runId, agent: x.agent, label: x.label || x.agent, startedAt: x.startedAt || null, endedAt: x.endedAt || null, text: '', logLoaded: false, done: true, code: x.code, reason: x.reason }); agentSel ??= x.runId; }
+  trimRuns();
+  if (running.length || recent.length) { renderBottom(); refreshAgent(); }
+}).catch(() => {});
+setInterval(() => {
+  if (agentPre && agentPre.timerEl && agentPre.timerEl.isConnected && agentPre.startedAt && !agentPre.done) {
+    agentPre.timerEl.textContent = fmtDur(Date.now() - agentPre.startedAt);
+  }
+  if (jobStream && jobStream.timerEl && jobStream.timerEl.isConnected && jobStream.startedAt) {
+    jobStream.timerEl.textContent = fmtDur(Date.now() - jobStream.startedAt);
+  }
+}, 1000);
 function renderAgentTab(body) {
-  if (!agentRuns.length) { body.replaceChildren(h('p', { className: 'nf-muted', textContent: 'No agent has run yet. Send a job to your agent, or start one from the Agents screen.' })); return; }
+  if (!agentRuns.length) { agentPre = null; body.replaceChildren(h('p', { className: 'nf-muted', textContent: 'No agent has run yet. Send a job to your agent, or start one from the Agents screen.' })); return; }
   const r = runOf(agentSel) || agentRuns[0], state = (x) => (x.done ? `ended (${x.reason}${x.code === null || x.code === undefined ? '' : `, code ${x.code}`})` : 'working');
-  const pre = h('pre', { className: 'nf-log', textContent: r.text || 'No output yet.' }); agentPre = { runId: r.runId, pre, len: r.text.length };
-  body.replaceChildren(h('div', { className: 'ag-row' }, ...agentRuns.map((x) => h('button', { className: `nf-btn${x === r ? ' primary' : ''}`, textContent: `${x.label} · ${state(x)}`, onclick: () => { agentSel = x.runId; renderBottom(); } })),
-    ...(!r.done ? [h('button', { className: 'nf-btn', textContent: 'Stop', onclick: () => post('/api/agents/stop', { runId: r.runId }).catch((e) => toast(e.message, 'error')) })] : [])), pre);
+  const elapsed = r.startedAt ? fmtDur((r.done && r.endedAt ? r.endedAt : Date.now()) - r.startedAt) : '';
+  const timerEl = h('span', { className: 'nf-muted', textContent: elapsed });
+  const copyBtn = h('button', {
+    type: 'button', className: 'nf-btn', textContent: 'Copy log',
+    onclick: () => navigator.clipboard?.writeText(r.text || '').then(() => toast('Agent log copied')).catch(() => toast('Could not copy log', 'error')),
+  });
+  const pre = h('pre', { className: 'nf-log', textContent: !r.logLoaded ? 'Loading log…' : (r.text || 'No output yet.') });
+  agentPre = { runId: r.runId, pre, len: r.text.length, timerEl, startedAt: r.startedAt, done: r.done };
+  body.replaceChildren(h('div', { className: 'ag-row' },
+    ...agentRuns.map((x) => h('button', { type: 'button', className: `nf-btn${x === r ? ' primary' : ''}`, textContent: `${x.label} · ${state(x)}`, onclick: () => { agentSel = x.runId; renderBottom(); } })),
+    timerEl, copyBtn,
+    ...(!r.done ? [h('button', { type: 'button', className: 'nf-btn danger', textContent: 'Stop', onclick: () => post('/api/agents/stop', { runId: r.runId }).catch((e) => toast(e.message, 'error')) })] : [])), pre);
   pre.scrollTop = pre.scrollHeight;
+  if (!r.logLoaded) readRunLog(r).then(() => { if (agentPre && agentPre.runId === r.runId && agentPre.pre.isConnected) { agentPre.pre.textContent = r.text || 'No output yet.'; agentPre.len = r.text.length; agentPre.pre.scrollTop = agentPre.pre.scrollHeight; } });
 }
 function renderAgentsScreen(el) {
   // the cards are redrawn on every agent event; the Add form is made once and stays, so what is typed in it is kept
@@ -517,11 +892,26 @@ async function refreshAgent() {
   const n = ++agentSeq, a = await json('/api/agent').catch(() => ({ connected: false, ready: false }));
   if (n !== agentSeq) return;   // a newer answer is on its way or has been shown
   const el = $('agent'), run = agentRuns.find((r) => !r.done), label = a.label || a.default;
-  el.classList.toggle('on', !!(a.ready || a.connected)); el.style.cursor = 'pointer'; el.onclick = () => commands.execute('core/agents').catch(() => {});
-  if (run) { el.textContent = `● Agent: ${label || run.agent} · working on ${run.label}`; el.title = 'Open the Agent tab to watch it.'; }
-  else if (a.ready) { el.textContent = `● Agent: ${label} · ready${a.via === 'watcher' ? ' · watching' : ''}`; el.title = 'Jobs you send start this agent. Click to manage agents.'; }
-  else if (a.connected) { el.textContent = `● Agent: ${a.agent} · watching`; el.title = 'Jobs you send are picked up.'; }
-  else { el.textContent = '○ No agent ready'; el.title = 'Click to find and test an agent.'; }
+  el.classList.toggle('on', !!(a.ready || a.connected));
+  el.classList.toggle('working', !!run);
+  el.style.cursor = 'pointer';
+  if (run) {
+    el.textContent = `● Agent: ${label || run.agent} · working on ${run.label}`;
+    el.title = 'Click to open live Agent output.';
+    el.onclick = () => commands.execute('core/show-agent', { runId: run.runId }).catch(() => {});
+  } else if (a.ready) {
+    el.textContent = `● Agent: ${label} · ready${a.via === 'watcher' ? ' · watching' : ''}`;
+    el.title = 'Jobs you send start this agent. Click to manage agents.';
+    el.onclick = () => commands.execute('core/agents').catch(() => {});
+  } else if (a.connected) {
+    el.textContent = `● Agent: ${a.agent} · watching`;
+    el.title = 'Jobs you send are picked up. Click to manage agents.';
+    el.onclick = () => commands.execute('core/agents').catch(() => {});
+  } else {
+    el.textContent = '○ No agent ready';
+    el.title = 'Click to find and test an agent.';
+    el.onclick = () => commands.execute('core/agents').catch(() => {});
+  }
 }
 
 // ---- the palette
@@ -542,35 +932,86 @@ function openPalette(initial = '') {
 $('paletteOpen').textContent = `Search commands…   ${mac ? '⌘K' : 'Ctrl+K'}`;
 $('paletteOpen').onclick = () => openPalette();
 
-// ---- keys
-addEventListener('keydown', (e) => {
-  if (document.querySelector('.palette, dialog[open]')) return;
-  const typing = e.target.closest && e.target.closest('input, textarea, select, [contenteditable]');
+// ---- keys (including shortcuts forwarded from embedded same-origin iframes)
+function runShortcutEvent(e, typing = false) {
+  if (document.querySelector('.palette, dialog[open]')) return false;
   for (const c of commands.list()) {
     if (!c.keys) continue;
     let chord; try { chord = parseKeys(c.keys, { mac }); } catch { continue; }
-    if (matches(chord, e) && (!typing || chord.ctrl || chord.meta)) { e.preventDefault(); commands.execute(c.id).catch((err) => toast(err.message, 'error')); return; }
+    if (matches(chord, e) && (!typing || chord.ctrl || chord.meta)) {
+      commands.execute(c.id).catch((err) => toast(err.message, 'error'));
+      return true;
+    }
   }
+  return false;
+}
+addEventListener('keydown', (e) => {
+  const typing = !!(e.target.closest && e.target.closest('input, textarea, select, [contenteditable]'));
+  if (runShortcutEvent(e, typing)) e.preventDefault();
+});
+window.addEventListener('message', (e) => {
+  if (e.origin !== location.origin || !e.data || e.data.type !== 'nf:shortcut') return;
+  runShortcutEvent(e.data, false);
 });
 
 // ---- live updates
-onEvent('plugins/changed', () => refreshPlugins());
+onEvent('plugins/changed', () => refreshPlugins().then(() => refreshAttention()));
 onEvent('plugins/failed', ({ id, message }) => { log(`${id}: ${message}`); toast(`${id} was turned off: ${message}`, 'error'); unload(id); refreshPlugins(); });
-onEvent('jobs/started', ({ label }) => { jobsRunning = true; $('jobInd').textContent = `● ${label}`; $('jobInd').classList.add('on'); renderBottom(); });
-onEvent('jobs/done', ({ label, state }) => { jobsRunning = false; $('jobInd').textContent = 'No jobs'; $('jobInd').classList.remove('on'); toast(`${label}: ${state}`, state === 'done' ? '' : 'error'); renderBottom(); });
+onEvent('jobs/started', ({ id, label }) => {
+  jobsRunning = true;
+  selectedJobId = id || null;
+  $('jobInd').textContent = `● ${label}`;
+  $('jobInd').classList.add('on');
+  if ($('jobStop')) $('jobStop').hidden = false;
+  renderBottom();
+});
+onEvent('jobs/output', ({ id, label, step, totalSteps, stepLabel, elapsedMs, chunk }) => {
+  if (jobsRunning && label) $('jobInd').textContent = `● ${label}${stepLabel ? ` · ${stepLabel}` : ''}`;
+  if (jobStream && jobStream.id === id && jobStream.pre.isConnected && jobsTabNow()) {
+    const pre = jobStream.pre;
+    const atEnd = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 24;
+    if (pre.textContent === 'Starting…') pre.textContent = '';
+    pre.append(chunk || '');
+    if (atEnd) pre.scrollTop = pre.scrollHeight;
+    if (jobStream.stepEl && totalSteps) jobStream.stepEl.textContent = `Step ${Math.min((step ?? 0) + 1, totalSteps)}/${totalSteps}${stepLabel ? `: ${stepLabel}` : ''}`;
+    if (jobStream.timerEl && typeof elapsedMs === 'number') jobStream.timerEl.textContent = fmtDur(elapsedMs);
+  }
+});
+onEvent('jobs/done', ({ id, label, state }) => {
+  jobsRunning = false;
+  selectedJobId = id || selectedJobId;
+  jobStream = null;
+  $('jobInd').textContent = 'No jobs';
+  $('jobInd').classList.remove('on');
+  if ($('jobStop')) $('jobStop').hidden = true;
+  toast(`${label}: ${state}`, state === 'done' ? '' : state === 'stopped' ? 'warn' : 'error');
+  renderBottom();
+});
+onEvent('nfgames.forma-workflow/changed', () => refreshAttention());
 // reload only when the editor now has another project than this page shows (a stale event must never loop)
 let shownRoot = null;
 onEvent('project/changed', ({ root }) => { if (root && root !== shownRoot) location.reload(); });
-onEvent('services/confirm', confirmAgentRequest);
+onEvent('services/confirm', (req) => { refreshAttention(); confirmAgentRequest(req); });
 onEvent('services/started', ({ title, by }) => log(`${by === 'agent' ? 'agent' : 'you'}: ${title}…`));
-onEvent('services/done', ({ title, ok, error }) => { log(`${title}: ${ok ? 'done' : `failed: ${error}`}`); if (!ok) toast(`${title} failed: ${error}`, 'error'); });
+onEvent('services/done', ({ title, ok, error }) => { log(`${title}: ${ok ? 'done' : `failed: ${error}`}`); if (!ok) toast(`${title} failed: ${error}`, 'error'); refreshAttention(); });
 
 // ---- start
 shownRoot = (await json('/api/projects').catch(() => ({ current: {} }))).current.root || null;
 await refreshPlugins();
+// Restore live job indicator if a job was already running when the page loaded
+json('/api/job').then((j) => {
+  if (j && j.state === 'running') {
+    jobsRunning = true; selectedJobId = j.id;
+    $('jobInd').textContent = `● ${j.label || j.kind}`; $('jobInd').classList.add('on');
+    if ($('jobStop')) $('jobStop').hidden = false;
+    renderBottom();
+  }
+}).catch(() => {});
 // /?view=map (where /map and /viewer send a browser) opens that view's tab; Home otherwise
 { const asked = new URLSearchParams(location.search).get('view'); showView(VIEWS[asked] ? asked : 'home'); if (asked) history.replaceState(null, '', '/'); }
 renderViews();
+applyLayout(); renderLayout();
 refreshAgent(); setInterval(refreshAgent, 15000);
+refreshAttention(); setInterval(refreshAttention, 10000);
 for (const r of (await json('/api/services/requests').catch(() => ({ requests: [] }))).requests) confirmAgentRequest(r);
 window.__workbench = { callService, commands, selection, documents, get plugins() { return plugins; }, ensure, unload, openPalette, problems };

@@ -13,8 +13,22 @@ export const WINDOWS = process.platform === 'win32';
 
 // The launcher: runs node (named in <own name>.node.txt beside it) on <own name>.stub.cjs with its own arguments,
 // quoted the way Windows programs read them, and ends with node's exit code.
-const LAUNCHER_CS = `using System; using System.Diagnostics; using System.IO; using System.Text;
+const LAUNCHER_CS = `using System; using System.Diagnostics; using System.IO; using System.Runtime.InteropServices; using System.Text;
 class Launcher {
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateJobObject(IntPtr a, string n);
+  [DllImport("kernel32.dll")] static extern bool SetInformationJobObject(IntPtr h, int c, IntPtr i, uint l);
+  [DllImport("kernel32.dll")] static extern bool AssignProcessToJobObject(IntPtr j, IntPtr p);
+  [StructLayout(LayoutKind.Sequential)] struct BASIC { public long a, b; public uint Flags; public UIntPtr c, d; public uint e; public UIntPtr f; public uint g, h; }
+  [StructLayout(LayoutKind.Sequential)] struct IO { public ulong a, b, c, d, e, f; }
+  [StructLayout(LayoutKind.Sequential)] struct EXT { public BASIC Basic; public IO Io; public UIntPtr a, b, c, d; }
+  static IntPtr MakeJob() {
+    IntPtr j = CreateJobObject(IntPtr.Zero, null);
+    if (j == IntPtr.Zero) return IntPtr.Zero;
+    var info = new EXT(); info.Basic.Flags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    int sz = Marshal.SizeOf(typeof(EXT)); IntPtr ptr = Marshal.AllocHGlobal(sz);
+    try { Marshal.StructureToPtr(info, ptr, false); SetInformationJobObject(j, 9, ptr, (uint)sz); } finally { Marshal.FreeHGlobal(ptr); }
+    return j;
+  }
   static string Q(string s) {
     var b = new StringBuilder("\\""); int bs = 0;
     foreach (char c in s) {
@@ -28,9 +42,12 @@ class Launcher {
     string me = Process.GetCurrentProcess().MainModule.FileName, dir = Path.GetDirectoryName(me), name = Path.GetFileNameWithoutExtension(me);
     var line = new StringBuilder(Q(Path.Combine(dir, name + ".stub.cjs")));
     foreach (var a in args) { line.Append(' '); line.Append(Q(a)); }
+    IntPtr job = MakeJob();
     var p = new Process();
     p.StartInfo = new ProcessStartInfo(File.ReadAllText(Path.Combine(dir, name + ".node.txt")).Trim(), line.ToString()) { UseShellExecute = false };
-    p.Start(); p.WaitForExit(); return p.ExitCode;
+    p.Start();
+    if (job != IntPtr.Zero) { try { AssignProcessToJobObject(job, p.Handle); } catch {} }
+    p.WaitForExit(); return p.ExitCode;
   }
 }
 `;

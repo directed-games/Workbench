@@ -1,5 +1,5 @@
 // 3D model generation: a draft's approved views go to ComfyUI on this computer (the asset3d workflow from the user's
-// checkout of comfy-ui-model-workflows), the result is finished in Blender (scale, pivot, compressed textures) and
+// checkout of comfy-ui-ai-video-3d-workflows), the result is finished in Blender (scale, pivot, compressed textures) and
 // saved as models/<slug>/<slug>.glb with <slug>.refs/ beside it, which is what the model viewer shows. When models/<slug>/
 // holds a Forma build (<slug>.forma), it is saved as models/<slug>-comfy/<slug>-comfy.glb with its own .refs/ instead.
 //   status   { ultrashape = true, cleanup = false }  ->  { ready, checks: [{ id, ok, text, help }], queue, setup }
@@ -109,7 +109,7 @@ export function activate(api) {
         check: (folder) => { if (!existsSync(join(folder, ...build.program.split('/')))) throw new Error(`What was downloaded has no ${build.program}. Nothing was changed.`); } });
       api.settings.set('autoremesher', join(got.dir, ...build.program.split('/')));
     } else {
-      const got = await api.downloads.github('directed-games/comfy-ui-model-workflows', { into: 'comfy-ui-model-workflows', check: (folder) => { try { readPipeline(folder); } catch (e) { throw new Error(`What was downloaded cannot be used: ${e.message}`); } } });
+      const got = await api.downloads.github('directed-games/comfy-ui-ai-video-3d-workflows', { into: 'comfy-ui-ai-video-3d-workflows', check: (folder) => { try { readPipeline(folder); } catch (e) { throw new Error(`What was downloaded cannot be used: ${e.message}`); } } });
       api.settings.set('workflowsDir', got.dir);
     }
     const { ready, checks, queue, setup } = await look({ ultrashape: input.ultrashape !== false, cleanup: input.cleanup === true });
@@ -154,10 +154,11 @@ export function activate(api) {
       { label: 'Send the views', run: async (log) => {
         for (const v of views) { sent[v] = await client.upload(`${v}.png`, `nfgames/${slug}`, f.read(`${dir}/views/${v}.png`, null)); log(`${v} -> ${sent[v]}\n`); }
       } },
-      { label: 'Generate (ComfyUI)', run: async (log) => {
+      { label: 'Generate (ComfyUI)', run: async (log, { signal } = {}) => {
         id = await client.prompt(setInputs(pipeline.multiview, { views: sent, poles, ultrashape, faces: made, prefix: `nfgames/${slug}` }));
         log(`queued as ${id}: ${views.length} views, ${made} triangles${ultrashape ? ', refined with UltraShape' : ''}\n`);
         for (let said = Date.now(); ;) {
+          if (signal?.aborted) { await client.interrupt(); throw Object.assign(new Error('stopped by user'), { name: 'AbortError' }); }
           const entry = await client.history(id);
           if (entry?.status?.status_str) { const o = outcomeOf(entry); if (!o.ok) throw new Error(o.error); if (!o.glb) throw new Error('ComfyUI finished without a model in its output'); glb = o.glb; break; }
           if (Date.now() - started > LIMIT) throw new Error(`still running after 30 minutes (prompt ${id}); it goes on in ComfyUI`);
@@ -179,10 +180,11 @@ export function activate(api) {
         f.remove(refs);
         f.write(`${refs}/concept.png`, f.read(`${dir}/concept.png`, null));
         for (const v of draft.views.list) if (f.exists(`${dir}/views/${v}.png`)) f.write(`${refs}/${v}.png`, f.read(`${dir}/views/${v}.png`, null));
+        api.events.emit('models/changed', { path: model, source: 'comfy-model', slug });
         log(`${model}\n`);
       } },
       ...(pipeline.inspect ? [{ label: 'Inspect (Blender)', command: [blender, ...headless, pipeline.inspect, '--', out, looked, '--no-render'], cwd: api.storage }] : []),
-    ]);
+    ], { resource: 'gpu' });
     const job = await run.done;
     for (const old of [raw, clean, out, looked]) rmSync(old, { force: true, recursive: true });
     const m = job.state !== 'done' ? /== .* stopped at "([^"]+)": ([^\n]*)/.exec(job.log.slice(-4000)) : null;

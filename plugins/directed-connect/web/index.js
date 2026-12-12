@@ -40,8 +40,8 @@ export function activate(api) {
         title: 'Directed Games Account',
         body,
         actions: [
-          { id: 'disconnect', label: 'Disconnect', variant: 'danger' },
-          { id: 'close', label: 'Close', variant: 'primary' },
+          { value: 'disconnect', label: 'Disconnect', variant: 'danger' },
+          { value: 'close', label: 'Close', variant: 'primary' },
         ],
       });
       if (act === 'disconnect') {
@@ -85,8 +85,8 @@ export function activate(api) {
       title: 'Connect Directed Games',
       body,
       actions: [
-        { id: 'cancel', label: 'Cancel' },
-        { id: 'manual', label: 'Save pasted code', variant: 'primary' },
+        { value: 'cancel', label: 'Cancel' },
+        { value: 'manual', label: 'Save pasted code', variant: 'primary' },
       ],
     });
 

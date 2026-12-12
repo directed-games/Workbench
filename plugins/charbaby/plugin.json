@@ -1,0 +1,24 @@
+{
+  "id": "nfgames.charbaby",
+  "name": "Build Realistic Character (charbaby)",
+  "version": "0.1.0",
+  "engines": { "nfgames": "^1.4.0" },
+  "server": "server.mjs",
+  "web": "web/index.js",
+  "touches": {
+    "files": ["models/**", ".nfgames/characters/**"],
+    "commands": ["python", "python3", "py"],
+    "network": false
+  },
+  "contributes": {
+    "settings": {
+      "charbabyDir": { "type": "string", "default": "", "title": "Path to charbaby folder (empty: beside Workbench)" },
+      "python": { "type": "string", "default": "", "title": "Python executable (empty: found on PATH)" },
+      "cpuOnly": { "type": "boolean", "default": false, "title": "Skip CUDA Marigold (deterministic CPU fallback)" }
+    },
+    "tools": [{ "id": "charbaby", "title": "Characters", "icon": "👤" }],
+    "editors": [{ "id": "studio", "title": "Character Studio" }],
+    "commands": [{ "id": "open-charbaby", "title": "Open Realistic Character Builder (charbaby)" }]
+  },
+  "activation": ["onTool:charbaby", "onEditor:studio", "onCommand:open-charbaby", "onRoute"]
+}

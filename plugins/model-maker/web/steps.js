@@ -13,13 +13,21 @@ import { notesPanel } from './notes.js';
 import { createBuildCard } from './build-card.js';
 import { ROLES, guessRole, planOwn } from './own-set.js';
 
-const SERVICE = 'nfgames.codex-image/image', MODEL = 'nfgames.comfy-model/model', BLENDER = 'https://www.blender.org/download/', AUTOREMESHER = 'https://github.com/huxingyi/autoremesher/releases', ALL_VIEWS = ['front', 'back', 'left', 'right', 'three-quarter', 'top', 'bottom'];
+const MODEL = 'nfgames.comfy-model/model', COMFY_IMAGE = 'nfgames.comfy-image/image', CODEX_IMAGE = 'nfgames.codex-image/image', BLENDER = 'https://www.blender.org/download/', AUTOREMESHER = 'https://github.com/huxingyi/autoremesher/releases', ALL_VIEWS = ['front', 'back', 'left', 'right', 'three-quarter', 'top', 'bottom'];
 const STEPS = [['concept', '① Concept'], ['views', '② Views'], ['model', '③ Model']];
 const post = (body) => ({ method: 'POST', body: JSON.stringify(body) });
+const shortProviderName = (s) => {
+  if (!s) return 'None';
+  if (s.key === COMFY_IMAGE) return 'Ideogram 4.6 (ComfyUI)';
+  if (s.key === CODEX_IMAGE) return 'Codex';
+  return s.provider || s.title || s.key;
+};
 
 export function createScreen({ el, api, doc, slug, then, reopen }) {
   const src = (path) => `/api/p/${api.id}/image?path=${encodeURIComponent(path)}`;
   let draft = null, prompts = {}, step = 'concept', connected = true, gone = false;
+  let imageProviders = [], imagePref = 'auto', activeImageKey = CODEX_IMAGE, imageStatuses = new Map(), imageInstalling = false, imageInstallError = null;
+  const openDetails = new Set();   // keeps <details> folds open across redraws and polling
   const form = { name: '', description: '', style: '', count: 4, prompt: {}, viewCount: {}, length: '', faces: 60000, ultrashape: true, cleanup: false, quads: 12000 };   // what is typed, kept across redraws
   let made = { views: [], missing: [] };   // what a model would be made from now, as the server sees the draft
   let needs = null, checking = false, modelRun = { state: 'idle' }, elsewhere = null, viewsCheck = null;   // step 3: what it needs; this tab's run; a run this tab did not start; the views check ({ state, result, error })
@@ -42,8 +50,62 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
     if (fields) Object.assign(form, { name: draft.name, description: draft.description, style: draft.style });
     api.documents.setTitle(doc.id, `New model: ${draft.name}`);
   }
+  const statusOf = (key) => imageStatuses.get(key) || { ready: false, checks: [], queue: 0, capabilities: {} };
+  function resolveImageProvider() {
+    if (imagePref && imagePref !== 'auto' && imageProviders.some((p) => p.key === imagePref)) {
+      activeImageKey = imagePref;
+    } else {
+      // Auto: prefer Ideogram 4.6 when ready locally, else the first ready image provider (e.g. Codex), else first available
+      const ordered = [...imageProviders].sort((a, b) => (a.key === COMFY_IMAGE ? -1 : b.key === COMFY_IMAGE ? 1 : 0));
+      const ready = ordered.find((p) => statusOf(p.key).ready);
+      activeImageKey = ready?.key || ordered[0]?.key || CODEX_IMAGE;
+    }
+    connected = statusOf(activeImageKey).ready;
+  }
   async function checkService() {
-    try { const s = (await (await fetch('/api/services')).json()).services.find((x) => x.key === SERVICE); connected = !!s && s.connected; } catch { connected = false; }
+    try {
+      const [svcRes, setRes] = await Promise.all([
+        fetch('/api/services').then((r) => r.json()).catch(() => ({ services: [] })),
+        fetch('/api/settings').then((r) => r.json()).catch(() => ({ settings: {} })),
+      ]);
+      imageProviders = (svcRes.services || []).filter((x) => x.id === 'image');
+      imagePref = setRes.settings?.['nfgames.model-maker']?.imageProvider || 'auto';
+      const nextStatuses = new Map();
+      await Promise.all(imageProviders.map(async (p) => {
+        if ((p.actions || []).some((a) => a.id === 'status')) {
+          try {
+            const st = await api.services.call(p.key, 'status', {});
+            nextStatuses.set(p.key, { ready: !!st.ready, checks: st.checks || [], queue: st.queue || 0, setup: st.setup || null, capabilities: st.capabilities || {} });
+          } catch (e) {
+            nextStatuses.set(p.key, { ready: false, checks: [{ id: 'service', ok: false, text: e.message }], queue: 0, capabilities: {} });
+          }
+        } else {
+          nextStatuses.set(p.key, { ready: !!p.connected, checks: [], queue: 0, capabilities: { snapback: false } });
+        }
+      }));
+      imageStatuses = nextStatuses;
+      resolveImageProvider();
+    } catch {
+      imageProviders = []; connected = false;
+    }
+  }
+  async function setImageProvider(value) {
+    imagePref = value;
+    resolveImageProvider();
+    draw();
+    try {
+      await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ plugin: 'nfgames.model-maker', key: 'imageProvider', value }) });
+    } catch (e) { toast(e.message, 'error'); }
+  }
+  async function installImageWorkflows() {
+    if (imageInstalling) return;
+    imageInstalling = true; imageInstallError = null; draw();
+    try {
+      const st = await api.services.call(activeImageKey, 'install', {});
+      imageStatuses.set(activeImageKey, { ready: !!st.ready, checks: st.checks || [], queue: st.queue || 0, setup: st.setup || null, capabilities: st.capabilities || {} });
+      resolveImageProvider();
+    } catch (e) { imageInstallError = e.message; }
+    imageInstalling = false; if (!gone) draw();
   }
   const fail = (where, e) => { notes[where] = e.message; draw(); };
 
@@ -59,10 +121,16 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
       // the editor is busy (a map's Apply, another generation): say so, and start nothing
       const job = await runningJob();
       if (job) { notes[where] = `The editor is busy (${job.label || job.kind || 'a job'} is running). Try again when it is done.`; return; }
+      const st = statusOf(activeImageKey);
+      let waitQueue = false;
+      if (st.queue > 0) {
+        if (!(await confirmDialog('ComfyUI is busy', `ComfyUI is working on ${st.queue} other prompt${st.queue > 1 ? 's' : ''}: queue behind ${st.queue > 1 ? 'them' : 'it'}?`, 'Queue it anyway'))) return;
+        waitQueue = true;
+      }
       const { round, input } = await start();
       draw();
       let error = null;
-      try { await api.services.call(SERVICE, 'generate', input); } catch (e) { error = e.message; }
+      try { await api.services.call(activeImageKey, 'generate', waitQueue ? { ...input, wait: true } : input); } catch (e) { error = e.message; }
       if (gone) return;   // the tab closed: the draft is settled from the round's folder when it is next opened
       await call('/draft/settle', { step: where, round: round.id, error });
       if (error) notes[where] = error;
@@ -250,19 +318,59 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
   const field = (key, tag, props = {}) => h(tag, { ...props, value: form[key], oninput: (e) => { form[key] = e.target.value; }, onchange: () => saveFields() });
   field.key = (e, key) => { e.dataset.key = key; return e; };
   const btn = (text, onclick, { cls = '', disabled = false, title = '' } = {}) => h('button', { className: `mm-btn ${cls}`, textContent: text, onclick, disabled, title });
+  const fold = (id, summary, ...children) => h('details', {
+    open: openDetails.has(id),
+    ontoggle: (e) => { if (e.target.open) openDetails.add(id); else openDetails.delete(id); },
+  }, summary, ...children);
   /** Opens images large, at the one with this path. An image of a step that can be picked can also be sent back with notes. */
   function large(group, path) {
     if (closeLarge) closeLarge();
     closeLarge = openLarge({ host: el, images: group, index: Math.max(0, group.findIndex((g) => g.path === path)),
       onPick: async (image) => { const g = group.find((x) => x.path === image); try { delete notes[g.step]; await g.pick(image); } catch (e) { notes[g.step] = e.message; } draw(); },
-      extra: (image, { stage, img }) => (image.pickable ? notesPanel({ stage, img, disabled: !connected ? 'Image generation is not connected.' : running.size ? 'Wait for the round that is being generated.' : '', onSend: (sent) => { revise(image.step, image.path, sent); } }) : null) });
+      extra: (image, { stage, img }) => (image.pickable ? notesPanel({
+        stage, img,
+        supportsSnapback: !!statusOf(activeImageKey).capabilities?.snapback,
+        disabled: !connected ? 'Image generation is not connected.' : running.size ? 'Wait for the round that is being generated.' : '',
+        onSend: (sent) => { revise(image.step, image.path, sent); },
+      }) : null) });
   }
   /** An image tile: a click opens it large, among `group` (or alone). `pick`, when it can be picked, is the corner control. */
   const pic = (path, { on = false, pick = null, title = '', group = null, label = '' } = {}) => h('div', { className: `mm-pic${on ? ' on' : ''}` },   // label: a name shown on it
     label ? h('span', { className: 'mm-pic-label', textContent: label }) : null,
     h('button', { className: 'mm-open', type: 'button', title: title || 'Look closer', onclick: () => large(group || [{ path, src: src(path), caption: title }], path) }, h('img', { src: src(path), alt: title || 'generated image', loading: 'lazy' })),
     pick ? h('button', { className: `mm-pick${on ? ' on' : ''}`, type: 'button', textContent: on ? '✓ Picked' : 'Pick', title: on ? 'This is the pick' : 'Pick this one', onclick: pick }) : null);
-  const whyNot = () => (connected ? null : h('p', { className: 'mm-bad' }, 'Image generation is not connected. ', btn('Open Services', () => api.commands.execute('core/services'))));
+  function enginePill() {
+    if (!imageProviders.length) return null;
+    const active = imageProviders.find((p) => p.key === activeImageKey);
+    const select = h('select', {
+      className: 'mm-engine-select',
+      'aria-label': 'Image generation engine',
+      title: 'Choose which image generator makes concepts, views, and revisions',
+      onchange: (e) => setImageProvider(e.target.value),
+    },
+      h('option', { value: 'auto', textContent: `Auto (${shortProviderName(active)})` }),
+      ...imageProviders.map((p) => h('option', { value: p.key, textContent: `${shortProviderName(p)} ${statusOf(p.key).ready ? '✓' : '✕'}` })));
+    select.value = imageProviders.some((p) => p.key === imagePref) ? imagePref : 'auto';
+    return h('div', { className: 'mm-engine' },
+      h('span', { className: `mm-dot ${connected ? 'ok' : 'bad'}`, title: connected ? 'Ready' : 'Not ready' }),
+      select);
+  }
+  function whyNot() {
+    if (connected) return null;
+    const st = statusOf(activeImageKey), bad = (st.checks || []).filter((c) => c.ok === false);
+    if (!bad.length) return h('p', { className: 'mm-bad' }, 'Image generation is not connected. ', btn('Open Services', () => api.commands.execute('core/services')));
+    const canInstall = bad.some((c) => c.get === 'workflows') && imageProviders.find((p) => p.key === activeImageKey)?.actions?.some((a) => a.id === 'install');
+    return h('div', { className: 'mm-needs mm-img-needs' },
+      h('div', { className: 'mm-row' },
+        h('span', { className: 'mm-bad', textContent: `${shortProviderName(imageProviders.find((p) => p.key === activeImageKey))} is not ready:` }),
+        h('span', { className: 'grow' }),
+        canInstall ? btn(imageInstalling ? 'Getting workflows…' : 'Get workflows', installImageWorkflows, { cls: 'primary', disabled: imageInstalling }) : null,
+        btn('Check again', () => checkService().then(draw)),
+        btn('Open Settings', () => api.commands.execute('core/settings')),
+        btn('Open Services', () => api.commands.execute('core/services'))),
+      h('ul', {}, ...bad.map((c) => h('li', { className: 'mm-need bad' }, h('span', { className: 'mark', textContent: '✕' }), h('div', { textContent: c.text })))),
+      imageInstallError ? h('p', { className: 'mm-bad', textContent: imageInstallError }) : null);
+  }
   /** A step's rounds: the newest as a grid to pick from, the earlier ones under a fold. */
   function rounds(where, list, picked, onPick, old = []) {
     const out = [], [latest, ...earlier] = [...list].reverse();
@@ -278,7 +386,7 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
       ];
     };
     if (latest) out.push(...one(latest, where !== 'concept'));
-    if (earlier.length || old.length) out.push(h('details', {}, h('summary', { textContent: `earlier rounds (${earlier.length + old.length})` }), ...earlier.flatMap((r) => one(r, true)),
+    if (earlier.length || old.length) out.push(fold(`earlier:${where}`, h('summary', { textContent: `earlier rounds (${earlier.length + old.length})` }), ...earlier.flatMap((r) => one(r, true)),
       ...(old.length ? [h('p', { className: 'mm-note', textContent: 'Made from an earlier concept (kept to look at, not to pick):' }), ...[...old].reverse().flatMap((r) => one(r, true, false))] : [])));
     if (notes[where] && !(latest && latest.state === 'failed')) out.push(h('p', { className: 'mm-bad', textContent: notes[where] }));
     return out;
@@ -358,7 +466,7 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
         ['workflows', 'comfy', 'blender', 'cleanup', 'skill', 'python'].includes(c.id) ? btn('Open Settings', () => api.commands.execute('core/settings')) : null, c.id === 'service' ? btn('Open Plugins', () => api.commands.execute('core/plugins')) : null,
         installNote && installNote.what === c.get ? h('div', { className: 'mm-bad', textContent: installNote.text }) : null) : null));
     const rows = needs.checks.map(row);
-    if (needs.checks.every((c) => c.ok === true)) return h('div', { className: 'mm-needs' }, head, h('details', {}, h('summary', { className: 'mm-need ok', textContent: '✓ Everything this step needs is there.' }), h('ul', {}, ...rows)));
+    if (needs.checks.every((c) => c.ok === true)) return h('div', { className: 'mm-needs' }, head, fold('model-needs', h('summary', { className: 'mm-need ok', textContent: '✓ Everything this step needs is there.' }), h('ul', {}, ...rows)));
     return h('div', { className: 'mm-needs' }, head,
       h('p', { className: 'mm-note', textContent: 'The model is made on this computer: ComfyUI with the asset3d workflow and its model files, then Blender. None of it comes with the editor.' }),
       h('ul', {}, ...rows));
@@ -406,17 +514,22 @@ export function createScreen({ el, api, doc, slug, then, reopen }) {
     if (!can[step]) step = can.views && step === 'model' ? 'views' : 'concept';
     if (step === 'model' && !needs && !checking) queueMicrotask(checkModel);
     // what is being typed keeps the cursor across a redraw
+    const scrollTop = el.scrollTop;
     const active = el.contains(document.activeElement) ? document.activeElement : null, key = active && active.dataset.key, at = active && 'selectionStart' in active ? [active.selectionStart, active.selectionEnd] : null;
     const over = [...el.children].filter((c) => c.classList.contains('mm-large'));   // the large view stays open across a redraw
     el.replaceChildren(h('div', { className: 'mm', onpaste: (e) => { const files = [...(e.clipboardData?.files || [])]; if (step === 'concept' && files.length) { e.preventDefault(); addRefs(files); } } },
       h('div', { className: 'mm-steps' }, ...STEPS.flatMap(([id, title], i) => [i ? h('span', { className: 'line' }) : null, h('button', { className: `mm-step${step === id ? ' on' : ''}`, textContent: title, disabled: !can[id], onclick: () => { step = id; draw(); } })]),
-        h('span', { className: 'grow' }), draft ? btn('Delete draft', () => remove().catch((e) => toast(e.message, 'error')), { cls: 'danger' }) : null),
+        h('span', { className: 'grow' }), step !== 'model' ? enginePill() : null, draft ? btn('Delete draft', () => remove().catch((e) => toast(e.message, 'error')), { cls: 'danger' }) : null),
       ...(step === 'concept' ? concept() : step === 'views' ? views() : model())), ...over);
+    el.scrollTop = scrollTop;
     if (key) { const again = el.querySelector(`[data-key="${CSS.escape(key)}"]`); if (again) { again.focus(); if (at) try { again.setSelectionRange(at[0], at[1]); } catch { /* a number field */ } } }
   }
 
   // ---- starting, and watching a run this tab did not start (it began before a reload)
-  const subs = [api.events.on('services/changed', () => checkService().then(draw))];
+  const subs = [
+    api.events.on('services/changed', () => checkService().then(draw)),
+    api.events.on('settings/changed', () => checkService().then(draw)),
+  ];
   const watch = setInterval(async () => {
     if (gone || !draft || running.size) return;
     const pending = [...draft.concept.rounds, ...Object.values(draft.views.rounds).flat()].some((r) => r.state === 'pending');

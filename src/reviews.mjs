@@ -200,11 +200,18 @@ export function listReviews(project, { limit = 50, staleRun = () => null } = {})
       round: num(r.round), mean: r.mean, means: r.means && typeof r.means === 'object' ? r.means : null, scores: r.scores && typeof r.scores === 'object' ? r.scores : {},
       changed: Array.isArray(r.changed) ? r.changed.filter((f) => typeof f === 'string').slice(0, 20) : [], note: typeof r.note === 'string' ? r.note : '', flagged: Array.isArray(r.flagged) ? r.flagged : [],
       unchanged: r.unchanged === true, seconds: num(r.seconds), cost: num(r.cost), drift: Array.isArray(r.drift) ? r.drift.filter((t) => typeof t === 'string').slice(0, 10) : [] })) : [];
+    let overlays = [], afterPins = [];
+    try {
+      const files = readdirSync(dir).sort();
+      overlays = files.filter((f) => /^(?:match-0|round-\d+)-overlay-[a-z0-9_-]+\.(png|jpe?g|webp)$/i.test(f));
+      afterPins = files.filter((f) => /^pin-\d+-after\.(png|jpe?g|webp)$/i.test(f));
+    } catch { /* ignore */ }
     return {
       id, createdAt: job.createdAt, model: asset ? asset.path : job.model && job.model.path, note: job.note, workflow: job.workflow && job.workflow.label, pins: (job.pins || []).length,
       agent: typeof job.agent === 'string' ? job.agent : null, state, summary: str('summary'), question: str('question'), updatedAt: str('updatedAt') || null,
       match: loop, rounds, stopReason: STOP_REASONS.includes(str('stopReason')) ? str('stopReason') : '', stopDetail: str('stopDetail'),
       changedFiles: status && Array.isArray(status.changedFiles) ? status.changedFiles.filter((f) => typeof f === 'string') : [], modelChanged,
+      images: { overlays, afterPins },
       ...(() => { const s = staleRun(dir); return s ? { staleRun: { pid: s.pid } } : {}; })(),
     };
   });

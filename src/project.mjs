@@ -84,6 +84,7 @@ export async function loadProject({ root = process.cwd(), config = undefined } =
   const assetSkip = assetPaths('skip'), assetLevels = assetPaths('levels', (p) => /\.(glb|fbx)$/i.test(p));
   const assetsDir = assetsOpt === false ? modelsDir : root;
   let assetList = null, assetsAt = 0;
+  function invalidateAssets() { assetList = null; assetsAt = 0; }
   /** Every model the viewer lists: [{ path (from assetsDir), size, mtime, level? }], looked for again after 2 seconds.
    *  The models folder is listed whole, as it always was, even where the search of the project passes it over (a
    *  models folder under dist/, or a folder in it called build); what the config's assets.skip leaves out stays out. */
@@ -203,7 +204,7 @@ export async function loadProject({ root = process.cwd(), config = undefined } =
 
   return {
     root, configFile, mapsDir, schemaFile, plantsSchemaFile, ctx, options,
-    modelsDir, assetsDir, assets, resolveAsset, materials, reviewsDir, reviewWorkflows, modelProblems: () => modelKinds().problems,
+    modelsDir, assetsDir, assets, invalidateAssets, resolveAsset, materials, reviewsDir, reviewWorkflows, modelProblems: () => modelKinds().problems,
     port: options.port || DEFAULT_PORT, defaultMap: options.defaultMap || null,
     mapDir, planFile, plantsFile, readPlan, readPlants, listMaps, knownMap, rel,
     planErrors, plantsErrors, kinds, presets, presetOf, actions, overlays, plants: plantsCfg, reserved,

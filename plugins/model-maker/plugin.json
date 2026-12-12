@@ -7,6 +7,14 @@
   "web": "web/index.js",
   "touches": { "files": [".nfgames/drafts", ".nfgames/drafts/**", ".nfgames/images", ".nfgames/images/**"] },
   "contributes": {
+    "settings": {
+      "imageProvider": {
+        "type": "string",
+        "default": "auto",
+        "enum": ["auto", "nfgames.comfy-image/image", "nfgames.codex-image/image"],
+        "title": "Image generation engine (auto picks the first ready provider)"
+      }
+    },
     "editors": [{ "id": "new-model", "title": "New model" }],
     "commands": [{ "id": "new-model", "title": "New model" }]
   },
