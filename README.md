@@ -9,6 +9,8 @@ makes has no triangle, texture or size limit.
 
 What it does today:
 
+- **Build realistic characters (`charbaby`).** The built-in **Characters** tool and **Character Studio** (`plugins/charbaby/`) wire [charbaby](https://github.com/directed-games/charbaby) directly into the workbench: turn reference photos into rigged, textured 3D characters, inspect them with WebGPU/Three.js materials, and publish straight into your project.
+- **Run ComfyUI image & 3D workflows.** The unified [comfy-ui-ai-video-3d-workflows](https://github.com/directed-games/comfy-ui-ai-video-3d-workflows) pipeline is wired straight into the workbench (`plugins/comfy-image/` and `plugins/comfy-model/`): generate concept art and orthographic turnaround views locally with **Ideogram 4.6 Dev** (with Snapback revisions), generate 3D game assets via Pixal3D / TRELLIS.2 + UltraShape, and finish/inspect them in Blender with one-click setup.
 - **Make a model from pictures.** [New model](#new-model) takes you from a concept to approved reference views. Then
   [Build in Forma](#build-in-forma) has your agent write the model as a script. Each cycle builds it, renders it and
   scores it against the references, and checkpoints stop for your approval. ComfyUI is a second way to the same model.
@@ -20,7 +22,7 @@ What it does today:
   optional `plants.json`). It has a 3D view, a fit check that warns about overlapping pieces and blocked doors, and
   **Apply** buttons that run your project's own build steps.
 - **Grow with plugins.** [Plugins](#plugins) add views, model services and agent workflows. An agent is connected
-  once and then started from the editor, never from a terminal (see [Agents and services](#agents-and-services)).
+  once and then started from the editor with live streaming output, never from a terminal (see [Agents and services](#agents-and-services)).
 
 The core works for any game. Anything specific to one game lives in a **project config file**
 (`map-editor.config.mjs`): its kinds of piece and their sizes, its own compile and checks, extra layers to draw, and
@@ -70,8 +72,8 @@ It runs on your machine only: the server listens on `127.0.0.1` and refuses ever
 ## Install
 
 ```sh
-git clone <this repository> NFGames-Map-Editor
-cd NFGames-Map-Editor
+git clone https://github.com/directed-games/Workbench.git
+cd Workbench
 npm install        # nothing to download: it only sets up the package
 ```
 
