@@ -67,7 +67,7 @@ describe('the model service\'s parts', () => {
   it('the workflows folder is read from its pipeline.json, and says what is wrong with it', () => {
     const p = readPipeline(workflowsDir(top));
     assert.equal(p.version, 1); assert.equal(Object.keys(p.multiview).length, 13); assert.ok(existsSync(p.finish)); assert.equal(p.setup, 'https://example.org/setup');
-    assert.throws(() => readPipeline(''), /workflows folder \(comfy-ui-model-workflows\) is not here yet/); assert.throws(() => readPipeline(undefined), /workflows folder \(comfy-ui-model-workflows\) is not here yet/);
+    assert.throws(() => readPipeline(''), /workflows folder \(comfy-ui-ai-video-3d-workflows\) is not here yet/); assert.throws(() => readPipeline(undefined), /workflows folder \(comfy-ui-ai-video-3d-workflows\) is not here yet/);
     assert.throws(() => readPipeline(join(top, 'nowhere')), /not there/);
     mkdirSync(join(top, 'empty')); assert.throws(() => readPipeline(join(top, 'empty')), /no pipeline\.json/);
     assert.throws(() => readPipeline(workflowsDir(top, 'v2', { version: 2 })), /version 2; this editor knows version 1/);
@@ -171,7 +171,7 @@ describe('the model service', () => {
     top = realpathSync(mkdtempSync(join(tmpdir(), 'nfgames-comfy-'))); copy = sampleCopy(); bin = join(top, 'bin');
     const builtinDir = join(top, 'builtin');
     for (const p of ['comfy-model', 'model-maker']) cpSync(join(REPO, 'plugins', p), join(builtinDir, p), { recursive: true });
-    symlinkSync(join(REPO, 'src'), join(top, 'src'), 'junction');   // where the copied plugin's `../../src/match.mjs` leads, as in the repository
+    try { symlinkSync(join(REPO, 'src'), join(top, 'src'), 'junction'); } catch { cpSync(join(REPO, 'src'), join(top, 'src'), { recursive: true }); }   // where the copied plugin's `../../src/match.mjs` leads, as in the repository
     restorePath = fakeCommand(bin, 'blender', BLENDER);
     flows = workflowsDir(top); mkdirSync(join(top, 'state'), { recursive: true });
     remesher = join(top, 'autoremesher-stand-in'); writeFileSync(remesher, '');   // only where it is matters: Blender is what would run it
@@ -190,10 +190,10 @@ describe('the model service', () => {
     const asked = [], kept = () => JSON.parse(readFileSync(join(top, 'state', 'plugin-settings.json'), 'utf8'))['nfgames.comfy-model'];
     const files = (dir, under = '') => readdirSync(join(dir, under), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(dir, `${under}${e.name}/`) : [[`${under}${e.name}`, readFileSync(join(dir, under, e.name), 'utf8')]]));
     settings({ comfyUrl: fake.url, workflowsDir: '' });
-    github = async (url) => { asked.push(url); return new Response(repoArchive(Object.fromEntries(files(flows)), { top: 'comfy-ui-model-workflows-main' })); };
-    const r = await call('install'), at = join(top, 'state', 'storage', 'nfgames.comfy-model', 'comfy-ui-model-workflows');
+    github = async (url) => { asked.push(url); return new Response(repoArchive(Object.fromEntries(files(flows)), { top: 'comfy-ui-ai-video-3d-workflows-main' })); };
+    const r = await call('install'), at = join(top, 'state', 'storage', 'nfgames.comfy-model', 'comfy-ui-ai-video-3d-workflows');
     assert.equal(r.status, 200, JSON.stringify(r.body));
-    assert.deepEqual(asked, ['https://codeload.github.com/directed-games/comfy-ui-model-workflows/tar.gz/refs/heads/main']);
+    assert.deepEqual(asked, ['https://codeload.github.com/directed-games/comfy-ui-ai-video-3d-workflows/tar.gz/refs/heads/main']);
     assert.equal(r.body.result.ready, true); assert.equal(check(r.body.result, 'workflows').text, `Workflows folder: ${at}`);
     assert.deepEqual(kept(), { comfyUrl: fake.url, workflowsDir: at });
     assert.equal((await status()).ready, true);
@@ -242,7 +242,7 @@ describe('the model service', () => {
   });
   it('status: no workflows folder, or one of another version; the rest is still answered', async () => {
     settings({ comfyUrl: fake.url, workflowsDir: '' });
-    let s = await status(); assert.equal(s.ready, false); assert.match(check(s, 'workflows').text, /workflows folder \(comfy-ui-model-workflows\) is not here yet/);
+    let s = await status(); assert.equal(s.ready, false); assert.match(check(s, 'workflows').text, /workflows folder \(comfy-ui-ai-video-3d-workflows\) is not here yet/);
     assert.equal(check(s, 'comfy').ok, true); assert.equal(check(s, 'nodes').ok, null); assert.equal(check(s, 'blender').ok, true);
     settings({ comfyUrl: fake.url, workflowsDir: workflowsDir(top, 'v2', { version: 2 }) });
     s = await status(); assert.match(check(s, 'workflows').text, /knows version 1/);
@@ -413,7 +413,7 @@ describe('the model service', () => {
   it('generate: not ready says what is missing', async () => {
     ready('late'); settings({ comfyUrl: fake.url, workflowsDir: '' });
     const r = await call('generate', { draft: 'late', length: 1 });
-    assert.notEqual(r.status, 200); assert.match(r.body.error, /Not ready: The workflows folder \(comfy-ui-model-workflows\) is not here yet/);
+    assert.notEqual(r.status, 200); assert.match(r.body.error, /Not ready: The workflows folder \(comfy-ui-ai-video-3d-workflows\) is not here yet/);
   });
   describe('check the views against each other', () => {
     let log, runs;

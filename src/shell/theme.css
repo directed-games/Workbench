@@ -1,4 +1,4 @@
-/* The NFGames look: tokens every tool and plugin uses. A light theme would swap only these. */
+/* Directed Workbench tokens: shared by every view and plugin. A light theme would swap only these. */
 :root {
   color-scheme: dark;
   --nf-bg: #14171d; --nf-panel: #1c2029; --nf-raised: #252a35; --nf-line: #2c3240;
@@ -16,6 +16,7 @@ a { color: var(--nf-link); }
 .nf-btn:hover { border-color: #3a4252; } .nf-btn:disabled { opacity: .45; cursor: default; }
 .nf-btn.primary { background: var(--nf-accent); color: var(--nf-on-accent); border-color: var(--nf-accent); font-weight: 600; }
 .nf-btn.danger { color: var(--nf-error); border-color: #5a2e2e; } .nf-btn.ghost { background: transparent; border-color: transparent; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, [role="tab"]:focus-visible, [role="button"]:focus-visible { outline: 2px solid var(--nf-accent); outline-offset: 1px; }
 .nf-input, nf-number input, nf-select select { font: inherit; color: var(--nf-text); background: var(--nf-raised); border: 1px solid var(--nf-line); border-radius: var(--nf-radius); padding: 3px 6px; width: 100%; }
 nf-button { display: inline-block; margin: 0 var(--nf-s1) var(--nf-s1) 0; }
 nf-field, nf-number, nf-select { display: grid; grid-template-columns: 90px 1fr; gap: var(--nf-s2); align-items: center; margin: var(--nf-s1) 0; }
@@ -34,14 +35,24 @@ nf-list, nf-tree { display: block; } .nf-row { padding: 3px 6px; border-radius: 
 .nf-row:hover { background: var(--nf-raised); } .nf-row.on { background: #33291c; color: var(--nf-accent); }
 nf-tree .nf-tree-kids { padding-left: 14px; }
 nf-tabs { display: block; } nf-tabs > .nf-tabbar { display: flex; gap: 2px; border-bottom: 1px solid var(--nf-line); }
-.nf-tab { padding: 4px 10px; cursor: pointer; color: var(--nf-dim); border-bottom: 2px solid transparent; } .nf-tab.on { color: var(--nf-text); border-bottom-color: var(--nf-accent); }
+.nf-tab { font: inherit; background: none; border: 0; padding: 4px 10px; cursor: pointer; color: var(--nf-dim); border-bottom: 2px solid transparent; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; } .nf-tab:hover { color: var(--nf-text); } .nf-tab.on { color: var(--nf-text); border-bottom-color: var(--nf-accent); }
 nf-viewport { display: block; position: relative; min-height: 240px; background: var(--nf-raised); }
 nf-viewport canvas { display: block; width: 100%; height: 100%; position: absolute; inset: 0; }
 .nf-empty { color: var(--nf-dim); padding: var(--nf-s3); text-align: center; }
 .nf-muted { color: var(--nf-dim); } .nf-log { font: var(--nf-mono); white-space: pre-wrap; margin: 0; }
 .nf-toasts { position: fixed; right: 16px; bottom: 36px; display: flex; flex-direction: column; gap: 6px; z-index: 50; }
-.nf-toast { background: var(--nf-raised); border-left: 3px solid var(--nf-ok); border-radius: var(--nf-radius); padding: 8px 12px; box-shadow: 0 4px 16px #0006; max-width: 420px; }
+.nf-toast { display: flex; align-items: center; gap: 10px; background: var(--nf-raised); border-left: 3px solid var(--nf-ok); border-radius: var(--nf-radius); padding: 8px 12px; box-shadow: 0 4px 16px #0006; max-width: 440px; }
+.nf-toast-text { flex: 1; min-width: 0; } .nf-toast-act { flex: none; padding: 2px 8px; font-size: 12px; }
 .nf-toast.error { border-left-color: var(--nf-error); } .nf-toast.warn { border-left-color: var(--nf-warn); }
+.nf-setting-row { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; border-bottom: 1px solid var(--nf-line); }
+.nf-setting-row:last-child { border-bottom: 0; padding-bottom: 2px; }
+.nf-setting-head { display: flex; align-items: center; gap: 8px; }
+.nf-setting-label { font-weight: 500; color: var(--nf-text); flex: 1; }
+.nf-setting-key { font: var(--nf-mono); font-size: 11px; color: var(--nf-dim); }
+.nf-setting-desc { font-size: 12px; color: var(--nf-dim); margin: 0; }
+.nf-setting-ctl { display: flex; align-items: center; gap: 8px; }
+.nf-setting-ctl .nf-input, .nf-setting-ctl select { flex: 1; min-width: 0; width: 100%; font: inherit; color: var(--nf-text); background: var(--nf-raised); border: 1px solid var(--nf-line); border-radius: var(--nf-radius); padding: 6px 8px; }
+.nf-setting-toggle { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; color: var(--nf-text); }
 .nf-dialog { border: 1px solid var(--nf-line); border-radius: 10px; background: var(--nf-panel); color: var(--nf-text); padding: 0; width: min(560px, 92vw); }
 .nf-dialog::backdrop { background: #0008; } .nf-dialog > header { padding: 10px 14px; border-bottom: 1px solid var(--nf-line); font-weight: 600; }
 .nf-dialog > .nf-dialog-body { padding: 12px 14px; max-height: 60vh; overflow: auto; } .nf-dialog > footer { padding: 10px 14px; border-top: 1px solid var(--nf-line); display: flex; justify-content: flex-end; gap: 8px; }

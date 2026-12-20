@@ -148,6 +148,22 @@ describe('a forma build cycle', () => {
     assert.ok(!existsSync(join(root, m.dir, 'ship.cycles/1/lit/fake.png')));
   });
 
+  it('a cycle folder another build recorded is never replaced; the same build\'s own is made again', async () => {
+    const m = model(), at = join(root, m.dir, 'ship.cycles', '1'), run = (build) => runCycle({ engines, root, model: m, n: 1, stage: 'blockout', build, log: () => {} });
+    assert.equal((await run('build-a')).build, 'build-a');
+    const kept = readFileSync(join(at, 'cycle.json'), 'utf8');
+    writeFileSync(join(root, m.dir, 'ship.forma'), 'b = box(2,2,2)\n');
+    await assert.rejects(run('build-b'), { message: 'Cycle 1 could not be kept: models/ship/ship.cycles/1 belongs to another build, so it was not replaced.' });
+    assert.equal(readFileSync(join(at, 'cycle.json'), 'utf8'), kept); assert.equal(readFileSync(join(at, 'ship.forma'), 'utf8'), 'a = box(1,1,1)\n');
+    assert.equal(readFileSync(join(root, m.dir, 'ship.glb'), 'utf8'), 'GLB:a = box(1,1,1)\n', 'the model is not replaced either');
+    // a folder whose record names no build (made before builds were named) is not this build's either
+    writeFileSync(join(at, 'cycle.json'), JSON.stringify({ ...JSON.parse(kept), build: undefined }));
+    await assert.rejects(run('build-a'), /belongs to another build/);
+    writeFileSync(join(at, 'cycle.json'), kept);
+    // its own (a cycle recorded, then cut off before the workbench kept it) is made again
+    assert.equal((await run('build-a')).build, 'build-a'); assert.equal(readFileSync(join(at, 'ship.forma'), 'utf8'), 'b = box(2,2,2)\n');
+  });
+
   it('a script that is a link is refused', async (t) => {
     const m = model(); const real = join(top, 'elsewhere.forma'); writeFileSync(real, 'a = box(2,2,2)\n'); rmSync(join(root, m.dir, 'ship.forma'));
     try { symlinkSync(real, join(root, m.dir, 'ship.forma')); } catch { return t.skip('links cannot be made here'); }

@@ -70,3 +70,11 @@
 .mm-made.mm-live { border: 1px solid var(--nf-accent); border-radius: var(--nf-radius); padding: var(--nf-s2) var(--nf-s3); }
 /* step 3: what the editor can fetch has Get it beside it */
 .mm-need .mm-btn.mm-get { margin-right: var(--nf-s2); } .mm-need .mm-bad { margin-top: 4px; }
+/* Image engine pill, Snapback toggle & completed Forma build card */
+.mm-engine { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; background: var(--nf-raised); border: 1px solid var(--nf-line); border-radius: 999px; }
+.mm-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 8px; background: var(--nf-dim); }
+.mm-dot.ok { background: var(--nf-ok, #5cb874); } .mm-dot.bad { background: var(--nf-error, #e06c75); }
+.mm-engine-select { background: transparent; border: 0; color: var(--nf-text); font: inherit; font-size: 12px; padding: 2px 2px; cursor: pointer; max-width: 220px; }
+.mm-engine-select option { background: var(--nf-panel); color: var(--nf-text); }
+.mm-snapback { display: flex !important; align-items: center; gap: 6px; margin-top: var(--nf-s2) !important; text-transform: none !important; letter-spacing: 0 !important; font-size: 12px !important; color: var(--nf-text) !important; }
+.mm-made.mm-done { border: 1px solid var(--nf-ok, #5cb874); border-radius: var(--nf-radius); padding: var(--nf-s2) var(--nf-s3); background: color-mix(in srgb, var(--nf-ok, #5cb874) 8%, transparent); }

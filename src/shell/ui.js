@@ -70,8 +70,9 @@ class NfTabs extends HTMLElement {
   connectedCallback() {
     if (this.bar) return;
     const panes = [...this.children]; this.bar = h('div', { className: 'nf-tabbar' }); this.prepend(this.bar);
-    const show = (i) => { panes.forEach((p, j) => { p.hidden = i !== j; }); [...this.bar.children].forEach((t, j) => t.classList.toggle('on', i === j)); };
-    panes.forEach((p, i) => this.bar.append(h('span', { className: 'nf-tab', textContent: p.getAttribute('title') || `Tab ${i + 1}`, onclick: () => show(i) })));
+    const show = (i) => { panes.forEach((p, j) => { p.hidden = i !== j; }); [...this.bar.children].forEach((t, j) => { t.classList.toggle('on', i === j); t.setAttribute('aria-selected', String(i === j)); }); };
+    this.bar.setAttribute('role', 'tablist');
+    panes.forEach((p, i) => this.bar.append(h('button', { type: 'button', role: 'tab', className: 'nf-tab', textContent: p.getAttribute('title') || `Tab ${i + 1}`, onclick: () => show(i) })));
     show(0);
   }
 }
@@ -124,11 +125,16 @@ for (const [name, cls] of Object.entries({ 'nf-button': NfButton, 'nf-field': Nf
   if (!customElements.get(name)) customElements.define(name, cls);
 
 let toasts = null;
-/** A short message in the corner: tone '' (done), 'warn' or 'error'. */
-export function toast(text, tone = '') {
+/** A short message in the corner: tone '' (done), 'warn' or 'error'. Optional { action: { label, onClick }, duration }. */
+export function toast(text, tone = '', opts = {}) {
   if (!toasts) { toasts = h('div', { className: 'nf-toasts' }); document.body.append(toasts); }
-  const t = h('div', { className: `nf-toast ${tone}`, textContent: text }); toasts.append(t);
-  setTimeout(() => t.remove(), tone === 'error' ? 9000 : 4000);
+  const act = opts && opts.action && typeof opts.action.onClick === 'function'
+    ? h('button', { type: 'button', className: 'nf-btn nf-toast-act', textContent: opts.action.label || 'Open', onclick: () => { t.remove(); opts.action.onClick(); } })
+    : null;
+  const t = h('div', { className: `nf-toast ${tone}` }, h('span', { className: 'nf-toast-text', textContent: text }), act);
+  toasts.append(t);
+  const ms = Number(opts?.duration) || (tone === 'error' ? 9000 : act ? 8000 : 4000);
+  setTimeout(() => t.remove(), ms);
 }
 /** A modal dialog: resolves with the clicked action's value (or null when closed). */
 export function dialog({ title, body, actions = [{ label: 'Close', value: null }] }) {

@@ -90,12 +90,14 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
         remove: (rel) => rmSync(inProject(rel, { self: false }), { recursive: true, force: true }),
       },
       jobs: {
-        run: (label, steps) => {
+        run: (label, steps, opts = {}) => {
           for (const s of steps) if (Array.isArray(s.command) && !programs.some((name) => String(name).toLowerCase() === programOf(s.command[0]))) throw new Error(`${p.id} did not declare ${programOf(s.command[0])} in touches.commands`);
-          const run = jobs.runSteps({ kind: p.id, label, steps }, { onDone: (j) => events.emit('jobs/done', { id: j.id, kind: j.kind, label: j.label, state: j.state }) });
-          events.emit('jobs/started', { id: run.job.id, kind: p.id, label });
+          const resource = opts && opts.resource === 'gpu' ? 'gpu' : 'cpu';
+          const run = jobs.runSteps({ kind: p.id, label, steps, resource }, { onDone: (j) => events.emit('jobs/done', { id: j.id, kind: j.kind, label: j.label, state: j.state, resource: j.resource }) });
+          events.emit('jobs/started', { id: run.job.id, kind: p.id, label, resource, steps: run.job.steps });
           return run;
         },
+        stop: (id) => (typeof jobs.stop === 'function' ? jobs.stop(id) : false),
       },
       routes: {
         get: (path, fn) => { rec.routes.set(`GET ${path}`, fn); return own(() => rec.routes.delete(`GET ${path}`)); },
@@ -108,7 +110,15 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
         /** For a route to return: the project file `rel` itself, sent with its type (an image, JSON, text; else as bytes). */
         file: (rel) => new FileAnswer(inProject(rel), FILE_TYPES[extname(String(rel)).toLowerCase()] || 'application/octet-stream'),
       },
-      events: { emit: (name, data) => events.emit(`${p.id}/${name}`, data) },
+      events: {
+        emit: (name, data = {}) => {
+          if (name === 'models/changed') {
+            project.invalidateAssets?.();
+            return events.emit('models/changed', { plugin: p.id, ...data });
+          }
+          return events.emit(`${p.id}/${name}`, data);
+        },
+      },
       services: {
         provide: (service, action, fn) => {
           const k = `${p.id}/${service}/${action}`;
@@ -145,10 +155,11 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
         running: () => agents.running().filter((r) => rec.runs.has(r.runId)),   // this plugin's own live runs
         touch: (runId) => agents.touch(runId),   // marks a run as active (it is waiting on the workbench), so the idle limit does not stop it
         // { pid } of a live agent in `jobDir` that is not one of this plugin's runs (one from before a restart, named in its
-        // run.json, or a run launched before this plugin was loaded again), else null; a run.json whose process is gone is not one
+        // run.json, or a run launched before this plugin was loaded again: { pid, workbench: true }), else null; a run.json
+        // whose process is gone is not one
         staleRun: (jobDir) => { const key = (d) => { const r = resolve(String(d)); return process.platform === 'win32' ? r.toLowerCase() : r; };
           const other = agents.running().find((r) => !rec.runs.has(r.runId) && key(r.jobDir) === key(jobDir));
-          return other ? { pid: other.pid } : (agents.staleRun?.(jobDir) ?? null); },
+          return other ? { pid: other.pid, workbench: true } : (agents.staleRun?.(jobDir) ?? null); },
         // a run may only work in a job folder of the project's reviews folder (resolved; the boundary is a path separator)
         launch: async (opts = {}) => {
           const norm = (x) => { const r = resolve(String(x)); return process.platform === 'win32' ? r.toLowerCase() : r; }, top = norm(project.reviewsDir), dir = typeof opts.jobDir === 'string' && opts.jobDir ? norm(opts.jobDir) : null;
@@ -181,6 +192,13 @@ export function createPluginManager({ builtinDir, userDir, packagesDir, stateDir
       settings: {
         get: (k) => (k in mine() ? mine()[k] : defaults[k]),
         set: (k, v) => { const all = readJson(settingsFile, {}); all[p.id] = { ...(all[p.id] || {}), [k]: v }; writeJson(settingsFile, all); },
+        getFrom: (otherId, k) => {
+          const other = find(otherId);
+          if (!other || !other.manifest) return undefined;
+          const saved = readJson(settingsFile, {})[otherId] || {};
+          if (k in saved) return saved[k];
+          return other.manifest.contributes?.settings?.[k]?.default;
+        },
       },
       storage,
       log: (...a) => log(`[${p.id}]`, ...a),

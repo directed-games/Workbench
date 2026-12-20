@@ -1,10 +1,15 @@
-NFGames Map Editor
+Directed Workbench
 Copyright 2026 Directed Games
 
-Licensed under the Apache License 2.0 with the Commons Clause License Condition
-v1.0 (see LICENSE): you may use, change and share it, but not sell it or works
-derived from it.
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version (see LICENSE).
 
-Your maps and games: maps, levels, data and games made with the NFGames Map
-Editor belong to their makers and are not restricted by this licence. Commercial
-games built with the editor are explicitly allowed.
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+Your work: the models, maps, data and games you make with the Workbench belong
+to you. The GPL covers the Workbench itself, not what you make with it, and
+commercial games made with it are allowed.

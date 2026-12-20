@@ -175,10 +175,21 @@ export function createBuildCard({ api, form, draft, redraw }) {
       more = h('details', { className: 'mm-another', open: another, ontoggle: (e) => { another = e.target.open; } }, h('summary', { textContent: 'New build anyway' }),
         h('p', { className: 'mm-note', textContent: 'Off while this build is open: a model has one build at a time. Stop it in its tab first, or let it finish.' }), ...formParts);
     }
+    const doneSummary = !live && last && last.state === 'done';
+    const doneModel = doneSummary ? (last.model || `models/${slug()}/${slug()}.glb`) : null;
     return h('section', { className: 'mm-card' },
       h('div', { className: 'mm-row' }, h('h3', { className: 'mm-card-title', textContent: 'Build in Forma' }), h('span', { className: 'mm-tag', textContent: 'first choice' })),
-      h('p', { className: 'mm-note', textContent: 'Your agent writes the model as a Forma script, at true size with its moving parts, and improves it cycle by cycle. The workbench builds, scores and renders every cycle against these references, and stops at checkpoints for you to look.' }),
-      live || last ? h('div', { className: `mm-made${live ? ' mm-live' : ''}` }, h('p', { textContent: live ? `A build of this model is ${STATE[live.state]}: cycle ${live.cycles} of ${live.max}${typeof live.mean === 'number' ? `, mean ${live.mean.toFixed(3)}` : ''}.` : `The last build of this model is ${STATE[last.state] || last.state}, after ${last.cycles} cycle${last.cycles === 1 ? '' : 's'}.` }),
+      h('p', { className: 'mm-note', textContent: 'Your agent writes the model as a Forma (Sculta) script, at true size with its moving parts, and improves it cycle by cycle. The workbench builds, scores and renders every cycle against these references, and stops at checkpoints for you to look.' }),
+      live || last ? h('div', { className: `mm-made${live ? ' mm-live' : doneSummary ? ' mm-done' : ''}` },
+        h('p', { textContent: live
+          ? `A build of this model is ${STATE[live.state]}: cycle ${live.cycles} of ${live.max}${typeof live.mean === 'number' ? `, mean ${live.mean.toFixed(3)}` : ''}.`
+          : `The last build of this model is ${STATE[last.state] || last.state}, after ${last.cycles} cycle${last.cycles === 1 ? '' : 's'}${typeof last.mean === 'number' ? ` (mean ${last.mean.toFixed(3)})` : ''}.` }),
+        doneModel ? Object.assign(h('a', {
+          className: 'mm-btn primary',
+          textContent: 'Open in Models',
+          href: `/viewer?model=${encodeURIComponent(doneModel)}`,
+          onclick: (e) => { if (window.nfWorkbench?.openView) { e.preventDefault(); window.nfWorkbench.openView('viewer', { model: doneModel }); } },
+        }), { target: '_blank', rel: 'noopener' }) : null,
         btn('Open its build', () => openBuild(live || last), { cls: live ? 'primary' : '' })) : null,
       ...(live ? [more] : formParts));
   }

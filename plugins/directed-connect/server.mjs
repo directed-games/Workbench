@@ -46,7 +46,7 @@ export function activate(api) {
   };
 
   async function requestJson(creds, path, { method = 'GET', body = undefined } = {}) {
-    const headers = { Accept: 'application/json', 'User-Agent': 'NFGames-Map-Editor/1.0' };
+    const headers = { Accept: 'application/json', 'User-Agent': 'Directed-Workbench/1.0' };
     if (creds) headers.Authorization = authHeader(creds);
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     const res = await fetchFn(`${creds ? creds.site : configuredSite()}/wp-json/directed/v1${path}`, {
@@ -60,7 +60,7 @@ export function activate(api) {
   }
 
   async function requestBinary(creds, path) {
-    const headers = { 'User-Agent': 'NFGames-Map-Editor/1.0' };
+    const headers = { 'User-Agent': 'Directed-Workbench/1.0' };
     if (creds) headers.Authorization = authHeader(creds);
     const res = await fetchFn(`${creds.site}/wp-json/directed/v1${path}`, { headers });
     if (!res.ok) {
@@ -88,7 +88,7 @@ export function activate(api) {
     const state = randomBytes(18).toString('base64url');
     pendingStates.set(state, Date.now() + STATE_TTL_MS);
     const port = api.server?.port || 8793;
-    const device = `NFGames Map Editor (${hostname()})`.slice(0, 60);
+    const device = `Directed Workbench (${hostname()})`.slice(0, 60);
     const params = new URLSearchParams({
       app: 'nfgames-map-editor',
       port: String(port),

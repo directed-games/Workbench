@@ -10,10 +10,10 @@
 // API, no other file. Child processes are started with a fixed list of arguments from the project's config (and a
 // checked map name): nothing from a request reaches a shell.
 import { createServer } from 'node:http';
-import { closeSync, createReadStream, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { CONFIG_NAME, EDITOR_ROOT, loadProject } from './project.mjs';
-import { plantEditing } from './plan.mjs';
+import { NAME, plantEditing } from './plan.mjs';
 import { view3d } from './view3d.mjs';
 import { checkFit, checkPlants } from './check.mjs';
 import { createJobs } from './jobs.mjs';
@@ -50,7 +50,7 @@ async function agentStatusFull(reviewsDir, agents) {
   return { ...agentStatus(reviewsDir, agents), default: d, label: row?.label ?? null, ready: !!row?.ready };
 }
 
-const TYPES = { '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.html': 'text/html; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.wasm': 'application/wasm', '.txt': 'text/plain; charset=utf-8' };
+const TYPES = { '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.html': 'text/html; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.wasm': 'application/wasm', '.txt': 'text/plain; charset=utf-8', '.glb': 'model/gltf-binary', '.wgsl': 'text/plain; charset=utf-8', '.ktx2': 'image/ktx2', '.yaml': 'text/yaml; charset=utf-8', '.md': 'text/markdown; charset=utf-8' };
 
 const MAX_BODY = 2 * 1024 * 1024;
 export const HOST = '127.0.0.1';
@@ -81,6 +81,19 @@ function shellFile(rest) {
     return real.startsWith(base + sep) && statSync(real).isFile() ? real : null;
   } catch { return null; }
 }
+const DIRECTED_KIT = resolve(EDITOR_ROOT, '..', '..', 'directed-kit', 'directed-lighting');
+/** Read-only local mount of sibling directed-kit/directed-lighting for WebGPU look-dev views (/directed-kit/<rest>). */
+function directedKitFile(rest) {
+  if (!existsSync(DIRECTED_KIT)) return null;
+  let rel; try { rel = decodeURIComponent(rest); } catch { return null; }
+  if (rel.includes('\0')) return null;
+  const f = resolve(DIRECTED_KIT, rel), r = relative(DIRECTED_KIT, f);
+  if (!r || r.startsWith('..') || isAbsolute(r) || r.split(sep).some((x) => x.startsWith('.'))) return null;
+  try {
+    const base = realpathSync(DIRECTED_KIT), real = realpathSync(f);
+    return real.startsWith(base + sep) && statSync(real).isFile() ? real : null;
+  } catch { return null; }
+}
 
 /** The plan compiled (when the project compiles) and checked, for the page: nothing is written. */
 export async function preview(project, name, plan, plants = undefined, plugins = null) {
@@ -107,14 +120,17 @@ export async function preview(project, name, plan, plants = undefined, plugins =
 
 /** The server for `project`. `port` is the one it will listen on (the Host check needs it). */
 export function createEditor(initial, { port = initial.port, defaultMap = null, dryRun = false, editorRoot = EDITOR_ROOT, fetchImpl = fetch, home = HOME, stateDir = join(HOME, '.nfgames-editor'), pluginDirs = {}, securityBin = undefined, requestInterval = 2000, agents = null } = {}) {
-  let project = initial, jobs = createJobs(project, { dryRun }), startMap = defaultMap, matcher = createMatcher(project);
   const events = createEvents();
+  let project = initial, jobs = createJobs(project, { dryRun, events }), startMap = defaultMap, matcher = createMatcher(project);
   const dirs = { builtinDir: join(EDITOR_ROOT, 'plugins'), userDir: join(stateDir, 'plugins'), packagesDir: join(stateDir, 'packages'), ...pluginDirs };
   const providers = new Map(), vault = createVault({ stateDir, ...(securityBin !== undefined ? { securityBin } : {}) }), spend = createSpend({ stateDir });
   agents ??= createAgents({ stateDir, events });   // built once: a launched run outlives a project switch
-  // the last 20 finished runs (runId -> { jobDir, agent }), so the Agent tab can read a log after the run ended
+  // the last 20 finished runs (runId -> metadata), so the Agent tab can show & read recent finished runs across reload
   const finished = new Map();
-  const offExit = [agents.onExit(({ runId, jobDir, agent }) => { finished.set(runId, { jobDir, agent }); while (finished.size > 20) finished.delete(finished.keys().next().value); }),
+  const offExit = [agents.onExit(({ runId, jobDir, agent, label, startedAt, endedAt, code, reason }) => {
+      finished.set(runId, { runId, jobDir, agent, label: label || agent, startedAt: startedAt ?? null, endedAt: endedAt ?? Date.now(), code: code ?? null, reason: reason || 'exit' });
+      while (finished.size > 20) finished.delete(finished.keys().next().value);
+    }),
     // A run in a job folder (one with job.json, whichever project is open now: the launch already kept it in a reviews folder) that ended before the job said it was finished leaves the job failed.
     agents.onExit(({ jobDir, ...end }) => { try { if (existsSync(join(jobDir, 'job.json'))) failUnfinished(jobDir, stoppedSummary(end)); } catch { /* the job folder is gone or unwritable: nothing to mark */ } })];
   const reconcile = () => { try { reconcileRuns(project.reviewsDir); } catch { /* no reviews folder */ } };
@@ -164,7 +180,7 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
       try { next = await loadProject({ root: dir }); } catch (e) { throw Object.assign(new Error(e.message), { code: 400 }); }
       await plugins.close();
       matcher.stop();
-      project = next; jobs = createJobs(project, { dryRun }); matcher = createMatcher(project); project.ctx.dryRun = dryRun; startMap = null; reconcile();
+      project = next; jobs = createJobs(project, { dryRun, events }); matcher = createMatcher(project); project.ctx.dryRun = dryRun; startMap = null; reconcile();
       plugins = makePlugins(); await plugins.fire('onStartup', 'onProject'); events.emit('project/changed', { root: dir });
       requests.stop(); requests = requestLoop();
       addRecent(stateDir, dir);
@@ -210,10 +226,18 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
       if (req.method === 'GET' && path === '/favicon.ico') { res.writeHead(204); return res.end(); }
       if (req.method === 'GET' && path === '/viewer') return topLevel ? asTab('viewer') : send(200, viewerPage(), 'text/html; charset=utf-8');
       if (req.method === 'GET' && path.startsWith('/vendor/')) { const f = vendorFile(editorRoot, path); return f ? send(200, readFileSync(f.file), f.type) : send(404, { error: 'not here' }); }
+      { const m = req.method === 'GET' && /^\/directed-kit\/(.+)$/.exec(path);
+        if (m) { const f = directedKitFile(m[1]); return f ? sendFile(f, TYPES[extname(f).toLowerCase()] || 'application/octet-stream') : send(404, { error: 'not here' }); } }
       { const m = req.method === 'GET' && /^\/p\/([a-z0-9.-]+)\/(.+)$/.exec(path);
         if (m) { let rest; try { rest = decodeURIComponent(m[2]); } catch { rest = ''; } const f = rest.includes('\0') ? null : plugins.asset(m[1], rest); return f ? send(200, readFileSync(f), TYPES[extname(f)] || 'application/octet-stream') : send(404, { error: 'not here' }); } }
       if (req.method === 'GET' && path === '/api/maps') return send(200, { maps: project.listMaps(), default: fallback() });
-      if (req.method === 'GET' && path === '/api/job') { const job = jobs.current(), from = Math.max(0, Number(url.searchParams.get('from')) || 0); return send(200, job ? { ...job, log: job.log.slice(from), next: job.log.length } : { state: 'idle', log: '', next: 0 }); }
+      if (req.method === 'GET' && path === '/api/job') {
+        const wantId = url.searchParams.get('id');
+        const job = wantId ? jobs.byId(wantId) : jobs.current();
+        const from = Math.max(0, Number(url.searchParams.get('from')) || 0);
+        const history = jobs.list();
+        return send(200, job ? { ...job, log: job.log.slice(from), next: job.log.length, history } : { state: 'idle', log: '', next: 0, history });
+      }
       if (req.method === 'POST' && path === '/directed/callback') {
         const parts = []; let size = 0;
         for await (const part of req) { size += part.length; if (size > 16384) { req.resume(); return send(413, 'Payload too large', 'text/plain; charset=utf-8'); } parts.push(part); }
@@ -222,23 +246,49 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
         const parsed = ct.includes('application/json') ? JSON.parse(raw || '{}') : Object.fromEntries(new URLSearchParams(raw));
         const r = await plugins.route('nfgames.directed-connect', 'POST', 'callback', req, res, () => parsed);
         const esc = (s) => String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        const cbCss = 'body{font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;background:#14171d;color:#d8dee9;display:grid;place-items:center;min-height:100vh;margin:0}main{max-width:28rem;padding:2rem;border:1px solid #2c3240;border-radius:10px;background:#1c2029}h1{margin:0 0 10px;font-size:20px;color:#ffb366}a{color:#ffb366;font-weight:600}';
         if (r.status === 200) {
           const who = esc(r.body?.user?.display_name || r.body?.user?.login || 'Directed');
-          return send(200, `<!doctype html><meta charset="utf-8"><title>Connected to Directed</title><style>body{font:16px/1.5 system-ui,sans-serif;background:#0d1117;color:#eef2f7;display:grid;place-items:center;min-height:100vh;margin:0}main{max-width:28rem;padding:2rem;border:1px solid #2c3542;border-radius:10px;background:#141a23}a{color:#5b9dff}</style><main><h1>Connected as ${who}</h1><p>Your NFGames Map Editor is now linked to your Directed Games account. You can close this tab and return to the editor.</p><p><a href="/">Open NFGames Map Editor</a></p></main>`, 'text/html; charset=utf-8');
+          return send(200, `<!doctype html><meta charset="utf-8"><title>Connected to Directed</title><style>${cbCss}</style><main><h1>Connected as ${who}</h1><p>Your Directed Workbench is now linked to your Directed Games account. You can close this tab and return to the workbench.</p><p><a href="/">Open Directed Workbench</a></p></main>`, 'text/html; charset=utf-8');
         }
-        return send(r.status, `<!doctype html><meta charset="utf-8"><title>Connection failed</title><style>body{font:16px/1.5 system-ui,sans-serif;background:#0d1117;color:#eef2f7;display:grid;place-items:center;min-height:100vh;margin:0}main{max-width:28rem;padding:2rem;border:1px solid #2c3542;border-radius:10px;background:#141a23}</style><main><h1>Could not connect</h1><p>${esc(r.body?.error || 'Authorization failed.')}</p></main>`, 'text/html; charset=utf-8');
+        return send(r.status, `<!doctype html><meta charset="utf-8"><title>Connection failed</title><style>${cbCss}</style><main><h1>Could not connect</h1><p>${esc(r.body?.error || 'Authorization failed.')}</p></main>`, 'text/html; charset=utf-8');
       }
       if (!path.startsWith('/api/')) return send(404, { error: 'not here' });
       if (req.method !== 'GET' && req.method !== 'POST') return send(405, { error: 'GET or POST' });
       if (req.method === 'POST' && !writeAllowed(req.headers, port)) return send(403, { error: 'a write must come from this page, as JSON' });
 
       // the model viewer and the open project: none of this is about a map
+      if (req.method === 'POST' && path === '/api/maps') {
+        const b = (await body()) || {};
+        const name = String(b.name || '').trim().toLowerCase();
+        if (!name || !/^[a-z][a-z0-9_-]*$/.test(name) || !NAME.test(name)) return send(400, { error: 'map name: start with a letter; lowercase letters, digits, _ and - only' });
+        if (project.knownMap(name)) return send(409, { error: `map "${name}" already exists` });
+        const width = Math.max(10, Math.min(2000, Number(b.width) || 60)), depth = Math.max(10, Math.min(2000, Number(b.depth) || 60));
+        const layout = {
+          id: name,
+          name: String(b.title || name).trim() || name,
+          frame: { units: 'metres', x: 'east', z: 'south', up: 'y', rot: 'degrees' },
+          bounds: { min: [-width / 2, -depth / 2], max: [width / 2, depth / 2] },
+          spawn: { at: [0, 0], yaw: 0 },
+          pieces: [],
+        };
+        const errors = await project.planErrors(layout, name);
+        if (errors.length) return send(400, { error: errors[0], errors });
+        mkdirSync(dirname(project.planFile(name)), { recursive: true });
+        project.writePlan(name, layout);
+        return send(200, { ok: true, name, maps: project.listMaps() });
+      }
+      if (req.method === 'POST' && path === '/api/job/stop') {
+        const b = (await body().catch(() => ({}))) || {};
+        const stopped = jobs.stop(b.id ?? null);
+        return send(200, { stopped, job: jobs.current() });
+      }
       if (req.method === 'GET' && path === '/api/events') return events.handle(req, res);
       if (req.method === 'GET' && path === '/api/plugins') return send(200, { api: API_VERSION, plugins: plugins.list() });
       if (req.method === 'GET' && path === '/api/services') return send(200, { services: services.list(), vault: vault.where, threshold: spend.threshold() });
       if (req.method === 'GET' && path === '/api/services/requests') return send(200, { requests: requests.pending() });
       if (req.method === 'GET' && path === '/api/agent') return send(200, await agentStatusFull(project.reviewsDir, agents));
-      if (req.method === 'GET' && path === '/api/agents') return send(200, { agents: await agents.list(), running: agents.running() });
+      if (req.method === 'GET' && path === '/api/agents') return send(200, { agents: await agents.list(), running: agents.running(), recent: [...finished.values()].reverse().slice(0, 15) });
       // the readable words of <jobDir>/agent.log of a live or recently finished run, from byte `from` (a `next` it gave), at most 1 MB of the log at a time.
       // While the run is live only whole lines are read (the rest comes next time); a finished run's last line is whole as it is, and so is one line longer than 1 MB.
       if (req.method === 'GET' && path === '/api/agents/log') {
@@ -274,7 +324,7 @@ export function createEditor(initial, { port = initial.port, defaultMap = null, 
         if (m) { try { if (req.method === 'GET') return send(200, plugins.getSettings(m[1])); const { key, value } = await body(); return send(200, plugins.setSetting(m[1], key, value)); } catch (e) { return send(e.code || 500, { error: e.message }); } } }
       // a plugin's route; a POST route may have its own body limit (api.routes.post's { limit }), else MAX_BODY
       { const m = /^\/api\/p\/([a-z0-9.-]+)\/(.*)$/.exec(path);
-        if (m) { const r = await plugins.route(m[1], req.method, m[2], req, res, (limit) => body(limit)); return r.file ? send(r.status, readFileSync(r.file.path), r.file.type) : send(r.status, r.body); } }
+        if (m) { const r = await plugins.route(m[1], req.method, m[2], req, res, (limit) => body(limit)); if (r.body && typeof r.body === 'object' && r.body.__sendFile && plugins.list().find((p) => p.id === m[1])?.source === 'builtin') return sendFile(r.body.__sendFile, r.body.__mime || 'application/octet-stream'); return r.file ? send(r.status, readFileSync(r.file.path), r.file.type) : send(r.status, r.body); } }
       if (req.method === 'GET' && path === '/api/projects') return send(200, { current: { root: project.root, name: basename(project.root), title: project.options.title || null, maps: project.listMaps().length }, recent: recentProjects(stateDir), home: insideHome(home, home) });
       if (req.method === 'GET' && path === '/api/browse') { try { return send(200, browse(home, url.searchParams.get('path') || home)); } catch (e) { return send(e.code === 400 ? 400 : 500, { error: e.message }); } }
       if (req.method === 'POST' && path === '/api/project') { const b = await body(); try { return send(200, await switchProject(b && b.root, { trust: !!b && b.trust === true })); } catch (e) { return send(e.code || 500, { error: e.message }); } }
@@ -358,6 +408,39 @@ The user answered your question: ${b.answer}. Carry on from the files.`;   // be
           writeStatus(dir, { changedFiles: [], summary: '', ...status, state: 'working', updatedAt: new Date().toISOString() });
           try { return send(200, { id, runId: (await startJob(agent, id, brief)).runId }); }
           catch (e) { rmSync(join(dir, 'answer.json'), { force: true }); writeSafely(join(dir, 'status.json'), prev); throw e; }
+        } catch (e) { return send([400, 404, 409].includes(e.code) ? e.code : 500, { error: e.message }); }
+      }
+      if (req.method === 'GET' && path === '/api/review/file') {
+        const id = url.searchParams.get('id'), name = String(url.searchParams.get('name') || ''), dir = jobDirOf(id);
+        if (!dir || !/^(?:overview|pin-\d+(?:-(?:after|ref-\d+))?|(?:match-0|round-\d+)-overlay-[a-z0-9_-]+)\.(png|jpe?g|webp)$/i.test(name)) return send(404, { error: 'no such review file' });
+        const file = join(dir, name);
+        try {
+          const base = realpathSync(dir), real = realpathSync(file);
+          if (!real.startsWith(base + sep) || !statSync(real).isFile()) return send(404, { error: 'no such review file' });
+          return sendFile(real, TYPES[extname(real).toLowerCase()] || 'application/octet-stream', null, 'no such review file');
+        } catch { return send(404, { error: 'no such review file' }); }
+      }
+      if (req.method === 'POST' && path === '/api/review/retry') {
+        const b = (await body()) || {}, id = b.id, dir = jobDirOf(id);
+        try {
+          if (!dir) throw Object.assign(new Error('not a job id'), { code: 400 });
+          if (!existsSync(join(dir, 'job.json'))) throw Object.assign(new Error(`no such job: ${id}`), { code: 404 });
+          if (agents.running().some((r) => resolve(r.jobDir) === resolve(dir))) throw Object.assign(new Error('an agent is already working on this job'), { code: 409 });
+          if (agents.staleRun?.(dir)) throw Object.assign(new Error('clear the stale run on this job before retrying'), { code: 409 });
+          const prev = existsSync(join(dir, 'status.json')) ? readFileSync(join(dir, 'status.json'), 'utf8') : null;
+          let status = null; try { status = JSON.parse(prev); } catch { /* none */ }
+          if (status && ['working', 'done'].includes(status.state)) throw Object.assign(new Error(`Cannot retry a job in state "${status.state}".`), { code: 409 });
+          const jobObj = JSON.parse(readFileSync(join(dir, 'job.json'), 'utf8'));
+          const brief = `${briefFor(project, id)}\n\nThe previous attempt stopped before finishing. Inspect the files in the job folder and continue cleanly.`;
+          let agent = null;
+          if (b.agent !== undefined && b.agent !== null) agent = await pickAgent(b.agent);
+          else { try { agent = await pickAgent(typeof jobObj.agent === 'string' && jobObj.agent !== 'none' ? jobObj.agent : undefined); } catch { agent = await pickAgent(undefined); } }
+          if (!agent) throw Object.assign(new Error('retrying needs a ready agent'), { code: 400 });
+          const nextStatus = { changedFiles: [], ...(status && typeof status === 'object' ? status : {}), state: 'working', summary: '', updatedAt: new Date().toISOString() };
+          delete nextStatus.question;
+          writeStatus(dir, nextStatus);
+          try { return send(200, { id, runId: (await startJob(agent, id, brief)).runId }); }
+          catch (e) { if (prev !== null) writeSafely(join(dir, 'status.json'), prev); else rmSync(join(dir, 'status.json'), { force: true }); throw e; }
         } catch (e) { return send([400, 404, 409].includes(e.code) ? e.code : 500, { error: e.message }); }
       }
       if (req.method === 'GET' && path === '/api/reviews') return send(200, { reviews: listReviews(project, { staleRun: (dir) => agents.staleRun(dir) }) });

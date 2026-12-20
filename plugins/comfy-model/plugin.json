@@ -8,7 +8,7 @@
   "contributes": {
     "settings": {
       "comfyUrl": { "type": "string", "default": "http://127.0.0.1:8188", "title": "ComfyUI's address" },
-      "workflowsDir": { "type": "string", "default": "", "title": "Workflows folder (New model gets it for you; or name your own checkout of comfy-ui-model-workflows)" },
+      "workflowsDir": { "type": "string", "default": "", "title": "Workflows folder (New model gets it for you; or name your own checkout of comfy-ui-ai-video-3d-workflows)" },
       "blender": { "type": "string", "default": "", "title": "Blender program (empty: found on the PATH or where it is usually installed)" },
       "viewsOutline": { "type": "number", "default": 0.9, "title": "Views check: how well opposite views' outlines must agree (0.5 to 0.99)" },
       "autoremesher": { "type": "string", "default": "", "title": "AutoRemesher program, for the clean-up into quads (New model gets it for you; empty: found on the PATH)" }

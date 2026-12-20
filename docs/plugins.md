@@ -110,6 +110,8 @@ stops it.
 - **`staleRun(jobDir)`** → since 1.2.3: `{ pid }` of a live agent in `jobDir` that is not one of this plugin's runs (a
   `run.json` from before a restart naming a live process, or a run of another load of the plugin), else `null`. A
   `run.json` whose process is gone is not one: a job left `working` with neither this nor a run of its own lost its agent.
+  Since 1.4.0 a live run of this workbench (another load of the plugin) is `{ pid, workbench: true }`, and `run.json` is
+  read only when it is a plain file of at most 64 KB (never through a link, a folder or a FIFO).
   `launch` refuses a file it cannot write in the job folder (a folder where `brief.md` goes, say) with a 409 in plain
   words, since 1.2.3.
 - **`onExit(fn)`** → `{ dispose }`: `fn({ runId, agent, jobDir, code, reason, lastLines, idleMs })` after any run ends

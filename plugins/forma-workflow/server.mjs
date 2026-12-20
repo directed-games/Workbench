@@ -33,6 +33,9 @@ const QUESTION = {
   finish: 'Finished: approve to finish, or send back with notes.',
 };
 const CHANGING = 'The build is changing: try again in a moment.', ENDED = 'The build has ended.', ENDED_PINS = 'The build has ended: pins go to a review instead.';
+const LATER_BUILD = 'Another build of this model came after this one: resume that one instead.';
+/** The final answer of a round or finish that was in flight when the workbench went away: the agent runs it again. */
+const RESTARTED = { ok: false, retry: true, error: 'The workbench restarted before this round ran: run it again.' };
 const fail = (code, text) => { throw Object.assign(new Error(text), { code }); };
 /** A refusal the agent should meet by waiting and asking again (the workbench busy, the engines not ready, a round running). */
 const later = (text) => { throw Object.assign(new Error(text), { code: 409, retry: true }); };
@@ -66,6 +69,7 @@ export function activate(api) {
   const inFlight = new Map();                                          // build id -> the AbortController of its running cycle
   const busy = new Set();                                              // build ids the user is changing (approve, send back, settings, stop)
   const superseded = new Map();                                        // run id -> the start that waits for that run to end
+  const starting = new Set();                                          // build ids whose agent is being started (a failed start undoes its own changes)
   let settingUp = false;
   const engines = () => findEngines({ workflowDir: api.settings.get('workflowDir'), editorRoot: EDITOR_ROOT, python: api.settings.get('python') });
 
@@ -129,13 +133,19 @@ export function activate(api) {
   const runOf = (b) => api.agents.running().find((r) => sameDir(r.jobDir, b.jobDir)) ?? null;
   /** A live agent in the build's job folder that is not one of this plugin's runs (from before a restart): { pid }, else null. */
   const staleOf = (b) => api.agents.staleRun?.(b.jobDir) ?? null;
-  /** Why the build cannot be resumed, or null when it can: its agent is gone, and it failed with cycles left or is still marked working. */
+  /** Another build of the same model folder that is open, or was made after `b`: its cycles go to the folders after b's, so b
+   *  going on would write over them. */
+  const laterBuild = (b) => buildIds().some((id) => { if (id === b.id) return false; let o; try { o = open(id); } catch { return false; }
+    if (o.job.model?.dir !== b.job.model?.dir) return false;
+    const at = (x) => String(x.job.createdAt ?? ''); return isOpen(o) || at(o) > at(b) || (at(o) === at(b) && o.id > b.id); });
+  /** Why the build cannot be resumed, or null when it can: its agent is gone, it failed with cycles left or is still marked
+   *  working, and it is the last build of its model. */
   function whyNotResume(b) {
     if (inFlight.has(b.id) || runOf(b)) return 'The agent of this build is running.';
     const stale = staleOf(b); if (stale) return `An agent from before the restart may still be running on this build (pid ${stale.pid}): wait for it to end, then resume.`;
-    if (b.state.state === 'failed') return left(b) > 0 ? null : 'No cycles are left: raise Max cycles first.';
-    if (b.state.state === 'working') return null;
-    return b.state.state === 'needs-input' ? 'This build is waiting for you: approve it or send it back.' : 'This build is done.';
+    if (b.state.state === 'failed') { if (left(b) <= 0) return 'No cycles are left: raise Max cycles first.'; }
+    else if (b.state.state !== 'working') return b.state.state === 'needs-input' ? 'This build is waiting for you: approve it or send it back.' : 'This build is done.';
+    return laterBuild(b) ? LATER_BUILD : null;
   }
   /** The cycle whose model the .glb no longer is (its SHA-256 is not the last built cycle's), else null. */
   function changedSince(b) {
@@ -145,21 +155,48 @@ export function activate(api) {
   }
   /** A cycle waiting on the workbench prints nothing: its run is marked active so the idle limit leaves it alone. */
   const touch = (b) => { const r = runOf(b); if (r) api.agents.touch(r.runId); };
-  /** Marks every answered request in the job folder delivered: a new agent is told the history in its brief, so an answer the
-   *  last one never showed is not shown to it as its own (its first round sends a new request). Links are left alone. */
-  function markDelivered(b) {
-    const dir = join(b.jobDir, 'requests'); let names = [];
-    try { if (!lstatSync(dir).isDirectory()) return; names = readdirSync(dir); } catch { return; }
-    for (const f of names.filter((x) => /\.json$/.test(x) && !x.endsWith('.answer.json'))) {
-      const a = plainJson(join(dir, f.replace(/\.json$/, '.answer.json'))), to = join(dir, f.replace(/\.json$/, '.delivered'));
-      if (!isObj(a) || typeof a.ok !== 'boolean') continue;
-      try { lstatSync(to); continue; } catch { /* not marked yet */ }
-      try { writeSafely(to, `${new Date().toISOString()}\n`); } catch (e) { api.log(`build ${b.id}: ${f} not marked delivered: ${e.message}`); }
+  /** The request files of the build's job folder (none when the requests folder is a link or not a folder). */
+  const requestsOf = (b) => { const dir = join(b.jobDir, 'requests'); try { const s = lstatSync(dir); if (!s.isDirectory() || s.isSymbolicLink()) return { dir, names: [] }; return { dir, names: readdirSync(dir).filter((x) => /\.json$/.test(x) && !x.endsWith('.answer.json')) }; } catch { return { dir, names: [] }; } };
+  const markOne = (b, dir, f) => { const to = join(dir, f.replace(/\.json$/, '.delivered'));
+    try { lstatSync(to); return; } catch { /* not marked yet */ }
+    try { writeSafely(to, `${new Date().toISOString()}\n`); } catch (e) { api.log(`build ${b.id}: ${f} not marked delivered: ${e.message}`); } };
+  /** A round or finish that was in flight when the workbench went away (a crash, a power loss, a killed process tree) has no
+   *  answer, or only a { waiting } one, and nothing will answer it: the agent's CLI would wait on it for 45 minutes. Each is
+   *  given its final answer (run it again) and marked delivered, so a new agent's first round sends a new request, and an agent
+   *  that outlived the restart is let go. Not while a round of this build runs here; links are left alone. */
+  function answerOrphans(b) {
+    if (inFlight.has(b.id)) return;
+    const { dir, names } = requestsOf(b);
+    for (const f of names.filter((x) => /^(cycle|finish)-/.test(x))) {
+      const req = join(dir, f), ans = join(dir, f.replace(/\.json$/, '.answer.json'));
+      try { const s = lstatSync(req); if (!s.isFile() || s.isSymbolicLink()) continue; } catch { continue; }
+      let s = null; try { s = lstatSync(ans); } catch { /* no answer at all */ }
+      if (s && (!s.isFile() || s.isSymbolicLink())) continue;
+      const a = s ? plainJson(ans, 1024 * 1024) : null;
+      if (isObj(a) && typeof a.ok === 'boolean') continue;
+      try { writeSafely(ans, json(RESTARTED)); } catch (e) { api.log(`build ${b.id}: ${f} not answered: ${e.message}`); continue; }
+      markOne(b, dir, f);
     }
   }
-  /** Starts the build's agent: in the model's folder, given only the job folder, allowed the cycle and finish actions without asking. */
-  const launch = (b, brief, eng) => (markDelivered(b), api.agents.launch({ agent: b.job.form?.agent ?? null, jobDir: b.jobDir, workdir: join(root, ...b.job.model.dir.split('/')), addDirs: [b.jobDir],
-    mcpServers: mcpServers(eng), grants: GRANTS, brief, label: `Build: ${nameOf(b)}` }));
+  /** Marks every answered request in the job folder delivered, once the ones left in flight are answered: a new agent is told
+   *  the history in its brief, so an answer the last one never showed is not shown to it as its own (its first round sends a
+   *  new request). Links are left alone. */
+  function markDelivered(b) {
+    answerOrphans(b);
+    const { dir, names } = requestsOf(b);
+    for (const f of names) {
+      const a = plainJson(join(dir, f.replace(/\.json$/, '.answer.json')));
+      if (isObj(a) && typeof a.ok === 'boolean') markOne(b, dir, f);
+    }
+  }
+  /** Starts the build's agent: in the model's folder, given only the job folder, allowed the cycle and finish actions without
+   *  asking. A start that fails is not a run that ended: its exit leaves the build to the caller, who undoes what it changed. */
+  async function launch(b, brief, eng) {
+    markDelivered(b); starting.add(b.id);
+    try { return await api.agents.launch({ agent: b.job.form?.agent ?? null, jobDir: b.jobDir, workdir: join(root, ...b.job.model.dir.split('/')), addDirs: [b.jobDir],
+      mcpServers: mcpServers(eng), grants: GRANTS, brief, label: `Build: ${nameOf(b)}` }); }
+    finally { starting.delete(b.id); }
+  }
 
   /** The steps as the one job, once the job slot is free: busy is retried every 3 s for up to 30 minutes, the run touched each time. */
   async function whenFree(label, steps, b, signal, say = () => {}) {
@@ -195,7 +232,7 @@ export function activate(api) {
       // n counts this build's cycles; its folder comes after those an earlier build of the same model left
       const folder = (Number.isInteger(b.job.cycles.offset) ? b.job.cycles.offset : 0) + n; let record = null;
       const background = await backgroundWarning(b.refsDir);   // the references the cycle is scored against, as the user's step 3 check said them
-      const steps = cycleSteps({ engines: eng, root, model: b.job.model, n, folder, stage, note, signal: ac.signal, refsDir: b.refsDir, store: join(b.dir, 'cycles', String(n)), background }, (r) => { record = r; });
+      const steps = cycleSteps({ engines: eng, root, model: b.job.model, n, folder, stage, note, signal: ac.signal, refsDir: b.refsDir, store: join(b.dir, 'cycles', String(n)), background, build: b.id }, (r) => { record = r; });
       const run = await whenFree(`Build ${nameOf(b)}: cycle ${n}`, steps, b, ac.signal, say);
       say(`Cycle ${n}: building, scoring and rendering lit (the renders take minutes on the CPU).`);
       const job = await run.done;
@@ -208,6 +245,7 @@ export function activate(api) {
       if (now.state.state === 'working' && decision.next === 'checkpoint') next = { stage, state: 'needs-input', question: QUESTION.checkpoint(cycles.at(-2)?.stage ?? stage) };
       if (now.state.state === 'working' && decision.next === 'out-of-cycles') next = { stage, state: 'needs-input', question: QUESTION.out, final: 'out' };
       save(now, next, cycles);
+      if (record.built) api.events.emit('models/changed', { path: `${now.job.model.dir}/${now.job.model.slug}.glb`, source: 'forma-workflow', build: now.id, cycle: record.n });
       const pins = unreadPins(now); markPinsRead(now, pins);
       return { record, decision, pins: shown(now, pins), left: Math.max(0, max - cycles.length) };
     } finally { clearInterval(ticker); clearInterval(talker); if (inFlight.get(b.id) === ac) inFlight.delete(b.id); }
@@ -354,16 +392,30 @@ export function activate(api) {
   routes.get('/builds', () => buildIds().flatMap((id) => { let b; try { b = open(id); } catch { return []; }
     const scored = b.cycles.filter((c) => isObj(c) && typeof c.mean === 'number').at(-1);
     return [{ id, name: nameOf(b), slug: b.job.model.slug, draft: b.job.draft?.slug ?? null, dir: b.job.model.dir, state: b.state.state, cycles: b.cycles.length, max: b.job.cycles.max, stage: b.state.stage, mean: scored ? scored.mean : null, changed: changedSince(b) }]; }));
-  // resumable: its agent is gone and it can go on (Resume); stale: the pid of an agent from before a restart still alive there
+  // resumable: its agent is gone and it can go on (Resume), else whyNot says why not; stale: the pid of an agent from before a
+  // restart still alive there
   routes.get('/build', ({ query }) => {
-    const b = open(String(query.id ?? '')), s = b.state, run = runOf(b), stale = staleOf(b);
+    const b = open(String(query.id ?? '')), s = b.state, run = runOf(b), stale = staleOf(b), why = whyNotResume(b);
     return { job: b.job, status: { state: s.state, stage: s.stage, question: s.question ?? null, summary: s.summary ?? null, cycles: b.cycles, updatedAt: s.updatedAt ?? null }, running: !!run, max: b.job.cycles.max, left: left(b),
-      runId: run ? run.runId : null, cycling: inFlight.has(b.id), final: s.final ?? null, resumable: !busy.has(b.id) && !whyNotResume(b), stale: stale ? stale.pid : null, changed: changedSince(b) };
+      runId: run ? run.runId : null, cycling: inFlight.has(b.id), final: s.final ?? null, resumable: !busy.has(b.id) && !why, whyNot: why, stale: stale ? stale.pid : null, changed: changedSince(b) };
   });
   // POST /build/resume { id }: a build whose agent is gone (failed with cycles left, or working with no live run) starts its agent again
   routes.post('/build/resume', ({ body = {} }) => changing(body.id, (b) => {
     const why = whyNotResume(b); if (why) fail(409, why);
     return resume(b, { stopped: b.state.state === 'failed' ? firstLine(b.state.summary) || 'it ended' : 'its agent was no longer running' });
+  }));
+  // POST /build/clear-run { id }: the user says the agent named in run.json is gone (its pid alive but not our agent: reused after
+  // a reboot, say). A plain-file run.json is removed and nothing is killed; Resume is then offered. A run of this workbench is not cleared.
+  routes.post('/build/clear-run', ({ body = {} }) => changing(body.id, (b) => {
+    if (inFlight.has(b.id) || runOf(b)) fail(409, 'The agent of this build is running: stop it instead.');
+    const stale = staleOf(b);
+    if (!stale) return { ok: true, id: b.id, cleared: false };
+    if (stale.workbench) fail(409, 'An agent this workbench started is still working on this build: wait for it to end.');
+    const file = join(b.jobDir, 'run.json');
+    try { const s = lstatSync(file); if (!s.isFile() || s.isSymbolicLink()) fail(409, 'run.json of this build is not a plain file, so it was left alone: remove it yourself.'); } catch (e) { if (e.code === 409) throw e; return { ok: true, id: b.id, cleared: false }; }
+    rmSync(file, { force: true });
+    api.events.emit('changed', { id: b.id });
+    return { ok: true, id: b.id, cleared: true };
   }));
   routes.post('/build/approve', ({ body = {} }) => changing(body.id, (b) => approve(b, { notes: body.notes, addCycles: body.addCycles })));
   routes.post('/build/send-back', ({ body = {} }) => changing(body.id, (b) => {
@@ -446,15 +498,18 @@ export function activate(api) {
     if (next) { superseded.delete(runId); next(); return; }
     if (!sameDir(dirname(jobDir), reviewsDir)) return;
     let b; try { b = open(basename(jobDir)); } catch { return; }
-    if (b.state.state !== 'working') return;
+    if (b.state.state !== 'working' || starting.has(b.id)) return;   // a start that failed (run.json not written, say) is undone by its caller
     inFlight.get(b.id)?.abort('The agent stopped.');
     save(b, { stage: b.state.stage, state: 'failed', summary: stoppedSummary(end) });
   });
   // a build still working with no live agent in its job folder lost it while this plugin was not running (a restart, a crash):
-  // a run.json left behind does not count unless its process is alive. It is failed, which a Resume carries on from.
+  // a run.json left behind does not count unless its process is alive. It is failed, which a Resume carries on from. A round or
+  // finish left in flight in any build is answered as one to run again.
   for (const id of buildIds()) {
-    try { const b = open(id); if (b.state.state === 'working' && !runOf(b) && !staleOf(b)) save(b, { stage: b.state.stage, state: 'failed', summary: stoppedSummary({ reason: 'restart' }) }); }
-    catch { /* not a build */ }
+    let b; try { b = open(id); } catch { continue; }   // not a build
+    try { answerOrphans(b); } catch (e) { api.log(`build ${id}: requests left in flight not answered: ${e.message}`); }
+    try { if (b.state.state === 'working' && !runOf(b) && !staleOf(b)) save(b, { stage: b.state.stage, state: 'failed', summary: stoppedSummary({ reason: 'restart' }) }); }
+    catch (e) { api.log(`build ${id}: not marked failed: ${e.message}`); }
   }
   // turned off, or the workbench closing: every round in flight stops
   api.onDispose(() => { for (const ac of inFlight.values()) ac.abort('The workbench closed.'); });

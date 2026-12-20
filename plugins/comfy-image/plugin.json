@@ -1,0 +1,30 @@
+{
+  "id": "nfgames.comfy-image",
+  "name": "ComfyUI Image (Ideogram 4.6 Dev)",
+  "version": "1.0.0",
+  "engines": { "nfgames": "^1.3.0" },
+  "server": "server.mjs",
+  "touches": { "files": [".nfgames/images/**", ".nfgames/drafts/**"], "network": true },
+  "contributes": {
+    "settings": {
+      "comfyUrl": { "type": "string", "default": "http://127.0.0.1:8188", "title": "ComfyUI's address (empty: uses ComfyUI 3D's address)" },
+      "workflowsDir": { "type": "string", "default": "", "title": "Workflows folder (empty: reuses ComfyUI 3D's checkout of comfy-ui-ai-video-3d-workflows)" },
+      "magicPrompt": { "type": "boolean", "default": true, "title": "Use Ideogram 4.6 Magic Prompt expansion" },
+      "snapback": { "type": "boolean", "default": true, "title": "Use Ideogram 4.6 Snapback by default on pinned revisions" },
+      "steps": { "type": "number", "default": 12, "title": "Sampling steps (Ideogram 4.6 Dev default: 12)" },
+      "size": { "type": "number", "default": 1024, "title": "Default output image size in pixels (multiple of 32)" }
+    },
+    "services": [{
+      "id": "image",
+      "title": "Image generation (Ideogram 4.6 Dev)",
+      "summary": "Makes concept art, multi-reference orthographic views (up to 5 refs), and Snapback revisions locally on ComfyUI",
+      "provider": "ComfyUI on your computer (Ideogram 4.6 Dev)",
+      "actions": [
+        { "id": "status", "title": "Check what it needs", "cost": { "estimate": 0 } },
+        { "id": "install", "title": "Download comfy-ui-ai-video-3d-workflows", "cost": { "estimate": 0, "note": "downloads from GitHub: under 1 MB" } },
+        { "id": "generate", "title": "Generate images", "cost": { "estimate": 0, "note": "runs locally on your GPU" } }
+      ]
+    }]
+  },
+  "activation": ["onService:image"]
+}

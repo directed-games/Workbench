@@ -4,11 +4,10 @@ Thank you for helping. Bug reports, fixes and new features are all welcome.
 
 ## Licence of contributions
 
-Contributions are accepted under the same licence as the project (Apache License 2.0 with the
-Commons Clause License Condition v1.0, see `LICENSE`): what you contribute is licensed to everyone
-on exactly the terms you received the editor under ("inbound = outbound"). There is **no
-Contributor License Agreement** to sign. By opening a pull request you confirm that you have the
-right to contribute the change under those terms.
+Contributions are accepted under the same licence as the project, the GNU General Public License version 3 or
+any later version (`GPL-3.0-or-later`, see `LICENSE`): what you contribute is licensed to everyone on exactly the
+terms you received the Workbench under ("inbound = outbound"). There is **no Contributor License Agreement** to
+sign. By opening a pull request you confirm that you have the right to contribute the change under those terms.
 
 ## How to contribute
 

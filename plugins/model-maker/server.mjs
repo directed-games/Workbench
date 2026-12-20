@@ -104,7 +104,9 @@ export function activate(api) {
     const before = read(known(body.slug));
     const { draft, round } = startRound(before, body.step, { prompt: body.prompt, count: body.count, folder: folderFor(before, body.step, Date.now()), at: Date.now() });
     const references = body.step === 'concept' ? draft.refs : [`${dirOf(draft.slug)}/concept.png`];
-    return { ...save(draft, { files: body.step !== 'concept' }), round, input: { prompt: round.prompt, count: round.count, references, folder: round.folder } };
+    const input = { prompt: round.prompt, count: round.count, references, folder: round.folder };
+    if (body.step !== 'concept') input.snapback = false;
+    return { ...save(draft, { files: body.step !== 'concept' }), round, input };
   });
   // the user's own picture as the concept or a view: a round of one image, picked. Nothing is generated, and the image
   // service is not asked. A PNG only: the draft keeps concept.png and views/<view>.png from it (the page converts).
@@ -128,12 +130,17 @@ export function activate(api) {
     if (!f.exists(round.from)) refuse(400, `That image is no longer there (${round.from}): pick another, or generate again.`);
     if (bytes) f.write(marked, bytes);
     const references = [round.from, ...(marked ? [marked] : []), ...(body.step === 'concept' ? [] : [`${dirOf(draft.slug)}/concept.png`])];
-    return { ...save(draft, { files: body.step !== 'concept' }), round, input: { prompt: round.prompt, count: round.count, references, folder: round.folder } };
+    const input = {
+      prompt: round.prompt, count: round.count, references, folder: round.folder,
+      source: round.from, marked, pins: round.pins, note: round.note, snapback: body.snapback !== false,
+    };
+    return { ...save(draft, { files: body.step !== 'concept' }), round, input };
   });
   // the model step made a model (the page says so once the model service has answered with where it is)
   api.routes.post('/draft/model', ({ body = {} }) => {
     const draft = read(known(body.slug));
-    if (body.path !== `models/${draft.slug}/${draft.slug}.glb`) refuse(400, 'path: this draft\'s model only');
+    const allowed = [`models/${draft.slug}/${draft.slug}.glb`, `models/${draft.slug}-comfy/${draft.slug}-comfy.glb`];
+    if (!allowed.includes(body.path)) refuse(400, 'path: this draft\'s model only');
     if (typeof body.length !== 'number' || !(body.length > 0) || !Number.isFinite(body.length)) refuse(400, 'length: the longest side in metres');
     return save(setModel(draft, { path: body.path, length: body.length, at: Date.now() }));
   });

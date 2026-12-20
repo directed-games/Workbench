@@ -1,9 +1,9 @@
 {
-  "name": "nfgames-map-editor",
+  "name": "directed-workbench",
   "version": "0.1.0",
   "private": true,
-  "description": "A map editor in the browser: a game map's plan (layout.json) from above, on this machine only. Game specifics plug in through a project config file.",
-  "license": "SEE LICENSE IN LICENSE",
+  "description": "An agentic-first workflow engine for making games, starting with three.js and WebGPU games: lay out the work in a visual editor, and a connected agent does it, measured at every step, on this machine only.",
+  "license": "GPL-3.0-or-later",
   "type": "module",
   "bin": { "nfgames-map-editor": "bin/nfgames-map-editor.mjs", "nfgames": "bin/nfgames.mjs" },
   "main": "src/server.mjs",

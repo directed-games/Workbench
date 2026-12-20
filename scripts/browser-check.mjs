@@ -20,7 +20,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadProject } from '../src/project.mjs';
 import { createEditor } from '../src/server.mjs';
-import { fakeCommand } from '../test/helpers.mjs';
+import { fakeCommand, removeWhenFree } from '../test/helpers.mjs';
 import { writeFormaFixture } from './fixtures/forma-build.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -483,7 +483,7 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
       if (set.d.status !== 'ready' || set.d.views.list.join() !== 'front,back,left,right,three-quarter,top' || set.rounds.length !== 7 || !set.rounds.every((r) => r.own === true)) fail('New model: a whole set of your own pictures is ready at once, with its extra views listed');
       if (!isPng(join(set.dir, 'concept.png')) || !set.d.views.list.every((v) => isPng(join(set.dir, 'views', `${v}.png`)))) fail('New model: a set keeps concept.png and a file for each of its views');
     } catch (e) { fail(`New model: ${e.message}`); }
-    await wb.close(); restorePath(); rmSync(bin, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });   // Windows: a fake that is still exiting holds its .exe a moment
+    await wb.close(); restorePath(); await removeWhenFree(bin);   // Windows: a fake that is still exiting holds its .exe a moment
   }
 
   // New model's step 3 on a draft with approved views: Build in Forma first, Generate with ComfyUI second; the Build button
@@ -563,6 +563,9 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
       if (tab.first !== 'Cycle 2' || !tab.adds || !tab.dels) fail('the newest cycle is shown first, with the script\'s change');
       if (tab.seg.join() !== 'front,back,left,right,hero,sheet,All' || tab.on !== 'front') fail(`the view selector offers the views there are and All, the first view chosen: ${tab.seg} (${tab.on})`);
       if (tab.pair !== 2) fail('one view shows the reference and the render side by side');
+      // forma-ref's places, with the axes as a list (the fixture's cycle 2: left, 2% missing, y 1.6 to 2.1 m and z 0.4 to 0.7 m)
+      const off = await wb.evaluate(() => [...document.querySelectorAll('.fw-cycle-detail .fw-places li')].map((li) => li.textContent));
+      if (off.join('|') !== 'left: missing material, 2.0% of the view at y 1.600 to 2.100 m, z 0.400 to 0.700 m') fail(`"Where it is off" names each axis with its range (${off.join(' | ')})`);
       if (tab.list > 210) fail(`the cycle list is a narrow column (${tab.list} px)`);
       await wb.waitForFunction(() => [...document.querySelectorAll('.fw-detail img, .fw-list img')].every((i) => i.complete && i.naturalWidth > 0), null, { timeout: 20000 });
       const sized = await wb.evaluate(() => [...document.querySelectorAll('.fw-detail .fw-pic img, .fw-list img')].map((i) => [i.naturalWidth, Math.round(i.getBoundingClientRect().width)]));
@@ -617,6 +620,31 @@ for (let i = 1; i <= n; i++) fs.writeFileSync(path.join(dir, 'image-' + i + '.pn
       const resumable = await wb.evaluate(() => ({ resume: !!document.querySelector('.fw-resume'), max: document.querySelector('.fw-top input.fw-max')?.disabled, starting: /Starting the agent/.test(document.querySelector('.fw-top').textContent), top: document.querySelector('.fw-top').textContent }));
       console.log(`build tab, stopped (${stopped}): ${JSON.stringify(resumable)}`);
       if (stopped !== 200 || !resumable.resume || resumable.max !== false || resumable.starting) fail('a build stopped with cycles left shows Resume, Max cycles open and no "Starting the agent…"');
+      // the tab hears of a change the check made on disk: a settings post that changes nothing tells it the build changed
+      const nudge = () => wb.evaluate(async (f) => (await fetch('/api/p/nfgames.forma-workflow/build/settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: f.id, checkpoints: true }) })).status, fixture);
+      // run.json names a live process that is no agent (this check's own pid, as a pid reused after a reboot would): the tab says
+      // so, offers no Resume, and "The agent is gone? Clear it" (after a confirm) removes run.json, and Resume is offered
+      const runJson = join(root, '.review', fixture.id, 'run.json');
+      writeFileSync(runJson, JSON.stringify({ runId: 'gone', agent: 'claude', pid: process.pid, startedAt: 1 }));
+      await nudge();
+      await wb.waitForFunction(() => !!document.querySelector('.fw-stale .fw-clear') && !document.querySelector('.fw-resume'), null, { timeout: 10000 }).catch(() => {});
+      const stale = await wb.evaluate(() => ({ text: document.querySelector('.fw-stale')?.textContent || '', resume: !!document.querySelector('.fw-resume') }));
+      console.log(`build tab, a live pid in run.json: ${JSON.stringify(stale)}`);
+      if (!stale.text.includes(`(pid ${process.pid})`) || !/The agent is gone\? Clear it$/.test(stale.text) || stale.resume) fail('a build whose run.json names a live pid says so, offers "The agent is gone? Clear it" and no Resume');
+      await wb.locator('.fw-stale .fw-clear').click();
+      await wb.locator('.nf-dialog footer button', { hasText: 'Clear it' }).click();
+      await wb.waitForFunction(() => !document.querySelector('.fw-stale') && !!document.querySelector('.fw-resume'), null, { timeout: 10000 }).catch(() => {});
+      const cleared = await wb.evaluate(() => ({ stale: !!document.querySelector('.fw-stale'), resume: !!document.querySelector('.fw-resume') }));
+      if (cleared.stale || !cleared.resume || existsSync(runJson)) fail(`Clear it removes run.json and Resume is offered (${JSON.stringify({ ...cleared, runJson: existsSync(runJson) })})`);
+      // out of cycles (the workbench's record says so): the approve button reads Finish
+      const own = join(root, '.nfgames', 'builds', fixture.id), job = JSON.parse(readFileSync(join(own, 'job.json'), 'utf8'));
+      writeFileSync(join(own, 'job.json'), JSON.stringify({ ...job, cycles: { ...job.cycles, max: 2 } }));
+      writeFileSync(join(own, 'state.json'), JSON.stringify({ stage: 'parts', state: 'needs-input', question: 'Out of cycles: approve to finish, or add cycles.', final: 'out', updatedAt: new Date().toISOString() }));
+      await nudge();
+      await wb.waitForFunction(() => { const a = document.querySelector('.fw-ask'); return a && !a.hidden && /Out of cycles/.test(a.textContent); }, null, { timeout: 10000 }).catch(() => {});
+      const finish = await wb.evaluate(() => ({ question: document.querySelector('.fw-question')?.textContent, go: document.querySelector('.fw-ask .nf-btn.primary')?.textContent }));
+      console.log(`build tab, out of cycles: ${JSON.stringify(finish)}`);
+      if (finish.go !== 'Finish') fail(`out of cycles, the approve button reads Finish (${finish.go})`);
     } catch (e) { fail(`Build in Forma: ${e.message}`); }
     await wb.close();
   }

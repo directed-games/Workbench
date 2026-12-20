@@ -4,13 +4,13 @@
 // findEngines in a model-workflow folder made here; jolteon, bonedry and hullyeah are only files there (nothing runs them).
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createHost } from '../src/host.mjs';
 import { createAgents } from '../src/agents.mjs';
 import { newDraft, startRound, settleRound, pickConcept, approveConcept, viewPrompt, pickView, approveViews } from '../plugins/model-maker/draft.mjs';
-import { REPO, WINDOWS, fakeCommand, sampleCopy } from './helpers.mjs';
+import { REPO, WINDOWS, fakeCommand, removeWhenFree, sampleCopy } from './helpers.mjs';
 
 const X = WINDOWS ? '.exe' : '';
 const FORMA = `#!/usr/bin/env node
@@ -118,7 +118,7 @@ describe('Build in Forma', () => {
   const plan = (queue) => writeFileSync(join(top, 'plan.json'), JSON.stringify({ queue }));
   /** A new build of a draft (the lantern), in a fresh model folder unless `keep`; `queue` is what the agent does at each launch. */
   async function start(form, queue, { slug = 'lantern', keep = false } = {}) {
-    if (!keep) rmSync(join(root, 'models'), { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });   // Windows lets go of a stopped agent's folder a moment after it ends
+    if (!keep) await removeWhenFree(join(root, 'models'));   // Windows lets go of a stopped agent's folder a moment after it ends
     rmSync(join(top, 'agent-out.log'), { force: true }); plan(queue);
     const r = await post('/build', { slug, form });
     assert.equal(r.status, 200, JSON.stringify(r.body)); assert.ok(r.body.runId);
@@ -160,7 +160,7 @@ describe('Build in Forma', () => {
     await new Promise((d) => host.server.close(d));
     for (const u of undo.reverse()) u();
     for (const [k, v] of Object.entries(env)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
-    copy.done(); rmSync(top, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+    await removeWhenFree(copy.root); await removeWhenFree(top);
   });
 
   it('status says the engines are ready', async () => {
@@ -558,6 +558,92 @@ describe('Build in Forma', () => {
     assert.ok(brief.includes(`1  blockout  mean 0.700  before the restart  (in "${join(root, 'models', 'lantern', 'lantern.cycles', '1')}")`), 'each cycle with its folder');
     const after = await settled(id);
     assert.deepEqual(after.status.cycles.map((c) => c.note), ['before the restart', 'after the restart']);
+  });
+
+  it('a round in flight at a hard restart is answered as one to run again, so the resumed agent\'s first round runs at once', async () => {
+    const { id, runId } = await start(FORM, [[{ round: 'blockout', note: 'before the restart' }, { hold: true }], [{ round: 'blockout', note: 'after the restart' }]]);
+    const req = join(reviews, id, 'requests'), session = JSON.parse(readFileSync(join(reviews, '.session.json'), 'utf8'));
+    await until(async () => (await build(id)).status.cycles.length === 1, 'the first round');
+    await host.server.plugins.deactivate('nfgames.forma-workflow');
+    real.stop(runId); await until(() => !real.running().some((r) => r.runId === runId), 'the agent to end');
+    // what a crash leaves of the round in flight: its request with no answer, or with only a { waiting } one (fresh, so the
+    // agent's CLI would wait on it for 45 minutes); the request loop runs neither (one has an answer, the other is too old)
+    const ask = (name, waiting) => {
+      if (waiting) writeFileSync(join(req, `${name}.answer.json`), JSON.stringify({ waiting }));
+      const tmp = join(req, `${name}.tmp`), old = new Date(session.startedAt - 1000);   // given its time before the request loop can see it
+      writeFileSync(tmp, JSON.stringify({ token: session.token, service: 'nfgames.forma-workflow/forma', action: 'cycle', input: { job: id, stage: 'blockout' } }));
+      if (!waiting) utimesSync(tmp, old, old);
+      renameSync(tmp, join(req, `${name}.json`));
+      return name;
+    };
+    const RESTARTED = { ok: false, retry: true, error: 'The workbench restarted before this round ran: run it again.' };
+    const final = (name) => JSON.parse(readFileSync(join(req, `${name}.answer.json`), 'utf8'));
+    const unanswered = ask(`cycle-2-${session.startedAt - 1000}-aaaaaaaa`), waited = ask(`cycle-2-${Date.now()}-bbbbbbbb`, 'Cycle 2: building, scoring and rendering lit.');
+    const b = await build(id);                                          // the plugin starts again: both are answered, and marked delivered
+    assert.equal(b.status.state, 'failed');
+    for (const n of [unanswered, waited]) { assert.deepEqual(final(n), RESTARTED, n); assert.ok(existsSync(join(req, `${n}.delivered`)), `${n} is marked delivered`); }
+    // one left by an agent that outlived the restart, found only at the launch
+    const late = ask(`cycle-3-${Date.now()}-cccccccc`, 'Cycle 3: getting ready.');
+    const r = await post('/build/resume', { id });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(final(late), RESTARTED); assert.ok(existsSync(join(req, `${late}.delivered`)));
+    // the new agent's round is not held by any of them: it runs, and nothing tells it to wait
+    const after = await settled(id);
+    assert.deepEqual(after.status.cycles.map((c) => c.note), ['before the restart', 'after the restart']);
+    assert.doesNotMatch(said(), /still running|The last round's result was never shown/);
+  });
+
+  it('an older build of a model is not resumed over a later one, and no folder of the later one changes', async () => {
+    const older = await start({ ...FORM, checkpoints: false }, [[{ round: 'blockout', note: 'from the older build' }]]);
+    assert.equal((await settled(older.id)).resumable, true, 'failed with cycles left, and the newest build of its model');
+    const newer = await start({ ...FORM, checkpoints: false }, [[{ round: 'blockout', note: 'from the newer build' }]], { keep: true });
+    await settled(newer.id);
+    const cycles = join(root, 'models', 'lantern', 'lantern.cycles');
+    const files = (d) => readdirSync(d, { recursive: true }).sort().map((f) => [f, statSync(join(d, f)).isFile() ? readFileSync(join(d, f), 'utf8') : null]);
+    const was = files(join(cycles, '2'));
+    const b = await build(older.id);
+    assert.equal(b.resumable, false); assert.equal(b.whyNot, 'Another build of this model came after this one: resume that one instead.', 'the tab says why');
+    const r = await post('/build/resume', { id: older.id });
+    assert.equal(r.status, 409, JSON.stringify(r.body)); assert.equal(r.body.error, 'Another build of this model came after this one: resume that one instead.');
+    assert.deepEqual(readdirSync(cycles).sort(), ['1', '2']); assert.deepEqual(files(join(cycles, '2')), was);
+    assert.equal(JSON.parse(readFileSync(join(cycles, '2', 'cycle.json'), 'utf8')).note, 'from the newer build');
+    assert.equal((await build(newer.id)).resumable, true, 'the later build is the one to resume');
+  });
+
+  it('an approve whose run.json cannot be written is a 409 in plain words, and the build still waits for the user', async () => {
+    const { id } = await start(FORM, [[{ round: 'blockout' }, { round: 'parts' }], []]);   // the agent started (and killed at once) has nothing to do
+    assert.equal((await settled(id)).status.state, 'needs-input');
+    const jobDir = join(reviews, id); mkdirSync(join(jobDir, 'run.json'));
+    const r = await post('/build/approve', { id, notes: 'go on' });
+    assert.equal(r.status, 409, JSON.stringify(r.body)); assert.equal(r.body.error, 'Something is in the way in the job folder (run.json is a folder): remove it and try again.');
+    const b = await build(id);
+    assert.equal(b.status.state, 'needs-input', 'the build is as it was'); assert.match(b.status.question, /^Checkpoint after blockout/); assert.equal(b.running, false);
+    assert.equal(JSON.parse(readFileSync(join(jobDir, 'status.json'), 'utf8')).state, 'needs-input');
+    rmSync(join(jobDir, 'run.json'), { recursive: true });
+    assert.equal((await post('/build/stop', { id })).status, 200);
+  });
+
+  it('a build held by a live pid that is not its agent is cleared from its tab, and then resumes', async () => {
+    const { id, runId } = await start(FORM, [[{ round: 'blockout', note: 'before the restart' }, { hold: true }], [{ hold: true }]]);
+    const jobDir = join(reviews, id);
+    await until(async () => (await build(id)).status.cycles.length === 1, 'the first round');
+    const live = await post('/build/clear-run', { id });
+    assert.equal(live.status, 409); assert.equal(live.body.error, 'The agent of this build is running: stop it instead.');
+    await host.server.plugins.deactivate('nfgames.forma-workflow');
+    real.stop(runId); await until(() => !real.running().some((r) => r.runId === runId), 'the agent to end');
+    // after the restart run.json names a live process that is no agent of ours (a reused pid): this test's own
+    writeFileSync(join(jobDir, 'run.json'), JSON.stringify({ runId: 'gone', agent: 'fake', pid: process.pid, startedAt: 1 }));
+    let b = await build(id);
+    assert.equal(b.status.state, 'working'); assert.equal(b.stale, process.pid); assert.equal(b.resumable, false);
+    const r = await post('/build/clear-run', { id });
+    assert.equal(r.status, 200, JSON.stringify(r.body)); assert.deepEqual(r.body, { ok: true, id, cleared: true });
+    assert.ok(!existsSync(join(jobDir, 'run.json')), 'run.json is removed');
+    b = await build(id); assert.equal(b.stale, null); assert.equal(b.resumable, true);
+    assert.deepEqual((await post('/build/clear-run', { id })).body, { ok: true, id, cleared: false }, 'nothing left to clear');
+    const go = await post('/build/resume', { id });
+    assert.equal(go.status, 200, JSON.stringify(go.body));
+    await until(async () => (await build(id)).running, 'the agent to run');
+    assert.equal((await post('/build/stop', { id })).status, 200); await stopped(id);
   });
 
   it('something in the way in the job folder is a 409 in plain words, and the plugin stays on', async () => {

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newDraft, startRound, settleRound, pickConcept, approveConcept, viewPrompt, pickView, approveViews } from '../plugins/model-maker/draft.mjs';
 import { briefText, buildState, createBuild, measure, modelsElsewhere, resumeText, targetFolder } from '../plugins/forma-workflow/build.mjs';
-import { REPO, WINDOWS, fakeCommand } from './helpers.mjs';
+import { REPO, WINDOWS, fakeCommand, removeWhenFree } from './helpers.mjs';
 import { png } from './match-fixtures.mjs';
 import { BACKGROUND } from '../plugins/forma-workflow/background.mjs';
 
@@ -250,7 +250,7 @@ process.stdout.write(JSON.stringify({ longest: a.includes('--longest') ? Number(
   contradictions: [{}], warnings: ['left/right: the two outlines disagree (overlap 0.610 after mirroring); the views show different shapes', 'top: shows the subject at x 0.2..0.3, but the front view leaves no room for it', 7] }));
 `;
   beforeEach(() => { top = mkdtempSync(join(tmpdir(), 'nfgames-forma-measure-')); bin = join(top, 'bin'); undo = [fakeCommand(bin, 'forma-ref', `;(function () {${REF}})();`)]; });
-  afterEach(() => { for (const u of undo.reverse()) u(); rmSync(top, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }); });   // a stopped stand-in may take a moment to let go of its file
+  afterEach(async () => { for (const u of undo.reverse()) u(); await removeWhenFree(top); });   // a stopped stand-in may take a moment to let go of its file
 
   it('answers the agreement per pair and the contradictions in words; a failure is an error that does not block', async () => {
     const engines = { formaRef: join(bin, `forma-ref${X}`) };

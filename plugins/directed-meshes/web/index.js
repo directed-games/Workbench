@@ -140,7 +140,7 @@ export function activate(api) {
       h('option', { value: 'commercial_standard', textContent: 'Directed Standard Commercial' })
     );
     const trainBox = h('input', { type: 'checkbox', checked: false });
-    const toolsInput = h('input', { className: 'nf-input', value: 'NFGames-Map-Editor, Blender', style: 'width:100%' });
+    const toolsInput = h('input', { className: 'nf-input', value: 'Directed-Workbench, Blender', style: 'width:100%' });
 
     const autofill = () => {
       const base = modelSel.value.split('/').pop().replace(/\.glb$/i, '').replace(/[-_]+/g, ' ');
@@ -211,12 +211,14 @@ export function activate(api) {
   api.commands.register('browse', () => {
     activeTab = 'browse';
     if (panelEl) renderPanel();
+    else if (api.ui.openTool) api.ui.openTool('nfgames.directed-meshes/library');
     else api.ui.toast('Open the 🧱 Directed Meshes tool on the left rail.');
   });
 
   api.commands.register('share', () => {
     activeTab = 'share';
     if (panelEl) renderPanel();
+    else if (api.ui.openTool) api.ui.openTool('nfgames.directed-meshes/library');
     else api.ui.toast('Open the 🧱 Directed Meshes tool on the left rail to share a model.');
   });
 }
